@@ -1,0 +1,118 @@
+MODULE Main;
+(* Signing with the heap-free core of ECDSA against RFC 6979 and OpenSSL. *)
+IMPORT SYSTEM, Bytes, E := Crypto.Core.ECDSA, P := Crypto.Internal.CurvePrime, N := Crypto.Internal.CurveNonce, F := Crypto.Internal.FieldPrime,
+  T := Vectors, Cases;
+
+(* The first part.count elements of signature are want, and the rest is as it was. *)
+PROCEDURE Expect(signature: ARRAY OF BYTE; part: Bytes.Range; want: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT((part.start = 0) & (part.count = count));
+  FOR i := 0 TO count - 1 DO ASSERT(signature[i] = want[i]) END;
+  FOR i := count TO LEN(signature) - 1 DO ASSERT(signature[i] = 85) END
+END Expect;
+
+PROCEDURE Fill(VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(data) - 1 DO data[i] := 85 END END Fill;
+
+PROCEDURE Table(table: ARRAY OF BYTE; rows: INTEGER);
+VAR d, digest, back: ARRAY 32 OF BYTE; own, point: ARRAY 65 OF BYTE; both, fixed: ARRAY 64 OF BYTE;
+    der, signature: ARRAY 72 OF BYTE; key: E.PrivateKey; public: E.PublicKey; part: Bytes.Range; at, n, count: INTEGER;
+BEGIN
+  at := 0; n := 0;
+  WHILE T.Next(table, at, d, count) DO
+    T.Take(table, at, own); T.Take(table, at, digest); T.Take(table, at, both); ASSERT(T.Next(table, at, der, count));
+    ASSERT(E.ImportPrivate(d, key) = E.Ok); ASSERT(E.ExportPrivate(key, back) = E.Ok); ASSERT(T.Same(back, d));
+    ASSERT(E.PublicOf(key, public) = E.Ok); ASSERT(E.CurveOf(public) = E.P256);
+    ASSERT(E.ExportPublic(public, point) = E.Ok); ASSERT(T.Same(point, own));
+    Fill(signature); ASSERT(E.SignDigest(key, digest, E.DER, signature, part) = E.Ok); Expect(signature, part, der, count);
+    ASSERT(E.VerifyRange(public, digest, signature, part, E.DER) = E.Ok);
+    ASSERT(E.SignDigest(key, digest, E.Fixed, fixed, part) = E.Ok); Expect(fixed, part, both, 64);
+    ASSERT(E.VerifyDigest(public, digest, fixed, E.Fixed) = E.Ok);
+    digest[n MOD 32] := digest[n MOD 32] DIV 2 + 128*(1 - digest[n MOD 32] MOD 2);
+    ASSERT(E.VerifyDigest(public, digest, fixed, E.Fixed) = E.NotAuthentic);
+    INC(n)
+  END;
+  ASSERT(n = rows)
+END Table;
+
+(* The RFC's nonces, and a message in place of a digest. *)
+PROCEDURE Published;
+VAR d, digest, want, other: ARRAY 32 OF BYTE; nonce: N.Number; own: ARRAY 65 OF BYTE; both, fixed: ARRAY 64 OF BYTE; der: ARRAY 72 OF BYTE;
+    key: E.PrivateKey; part: Bytes.Range; at, to, row, i, count: INTEGER;
+BEGIN
+  at := 0; to := 0;
+  FOR row := 0 TO 1 DO
+    T.Take(Cases.published, at, d); T.Take(Cases.published, at, own); T.Take(Cases.published, at, digest);
+    T.Take(Cases.published, at, both); ASSERT(T.Next(Cases.published, at, der, count));
+    T.Take(Cases.nonces, to, want); N.Make(P.p256.n, d, digest, nonce);
+    FOR i := 0 TO 31 DO other[i] := nonce[i] END; ASSERT(T.Same(other, want));
+    ASSERT(E.ImportPrivate(d, key) = E.Ok);
+    IF row = 0 THEN ASSERT(E.Sign(key, "sample"::bytes, E.Fixed, fixed, part) = E.Ok)
+    ELSE ASSERT(E.Sign(key, "test"::bytes, E.Fixed, fixed, part) = E.Ok) END;
+    ASSERT(T.Same(fixed, both))
+  END
+END Published;
+
+(* Nonces where numbers are refused on the way, which P-256 never shows. *)
+PROCEDURE Skipped;
+VAR order: F.Field; d, digest, want: ARRAY 32 OF BYTE; nonce: N.Number; at, rows: INTEGER;
+BEGIN
+  F.Open(order, "a9fb57dba1eea9bc3e660a909d838d718c397aa3b561a6f7901e0e82974856a7"::bytes); at := 0;
+  FOR rows := 1 TO 15 DO
+    T.Take(Cases.skipped, at, d); T.Take(Cases.skipped, at, digest); T.Take(Cases.skipped, at, want);
+    N.Make(order, d, digest, nonce); ASSERT(T.Same(nonce, want))
+  END
+END Skipped;
+
+(* Every byte of a wiped key, also those no interface shows. *)
+PROCEDURE Gone(VAR key: E.PrivateKey);
+VAR i: INTEGER; b: BYTE;
+BEGIN
+  FOR i := 0 TO SYSTEM.SIZE(E.PrivateKey) - 1 DO
+    SYSTEM.GET(SYSTEM.OFFSET(SYSTEM.ADR(key), i), b); ASSERT(b = 0)
+  END
+END Gone;
+
+PROCEDURE Refusals;
+VAR key, empty: E.PrivateKey; public: E.PublicKey; part: Bytes.Range; digest, k, good, back: ARRAY 32 OF BYTE; long: ARRAY 48 OF BYTE;
+    short: ARRAY 31 OF BYTE; small: ARRAY 63 OF BYTE; fixed: ARRAY 64 OF BYTE; middle: ARRAY 71 OF BYTE; der: ARRAY 72 OF BYTE; at, i: INTEGER;
+BEGIN
+  part.start := 7; part.count := 9; Fill(small); Fill(fixed); Fill(middle); Fill(der);
+  FOR i := 0 TO 31 DO good[i] := i + 1 END; ASSERT(E.ImportPrivate(good, key) = E.Ok);
+  (* A key that was never set. *)
+  ASSERT(E.PublicOf(empty, public) = E.InvalidKey); ASSERT(E.CurveOf(public) = 0); ASSERT(E.ExportPrivate(empty, k) = E.InvalidKey);
+  ASSERT(E.SignDigest(empty, digest, E.DER, der, part) = E.InvalidKey); ASSERT(E.Sign(empty, digest, E.DER, der, part) = E.InvalidKey);
+  (* Wrong calls. *)
+  ASSERT(E.SignDigest(key, short, E.DER, der, part) = E.InvalidRange); ASSERT(E.SignDigest(key, long, E.DER, der, part) = E.InvalidRange);
+  ASSERT(E.SignDigest(key, digest, 0, der, part) = E.InvalidRange); ASSERT(E.SignDigest(key, digest, 3, der, part) = E.InvalidRange);
+  ASSERT(E.SignDigest(key, digest, E.DER, middle, part) = E.NoSpace); ASSERT(E.SignDigest(key, digest, E.Fixed, small, part) = E.NoSpace);
+  ASSERT((part.start = 7) & (part.count = 9)); part.start := 0; part.count := 0;
+  Expect(small, part, digest, 0); Expect(middle, part, digest, 0); Expect(der, part, digest, 0);
+  ASSERT(E.SignDigest(key, digest, E.Fixed, fixed, part) = E.Ok);
+  (* 0, the group order and what lies above are no private keys, and the old key stays. *)
+  ASSERT(E.ImportPrivate(k, key) = E.InvalidKey); ASSERT(E.ImportPrivate(short, key) = E.InvalidKey); ASSERT(E.ImportPrivate(long, key) = E.InvalidKey);
+  at := 0; T.Take("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"::bytes, at, k);
+  ASSERT(E.ImportPrivate(k, key) = E.InvalidKey); k[31] := 82; ASSERT(E.ImportPrivate(k, key) = E.InvalidKey);
+  k[31] := 80; ASSERT(E.ImportPrivate(k, empty) = E.Ok); ASSERT(E.ExportPrivate(key, short) = E.InvalidRange);
+  ASSERT(E.ExportPrivate(key, back) = E.Ok); ASSERT(T.Same(back, good));
+  E.Wipe(key); Gone(key); ASSERT(E.SignDigest(key, digest, E.DER, der, part) = E.InvalidKey)
+END Refusals;
+
+PROCEDURE Generated;
+VAR a, b: E.PrivateKey; p, q: E.PublicKey; x, y: ARRAY 32 OF BYTE; s: ARRAY 72 OF BYTE; part: Bytes.Range;
+BEGIN
+  ASSERT(E.Generate(E.P256, a) = E.Ok); ASSERT(E.Generate(E.P256, b) = E.Ok); ASSERT(E.ExportPrivate(a, x) = E.Ok); ASSERT(E.ExportPrivate(b, y) = E.Ok); ASSERT(~T.Same(x, y));
+  ASSERT(E.Generate(E.P384, a) = E.Unsupported); ASSERT((E.Generate(0, a) = E.InvalidRange) & (E.Generate(77, a) = E.InvalidRange)); ASSERT(E.ExportPrivate(a, y) = E.Ok); ASSERT(T.Same(x, y)); (* no key on another curve *)
+  ASSERT(E.ImportPrivate(x, a) = E.Ok);
+  ASSERT(E.PublicOf(a, p) = E.Ok); ASSERT(E.PublicOf(b, q) = E.Ok); ASSERT(E.Sign(a, x, E.DER, s, part) = E.Ok);
+  ASSERT(E.VerifyRange(p, x, s, part, E.DER) = E.NotAuthentic); ASSERT(E.VerifyRange(q, x, s, part, E.DER) = E.NotAuthentic)
+END Generated;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Published; Skipped; Table(Cases.published, 2); Table(Cases.more, 33); Refusals; Generated;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,359 @@
+(** HKDF of RFC 5869: make independent keys from one strong secret. Name the use of each key in
+   info. A password is not a strong secret. The salt may be empty. Heap-free.
+   The order is secret, salt, info. With secret and salt exchanged the result is Ok and another key.
+   A secret of all zero is taken, because TLS 1.3 gives one, and a salt of zeros, when there is no shared key: check that yours has been filled.
+   output may be the same array as any input. *)
+MODULE Crypto.HKDF;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, H256 := Crypto.Core.HMAC256, H384 := Crypto.Core.HMAC384,
+  H512 := Crypto.Core.HMAC512, M256 := Crypto.Internal.MAC256, M384 := Crypto.Internal.MAC384, M512 := Crypto.Internal.MAC512,
+  Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+
+PROCEDURE Condense256(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; VAR key: H256.Tag): INTEGER;
+VAR k: H256.Key; part: Bytes.Range; zero: ARRAY 1 OF BYTE; status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(secret), secretPart.start, secretPart.count) OR ~Bytes.ValidRange(LEN(salt), saltPart.start, saltPart.count) THEN
+    status := InvalidRange
+  ELSIF secretPart.count = 0 THEN status := InvalidKey
+  ELSE
+    (* HMAC pads a key with zeros, so one zero byte is the same as no salt. *)
+    IF saltPart.count = 0 THEN part.start := 0; part.count := 1; status := M256.LoadShortKey(k, zero, part)
+    ELSE status := M256.LoadShortKey(k, salt, saltPart) END;
+    IF status = Ok THEN status := M256.Make(k, secret, secretPart, key) END;
+    M256.WipeKey(k)
+  END;
+  RETURN status
+END Condense256;
+
+PROCEDURE Blocks256(key: H256.Tag; info: ARRAY OF BYTE; count: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H256.Key; s: H256.State; t: H256.Tag; number: ARRAY 1 OF BYTE; i, status: INTEGER;
+BEGIN
+  status := M256.LoadKey(k, key); i := 0;
+  WHILE (status = Ok) & (i < count) DO
+    IF i MOD H256.Size = 0 THEN
+      number[0] := i DIV H256.Size + 1;
+      ASSERT(M256.Open(s, k) = Ok);
+      IF i > 0 THEN ASSERT(M256.Update(s, t) = Ok) END;
+      IF LEN(info) > 0 THEN ASSERT(M256.Update(s, info) = Ok) END;
+      ASSERT((M256.Update(s, number) = Ok) & (M256.Finish(s, t) = Ok))
+    END;
+    output[i] := t[i MOD H256.Size]; INC(i)
+  END;
+  SYSTEM.WIPE(t); M256.WipeKey(k);
+  RETURN status
+END Blocks256;
+
+(* Every block takes in info once more, and output may be the same array. So nothing is written before the last block is made. *)
+PROCEDURE Apart256(key: H256.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR all: ARRAY 255*H256.Size OF BYTE; i, status: INTEGER; (* LIMITS.md#hkdf *)
+BEGIN
+  status := Blocks256(key, info, LEN(output), all);
+  IF status = Ok THEN FOR i := 0 TO LEN(output) - 1 DO output[i] := all[i] END END;
+  SYSTEM.WIPE(all);
+  RETURN status
+END Apart256;
+
+PROCEDURE Stretch256(key: H256.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF LEN(output) > 255*H256.Size THEN status := TooLarge (* LIMITS.md#hkdf *)
+  ELSIF LEN(output) > H256.Size THEN status := Apart256(key, info, output)
+  ELSE status := Blocks256(key, info, LEN(output), output) END;
+  RETURN status
+END Stretch256;
+
+PROCEDURE Extract256Work(secret, salt: ARRAY OF BYTE; VAR key: H256.Tag): INTEGER;
+VAR secretPart, saltPart: Bytes.Range;
+BEGIN
+  secretPart.start := 0; secretPart.count := LEN(secret); saltPart.start := 0; saltPart.count := LEN(salt);
+  RETURN Condense256(secret, secretPart, salt, saltPart, key)
+END Extract256Work;
+
+(** Step one with SHA-256: condense a secret and a salt into a key. InvalidKey for an empty secret, and key is then unchanged. KEEP THE
+   ORDER: with secret and salt exchanged the result is Ok and another key. *)
+PROCEDURE Extract256*(secret, salt: ARRAY OF BYTE; VAR key: H256.Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(secret, salt: ARRAY OF BYTE; VAR key: H256.Tag): INTEGER;
+BEGIN
+  work := Extract256Work; IF Scrub.never THEN work := Extract256 END;
+  status := work(secret, salt, key); Scrub.Stack;
+  RETURN status
+END Extract256;
+
+(** Step two with SHA-256: stretch a key from Extract256 to the whole of output, bound to info. TooLarge for more than 255 times 32
+   bytes, and output is then unchanged. Give each use of a key an info of its own. *)
+PROCEDURE Expand256*(key: H256.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: H256.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := Stretch256; IF Scrub.never THEN work := Expand256 END;
+  status := work(key, info, output); Scrub.Deep;
+  RETURN status
+END Expand256;
+
+PROCEDURE SHA256RangeWork(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE;
+                          VAR output: ARRAY OF BYTE): INTEGER;
+VAR key: H256.Tag; status: INTEGER;
+BEGIN
+  IF LEN(output) > 255*H256.Size THEN status := TooLarge (* LIMITS.md#hkdf *)
+  ELSE
+    status := Condense256(secret, secretPart, salt, saltPart, key);
+    IF status = Ok THEN status := Stretch256(key, info, output) END;
+    SYSTEM.WIPE(key)
+  END;
+  RETURN status
+END SHA256RangeWork;
+
+(** SHA256 with a secret and a salt that are only parts of their arrays. InvalidRange when one does not lie in its array. On failure
+   output is unchanged. *)
+PROCEDURE SHA256Range*(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE;
+                       VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := SHA256RangeWork; IF Scrub.never THEN work := SHA256Range END;
+  status := work(secret, secretPart, salt, saltPart, info, output); Scrub.Deep;
+  RETURN status
+END SHA256Range;
+
+(** Both steps with SHA-256: fill output, up to 255 times 32 bytes, TooLarge for more. InvalidKey for an empty secret. On failure output
+   is unchanged. KEEP THE ORDER: secret, salt, info. A password is not a secret for this: take Crypto.Argon2id. *)
+PROCEDURE SHA256*(secret, salt, info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR secretPart, saltPart: Bytes.Range;
+BEGIN
+  secretPart.start := 0; secretPart.count := LEN(secret); saltPart.start := 0; saltPart.count := LEN(salt);
+  RETURN SHA256Range(secret, secretPart, salt, saltPart, info, output)
+END SHA256;
+
+PROCEDURE Condense384(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; VAR key: H384.Tag): INTEGER;
+VAR k: H384.Key; part: Bytes.Range; zero: ARRAY 1 OF BYTE; status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(secret), secretPart.start, secretPart.count) OR ~Bytes.ValidRange(LEN(salt), saltPart.start, saltPart.count) THEN
+    status := InvalidRange
+  ELSIF secretPart.count = 0 THEN status := InvalidKey
+  ELSE
+    (* HMAC pads a key with zeros, so one zero byte is the same as no salt. *)
+    IF saltPart.count = 0 THEN part.start := 0; part.count := 1; status := M384.LoadShortKey(k, zero, part)
+    ELSE status := M384.LoadShortKey(k, salt, saltPart) END;
+    IF status = Ok THEN status := M384.Make(k, secret, secretPart, key) END;
+    M384.WipeKey(k)
+  END;
+  RETURN status
+END Condense384;
+
+PROCEDURE Blocks384(key: H384.Tag; info: ARRAY OF BYTE; count: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H384.Key; s: H384.State; t: H384.Tag; number: ARRAY 1 OF BYTE; i, status: INTEGER;
+BEGIN
+  status := M384.LoadKey(k, key); i := 0;
+  WHILE (status = Ok) & (i < count) DO
+    IF i MOD H384.Size = 0 THEN
+      number[0] := i DIV H384.Size + 1;
+      ASSERT(M384.Open(s, k) = Ok);
+      IF i > 0 THEN ASSERT(M384.Update(s, t) = Ok) END;
+      IF LEN(info) > 0 THEN ASSERT(M384.Update(s, info) = Ok) END;
+      ASSERT((M384.Update(s, number) = Ok) & (M384.Finish(s, t) = Ok))
+    END;
+    output[i] := t[i MOD H384.Size]; INC(i)
+  END;
+  SYSTEM.WIPE(t); M384.WipeKey(k);
+  RETURN status
+END Blocks384;
+
+(* Every block takes in info once more, and output may be the same array. So nothing is written before the last block is made. *)
+PROCEDURE Apart384(key: H384.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR all: ARRAY 255*H384.Size OF BYTE; i, status: INTEGER; (* LIMITS.md#hkdf *)
+BEGIN
+  status := Blocks384(key, info, LEN(output), all);
+  IF status = Ok THEN FOR i := 0 TO LEN(output) - 1 DO output[i] := all[i] END END;
+  SYSTEM.WIPE(all);
+  RETURN status
+END Apart384;
+
+PROCEDURE Stretch384(key: H384.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF LEN(output) > 255*H384.Size THEN status := TooLarge (* LIMITS.md#hkdf *)
+  ELSIF LEN(output) > H384.Size THEN status := Apart384(key, info, output)
+  ELSE status := Blocks384(key, info, LEN(output), output) END;
+  RETURN status
+END Stretch384;
+
+PROCEDURE Extract384Work(secret, salt: ARRAY OF BYTE; VAR key: H384.Tag): INTEGER;
+VAR secretPart, saltPart: Bytes.Range;
+BEGIN
+  secretPart.start := 0; secretPart.count := LEN(secret); saltPart.start := 0; saltPart.count := LEN(salt);
+  RETURN Condense384(secret, secretPart, salt, saltPart, key)
+END Extract384Work;
+
+(** Step one with SHA-384: condense a secret and a salt into a key. InvalidKey for an empty secret, and key is then unchanged. KEEP THE
+   ORDER: with secret and salt exchanged the result is Ok and another key. *)
+PROCEDURE Extract384*(secret, salt: ARRAY OF BYTE; VAR key: H384.Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(secret, salt: ARRAY OF BYTE; VAR key: H384.Tag): INTEGER;
+BEGIN
+  work := Extract384Work; IF Scrub.never THEN work := Extract384 END;
+  status := work(secret, salt, key); Scrub.Stack;
+  RETURN status
+END Extract384;
+
+(** Step two with SHA-384: stretch a key from Extract384 to the whole of output, bound to info. TooLarge for more than 255 times 48
+   bytes, and output is then unchanged. Give each use of a key an info of its own. *)
+PROCEDURE Expand384*(key: H384.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: H384.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := Stretch384; IF Scrub.never THEN work := Expand384 END;
+  status := work(key, info, output); Scrub.Deep;
+  RETURN status
+END Expand384;
+
+PROCEDURE SHA384RangeWork(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE;
+                          VAR output: ARRAY OF BYTE): INTEGER;
+VAR key: H384.Tag; status: INTEGER;
+BEGIN
+  IF LEN(output) > 255*H384.Size THEN status := TooLarge (* LIMITS.md#hkdf *)
+  ELSE
+    status := Condense384(secret, secretPart, salt, saltPart, key);
+    IF status = Ok THEN status := Stretch384(key, info, output) END;
+    SYSTEM.WIPE(key)
+  END;
+  RETURN status
+END SHA384RangeWork;
+
+(** SHA384 with a secret and a salt that are only parts of their arrays. InvalidRange when one does not lie in its array. On failure
+   output is unchanged. *)
+PROCEDURE SHA384Range*(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE;
+                       VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := SHA384RangeWork; IF Scrub.never THEN work := SHA384Range END;
+  status := work(secret, secretPart, salt, saltPart, info, output); Scrub.Deep;
+  RETURN status
+END SHA384Range;
+
+(** Both steps with SHA-384: fill output, up to 255 times 48 bytes, TooLarge for more. InvalidKey for an empty secret. On failure output
+   is unchanged. KEEP THE ORDER: secret, salt, info. A password is not a secret for this: take Crypto.Argon2id. *)
+PROCEDURE SHA384*(secret, salt, info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR secretPart, saltPart: Bytes.Range;
+BEGIN
+  secretPart.start := 0; secretPart.count := LEN(secret); saltPart.start := 0; saltPart.count := LEN(salt);
+  RETURN SHA384Range(secret, secretPart, salt, saltPart, info, output)
+END SHA384;
+
+PROCEDURE Condense512(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; VAR key: H512.Tag): INTEGER;
+VAR k: H512.Key; part: Bytes.Range; zero: ARRAY 1 OF BYTE; status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(secret), secretPart.start, secretPart.count) OR ~Bytes.ValidRange(LEN(salt), saltPart.start, saltPart.count) THEN
+    status := InvalidRange
+  ELSIF secretPart.count = 0 THEN status := InvalidKey
+  ELSE
+    (* HMAC pads a key with zeros, so one zero byte is the same as no salt. *)
+    IF saltPart.count = 0 THEN part.start := 0; part.count := 1; status := M512.LoadShortKey(k, zero, part)
+    ELSE status := M512.LoadShortKey(k, salt, saltPart) END;
+    IF status = Ok THEN status := M512.Make(k, secret, secretPart, key) END;
+    M512.WipeKey(k)
+  END;
+  RETURN status
+END Condense512;
+
+PROCEDURE Blocks512(key: H512.Tag; info: ARRAY OF BYTE; count: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H512.Key; s: H512.State; t: H512.Tag; number: ARRAY 1 OF BYTE; i, status: INTEGER;
+BEGIN
+  status := M512.LoadKey(k, key); i := 0;
+  WHILE (status = Ok) & (i < count) DO
+    IF i MOD H512.Size = 0 THEN
+      number[0] := i DIV H512.Size + 1;
+      ASSERT(M512.Open(s, k) = Ok);
+      IF i > 0 THEN ASSERT(M512.Update(s, t) = Ok) END;
+      IF LEN(info) > 0 THEN ASSERT(M512.Update(s, info) = Ok) END;
+      ASSERT((M512.Update(s, number) = Ok) & (M512.Finish(s, t) = Ok))
+    END;
+    output[i] := t[i MOD H512.Size]; INC(i)
+  END;
+  SYSTEM.WIPE(t); M512.WipeKey(k);
+  RETURN status
+END Blocks512;
+
+(* Every block takes in info once more, and output may be the same array. So nothing is written before the last block is made. *)
+PROCEDURE Apart512(key: H512.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR all: ARRAY 255*H512.Size OF BYTE; i, status: INTEGER; (* LIMITS.md#hkdf *)
+BEGIN
+  status := Blocks512(key, info, LEN(output), all);
+  IF status = Ok THEN FOR i := 0 TO LEN(output) - 1 DO output[i] := all[i] END END;
+  SYSTEM.WIPE(all);
+  RETURN status
+END Apart512;
+
+PROCEDURE Stretch512(key: H512.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF LEN(output) > 255*H512.Size THEN status := TooLarge (* LIMITS.md#hkdf *)
+  ELSIF LEN(output) > H512.Size THEN status := Apart512(key, info, output)
+  ELSE status := Blocks512(key, info, LEN(output), output) END;
+  RETURN status
+END Stretch512;
+
+PROCEDURE Extract512Work(secret, salt: ARRAY OF BYTE; VAR key: H512.Tag): INTEGER;
+VAR secretPart, saltPart: Bytes.Range;
+BEGIN
+  secretPart.start := 0; secretPart.count := LEN(secret); saltPart.start := 0; saltPart.count := LEN(salt);
+  RETURN Condense512(secret, secretPart, salt, saltPart, key)
+END Extract512Work;
+
+(** Step one with SHA-512: condense a secret and a salt into a key. InvalidKey for an empty secret, and key is then unchanged. KEEP THE
+   ORDER: with secret and salt exchanged the result is Ok and another key. *)
+PROCEDURE Extract512*(secret, salt: ARRAY OF BYTE; VAR key: H512.Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(secret, salt: ARRAY OF BYTE; VAR key: H512.Tag): INTEGER;
+BEGIN
+  work := Extract512Work; IF Scrub.never THEN work := Extract512 END;
+  status := work(secret, salt, key); Scrub.Stack;
+  RETURN status
+END Extract512;
+
+(** Step two with SHA-512: stretch a key from Extract512 to the whole of output, bound to info. TooLarge for more than 255 times 64
+   bytes, and output is then unchanged. Give each use of a key an info of its own. *)
+PROCEDURE Expand512*(key: H512.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: H512.Tag; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := Stretch512; IF Scrub.never THEN work := Expand512 END;
+  status := work(key, info, output); Scrub.Deep;
+  RETURN status
+END Expand512;
+
+PROCEDURE SHA512RangeWork(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE;
+                          VAR output: ARRAY OF BYTE): INTEGER;
+VAR key: H512.Tag; status: INTEGER;
+BEGIN
+  IF LEN(output) > 255*H512.Size THEN status := TooLarge (* LIMITS.md#hkdf *)
+  ELSE
+    status := Condense512(secret, secretPart, salt, saltPart, key);
+    IF status = Ok THEN status := Stretch512(key, info, output) END;
+    SYSTEM.WIPE(key)
+  END;
+  RETURN status
+END SHA512RangeWork;
+
+(** SHA512 with a secret and a salt that are only parts of their arrays. InvalidRange when one does not lie in its array. On failure
+   output is unchanged. *)
+PROCEDURE SHA512Range*(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE;
+                       VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(secret: ARRAY OF BYTE; secretPart: Bytes.Range; salt: ARRAY OF BYTE; saltPart: Bytes.Range; info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := SHA512RangeWork; IF Scrub.never THEN work := SHA512Range END;
+  status := work(secret, secretPart, salt, saltPart, info, output); Scrub.Deep;
+  RETURN status
+END SHA512Range;
+
+(** Both steps with SHA-512: fill output, up to 255 times 64 bytes, TooLarge for more. InvalidKey for an empty secret. On failure output
+   is unchanged. KEEP THE ORDER: secret, salt, info. A password is not a secret for this: take Crypto.Argon2id. *)
+PROCEDURE SHA512*(secret, salt, info: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR secretPart, saltPart: Bytes.Range;
+BEGIN
+  secretPart.start := 0; secretPart.count := LEN(secret); saltPart.start := 0; saltPart.count := LEN(salt);
+  RETURN SHA512Range(secret, secretPart, salt, saltPart, info, output)
+END SHA512;
+END Crypto.HKDF.

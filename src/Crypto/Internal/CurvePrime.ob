@@ -1,0 +1,141 @@
+MODULE Crypto.Internal.CurvePrime;
+
+(* Private to this package. The curves P-256 and P-384 of SP 800-186, y^2 = x^3 - 3x + b.
+   Points are projective, x = X/Z and y = Y/Z, and the neutral point is 0 : 1 : 0.
+   The addition is the complete one of Renes, Costello and Batina (2016, theorem 1) with a = -3.
+   Both curves have an odd number of points, so it is right for every pair: equal, opposite or
+   neutral. That leaves no special cases to get wrong. *)
+IMPORT F := Crypto.Internal.FieldPrime;
+
+TYPE
+  Point* = RECORD x*, y*, z*: F.Element END;
+  Curve* = RECORD
+    size*: INTEGER;      (* the bytes of a coordinate and of a scalar *)
+    p*, n*: F.Field;     (* the field, and the integers modulo the group order *)
+    b, b3: F.Element;    (* b and 3b *)
+    g*: Point
+  END;
+
+(* Written once by the module body. *)
+VAR p256*, p384*: Curve;
+
+(* r := p + q, also when they are the same point. *)
+PROCEDURE Add*(c: Curve; p, q: Point; VAR r: Point);
+VAR xx, yy, zz, xy, xz, yz, t, u, m, plus, minus, line: F.Element;
+
+  (* r := a*d + b*e. *)
+  PROCEDURE Cross(a, d, b, e: F.Element; VAR r: F.Element);
+  VAR v, w: F.Element;
+  BEGIN F.Mul(c.p, a, d, v); F.Mul(c.p, b, e, w); F.Add(c.p, v, w, r) END Cross;
+
+  PROCEDURE Triple(a: F.Element; VAR r: F.Element);
+  VAR v: F.Element;
+  BEGIN F.Add(c.p, a, a, v); F.Add(c.p, v, a, r) END Triple;
+
+BEGIN
+  F.Mul(c.p, p.x, q.x, xx); F.Mul(c.p, p.y, q.y, yy); F.Mul(c.p, p.z, q.z, zz);
+  Cross(p.x, q.y, q.x, p.y, xy); Cross(p.x, q.z, q.x, p.z, xz); Cross(p.y, q.z, q.y, p.z, yz);
+  (* t = 3b zz - 3 xz, plus = yy + t, minus = yy - t *)
+  F.Mul(c.p, c.b3, zz, t); Triple(xz, u); F.Sub(c.p, t, u, t);
+  F.Add(c.p, yy, t, plus); F.Sub(c.p, yy, t, minus);
+  (* m = 3b xz - 3 xx - 9 zz, line = 3 xx - 3 zz *)
+  F.Mul(c.p, c.b3, xz, m); Triple(xx, line); F.Sub(c.p, m, line, m);
+  Triple(zz, u); F.Sub(c.p, line, u, line); Triple(u, u); F.Sub(c.p, m, u, m);
+  F.Mul(c.p, xy, minus, r.x); F.Mul(c.p, yz, m, u); F.Sub(c.p, r.x, u, r.x);
+  Cross(plus, minus, line, m, r.y);
+  Cross(yz, plus, xy, line, r.z)
+END Add;
+
+(* The point with the big-endian coordinates at data[start]. FALSE when one of them is not
+   below p or when they are not on the curve. The neutral point has no such form. *)
+PROCEDURE Load*(c: Curve; data: ARRAY OF BYTE; start: INTEGER; VAR r: Point): BOOLEAN;
+VAR q: Point; left, right, t: F.Element; ok: BOOLEAN;
+BEGIN
+  ok := (F.Load(c.p, data, start, FALSE, q.x) = 1) & (F.Load(c.p, data, start + c.size, FALSE, q.y) = 1);
+  IF ok THEN
+    (* y^2 = (x^2 - 3) x + b *)
+    F.Square(c.p, q.y, left); F.Square(c.p, q.x, right);
+    F.Add(c.p, c.p.one, c.p.one, t); F.Add(c.p, t, c.p.one, t);
+    F.Sub(c.p, right, t, right); F.Mul(c.p, right, q.x, right); F.Add(c.p, right, c.b, right);
+    ok := F.Same(c.p, left, right) = 1
+  END;
+  IF ok THEN q.z := c.p.one; r := q END;
+  RETURN ok
+END Load;
+
+(* data[start] := the big-endian coordinates x and y, or zeros for the neutral point. *)
+PROCEDURE Store*(c: Curve; p: Point; VAR data: ARRAY OF BYTE; start: INTEGER);
+VAR z, t: F.Element;
+BEGIN
+  F.Invert(c.p, p.z, z);
+  F.Mul(c.p, p.x, z, t); F.Store(c.p, t, FALSE, data, start);
+  F.Mul(c.p, p.y, z, t); F.Store(c.p, t, FALSE, data, start + c.size)
+END Store;
+
+(* r := k * q for a secret big-endian scalar of c.size bytes. Every bit takes one addition and one
+   doubling, and masks decide which point gets which. b - a = q holds throughout. *)
+PROCEDURE Multiply*(c: Curve; k: ARRAY OF BYTE; q: Point; VAR r: Point);
+VAR a, b: Point; i, bit: INTEGER;
+
+  PROCEDURE Exchange;
+  BEGIN F.Swap(c.p, bit, a.x, b.x); F.Swap(c.p, bit, a.y, b.y); F.Swap(c.p, bit, a.z, b.z) END Exchange;
+
+BEGIN
+  a.y := c.p.one; b := q;
+  FOR i := 0 TO 8*c.size - 1 DO (* LIMITS.md#p-256-and-p-384 *)
+    bit := ORD(BITS(ASR(k[i DIV 8], 7 - i MOD 8)) * {0});
+    Exchange; Add(c, a, b, b); Add(c, a, a, a); Exchange
+  END;
+  r := a
+END Multiply;
+
+(* r := u * g + v * q for big-endian scalars of c.size bytes. The time depends on u and v,
+   so they must be public. *)
+PROCEDURE Combine*(c: Curve; u, v: ARRAY OF BYTE; q: Point; VAR r: Point);
+VAR sum: Point; i: INTEGER;
+BEGIN
+  sum.y := c.p.one;
+  FOR i := 0 TO 8*c.size - 1 DO (* LIMITS.md#p-256-and-p-384 *)
+    Add(c, sum, sum, sum);
+    IF ODD(ASR(u[i DIV 8], 7 - i MOD 8)) THEN Add(c, sum, c.g, sum) END;
+    IF ODD(ASR(v[i DIV 8], 7 - i MOD 8)) THEN Add(c, sum, q, sum) END
+  END;
+  r := sum
+END Combine;
+
+(* value := the number of lowercase hexadecimal digits in text. *)
+PROCEDURE Digits(text: ARRAY OF BYTE; VAR value: ARRAY OF BYTE);
+VAR i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(text) - 1 DO
+    d := text[i]; IF d >= 97 THEN DEC(d, 87) ELSE DEC(d, 48) END;
+    value[i DIV 2] := 16*(value[i DIV 2] MOD 16) + d
+  END
+END Digits;
+
+PROCEDURE Open(VAR c: Curve; p, n, b, x, y: ARRAY OF BYTE);
+VAR data: ARRAY 48 OF BYTE; point: ARRAY 96 OF BYTE; half: ARRAY 48 OF BYTE; i: INTEGER; (* LIMITS.md#p-256-and-p-384 *)
+BEGIN
+  c.size := LEN(p) DIV 2;
+  F.Open(c.p, p); F.Open(c.n, n);
+  Digits(b, data); ASSERT(F.Load(c.p, data, 0, FALSE, c.b) = 1);
+  F.Add(c.p, c.b, c.b, c.b3); F.Add(c.p, c.b3, c.b, c.b3);
+  Digits(x, half); FOR i := 0 TO c.size - 1 DO point[i] := half[i] END;
+  Digits(y, half); FOR i := 0 TO c.size - 1 DO point[c.size + i] := half[i] END;
+  ASSERT(Load(c, point, 0, c.g))
+END Open;
+
+BEGIN
+  Open(p256,
+    "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"::bytes,
+    "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"::bytes,
+    "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"::bytes,
+    "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"::bytes,
+    "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"::bytes);
+  Open(p384,
+    "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff"::bytes,
+    "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"::bytes,
+    "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef"::bytes,
+    "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"::bytes,
+    "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"::bytes)
+END Crypto.Internal.CurvePrime.

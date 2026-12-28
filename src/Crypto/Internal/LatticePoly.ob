@@ -1,0 +1,190 @@
+MODULE Crypto.Internal.LatticePoly;
+
+(* Private to this package. The polynomials of FIPS 203: 256 numbers from 0 through Q - 1.
+   No branch, index or division depends on a number here, except in Uniform, whose numbers are public. The compiler
+   must not see a division by Q either, because it might leave one in the machine code, whose time could tell the number.
+   Quotient does it by a multiplication. Loop counts and widths are public. *)
+IMPORT K := Crypto.Internal.Keccak, L := Crypto.Internal.FieldLimbs;
+
+CONST
+  N* = 256; Q* = 3329; (* LIMITS.md#ml-kem *)
+  (* 2^40 / Q, rounded up. *)
+  Inverse = 330282857;
+  (* 1/128 modulo Q. *)
+  Scale = 3303;
+
+TYPE Poly* = ARRAY N OF INTEGER;
+
+(* 17^(i with its seven bits reversed) mod Q. Written once by the module body. *)
+VAR roots: ARRAY 128 OF INTEGER; (* LIMITS.md#ml-kem *)
+
+(* x DIV Q for x from 0 through 2^28. Inverse is too large by less than 1 part in 2^28, which never reaches the next number. *)
+PROCEDURE Quotient*(x: INTEGER): INTEGER;
+BEGIN RETURN ASR(L.Mul(x, Inverse), 40) END Quotient;
+
+(* x MOD Q for the same x. *)
+PROCEDURE Reduce*(x: INTEGER): INTEGER;
+BEGIN RETURN L.Sub(x, L.Mul(Quotient(x), Q)) END Reduce;
+
+(* x + y and x - y modulo Q. *)
+PROCEDURE Plus(x, y: INTEGER): INTEGER;
+VAR z: INTEGER;
+BEGIN z := L.Sub(L.Add(x, y), Q); RETURN L.Add(z, L.And(ASR(z, 63), Q)) END Plus;
+
+PROCEDURE Minus(x, y: INTEGER): INTEGER;
+VAR z: INTEGER;
+BEGIN z := L.Sub(x, y); RETURN L.Add(z, L.And(ASR(z, 63), Q)) END Minus;
+
+PROCEDURE Clear*(VAR p: Poly);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO N - 1 DO p[i] := 0 END END Clear;
+
+PROCEDURE Add*(VAR p: Poly; q: Poly);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO N - 1 DO p[i] := Plus(p[i], q[i]) END END Add;
+
+(* p := q - p. *)
+PROCEDURE SubtractFrom*(q: Poly; VAR p: Poly);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO N - 1 DO p[i] := Minus(q[i], p[i]) END END SubtractFrom;
+
+(* The number-theoretic transform, algorithm 9. *)
+PROCEDURE Transform*(VAR p: Poly);
+VAR root, size, start, j, t: INTEGER;
+BEGIN
+  root := 1; size := 128;
+  WHILE size >= 2 DO (* LIMITS.md#ml-kem *)
+    start := 0;
+    WHILE start < N DO
+      FOR j := start TO start + size - 1 DO
+        t := Reduce(L.Mul(roots[root], p[j + size]));
+        p[j + size] := Minus(p[j], t); p[j] := Plus(p[j], t)
+      END;
+      INC(root); INC(start, 2*size)
+    END;
+    size := size DIV 2
+  END
+END Transform;
+
+(* And back, algorithm 10. *)
+PROCEDURE Return*(VAR p: Poly);
+VAR root, size, start, j, t: INTEGER;
+BEGIN
+  root := 127; size := 2;
+  WHILE size <= 128 DO (* LIMITS.md#ml-kem *)
+    start := 0;
+    WHILE start < N DO
+      FOR j := start TO start + size - 1 DO
+        t := p[j]; p[j] := Plus(t, p[j + size]);
+        p[j + size] := Reduce(L.Mul(roots[root], Minus(p[j + size], t)))
+      END;
+      DEC(root); INC(start, 2*size)
+    END;
+    size := 2*size
+  END;
+  FOR j := 0 TO N - 1 DO p[j] := Reduce(L.Mul(p[j], Scale)) END
+END Return;
+
+(* sum := sum + a * b for transformed a and b, algorithms 11 and 12. *)
+PROCEDURE Accumulate*(a, b: Poly; VAR sum: Poly);
+VAR i, c, t: INTEGER;
+BEGIN
+  FOR i := 0 TO N - 2 BY 2 DO
+    t := Reduce(L.Mul(a[i+1], b[i+1])); c := roots[64 + i DIV 4];
+    IF i MOD 4 = 2 THEN c := Q - c END;
+    sum[i] := Reduce(L.Add(sum[i], L.Add(L.Mul(a[i], b[i]), L.Mul(t, c))));
+    sum[i+1] := Reduce(L.Add(sum[i+1], L.Add(L.Mul(a[i], b[i+1]), L.Mul(a[i+1], b[i]))))
+  END
+END Accumulate;
+
+(* Each number to width bits, rounded: 2^width * x / Q modulo 2^width. *)
+PROCEDURE Compress*(width: INTEGER; VAR p: Poly);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO N - 1 DO p[i] := L.And(Quotient(L.Add(LSL(p[i], width), Q DIV 2)), LSL(1, width) - 1) END
+END Compress;
+
+(* And back: Q * x / 2^width, rounded. *)
+PROCEDURE Decompress*(width: INTEGER; VAR p: Poly);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO N - 1 DO p[i] := ASR(L.Add(L.Mul(p[i], Q), LSL(1, width - 1)), width) END
+END Decompress;
+
+(* 256 numbers of width bits in 32*width bytes of data from at on, the lowest bit first. *)
+PROCEDURE Pack*(width: INTEGER; p: Poly; VAR data: ARRAY OF BYTE; at: INTEGER);
+VAR i, bits, held: INTEGER;
+BEGIN
+  bits := 0; held := 0;
+  FOR i := 0 TO N - 1 DO
+    held := L.Or(held, LSL(p[i], bits)); INC(bits, width);
+    WHILE bits >= 8 DO data[at] := held MOD 256; INC(at); held := ASR(held, 8); DEC(bits, 8) END (* LIMITS.md#ml-kem *)
+  END
+END Pack;
+
+PROCEDURE Unpack*(width: INTEGER; data: ARRAY OF BYTE; at: INTEGER; VAR p: Poly);
+VAR i, bits, held: INTEGER;
+BEGIN
+  bits := 0; held := 0;
+  FOR i := 0 TO N - 1 DO
+    WHILE bits < width DO held := L.Or(held, LSL(data[at], bits)); INC(at); INC(bits, 8) END;
+    p[i] := L.And(held, LSL(1, width) - 1); held := ASR(held, width); DEC(bits, width)
+  END
+END Unpack;
+
+(* 0 when every number of 12 bits is below Q, otherwise 1. *)
+PROCEDURE Outside*(p: Poly): INTEGER;
+VAR i, all: INTEGER;
+BEGIN
+  all := 0;
+  FOR i := 0 TO N - 1 DO all := L.Or(all, L.Sub(Q - 1, p[i])) END;
+  RETURN L.And(ASR(all, 63), 1)
+END Outside;
+
+(* Small numbers around 0 from 64*eta random bytes, algorithm 8: eta bits count up and eta bits count down. *)
+PROCEDURE Noise*(eta: INTEGER; data: ARRAY OF BYTE; VAR p: Poly);
+VAR i, j, at, up, down: INTEGER;
+BEGIN
+  at := 0;
+  FOR i := 0 TO N - 1 DO
+    up := 0; down := 0;
+    FOR j := 0 TO eta - 1 DO
+      up := L.Add(up, L.And(ASR(data[at DIV 8], at MOD 8), 1));
+      down := L.Add(down, L.And(ASR(data[(at + eta) DIV 8], (at + eta) MOD 8), 1)); INC(at)
+    END;
+    INC(at, eta); p[i] := Minus(up, down)
+  END
+END Noise;
+
+(* One polynomial of the public matrix, algorithm 7. hash has taken the seed, which is part of the public key, and was started.
+   What it draws is public, so numbers at or above Q are thrown away by a branch. Nothing else may be: the
+   tool that looks for branches on secrets allows those in this procedure only. *)
+PROCEDURE Uniform*(VAR hash: K.State; VAR p: Poly);
+VAR block: ARRAY 168 OF BYTE; n, i, x, y: INTEGER; (* LIMITS.md#ml-kem *)
+BEGIN
+  n := 0;
+  WHILE n < N DO
+    K.Next(hash, block, 0); i := 0;
+    WHILE (i < LEN(block)) & (n < N) DO
+      x := block[i] + 256*(block[i+1] MOD 16); y := block[i+1] DIV 16 + 16*block[i+2]; INC(i, 3);
+      IF x < Q THEN p[n] := x; INC(n) END;
+      IF (y < Q) & (n < N) THEN p[n] := y; INC(n) END
+    END
+  END
+END Uniform;
+
+PROCEDURE Powers;
+VAR i, bit, exponent, power: INTEGER;
+BEGIN
+  FOR i := 0 TO 127 DO (* LIMITS.md#ml-kem *)
+    exponent := 0;
+    FOR bit := 0 TO 6 DO exponent := 2*exponent + ASR(i, bit) MOD 2 END; (* LIMITS.md#ml-kem *)
+    power := 1;
+    WHILE exponent > 0 DO power := power*17 MOD Q; DEC(exponent) END;
+    roots[i] := power
+  END
+END Powers;
+
+BEGIN
+  Powers
+END Crypto.Internal.LatticePoly.

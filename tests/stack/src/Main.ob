@@ -1,0 +1,120 @@
+MODULE Main;
+(* After each public procedure that takes or makes a secret, called once, the stack below its caller must look the same whatever the
+   secret was, and the zeros must have reached as deep as it went. Every call is looked at by itself. For one that may leave
+   something, the part says why. With a word behind the name of the program, this writes the names of all calls, and "leaves" with the reason
+   for some. tests/stack/names.sh compares them with the public procedures in src.
+   A call that fails is printed with: the bytes that depend on the secret, the places of the highest and the lowest of them in bytes below its
+   caller, negative inside its frame, and the depth of what is not zeros. With two words, every such place of these calls is printed with its values in the six rounds. *)
+IMPORT L := Look, Gaps, Process, Console := IO.Console, IO, Text,
+  H2 := Hash.SHA224, H3 := Hash.SHA256, H4 := Hash.SHA384, H5 := Hash.SHA512, H6 := Hash.SHA512x256, H7 := Hash.SHA3x256, H8 := Hash.SHA3x512,
+  H9 := Hash.SHAKE128, HA := Hash.SHAKE256, HB := Hash.BLAKE2b, HC := Hash.BLAKE2s, HD := Hash.BLAKE3, M2 := MAC.HMAC256, M3 := MAC.HMAC384, M5 := MAC.HMAC512,
+  A := AEAD.AESGCM, C := AEAD.ChaCha20Poly1305, X := AEAD.XChaCha20Poly1305, K := Keys, B := Boxes, O := Locked, R := Rest, Z := Control,
+  PA := Public.Agreement, PS := Public.Signing, PL := Public.Lattice, PF := Public.Files;
+
+CONST Still = 27;
+
+VAR clean, reached: BOOLEAN;
+
+PROCEDURE Part(which: INTEGER);
+BEGIN
+  CASE which OF
+    0: Z.Do
+  | 1: H2.Prepare; L.Clear; H2.Do
+  | 2: H3.Prepare; L.Clear; H3.Do
+  | 3: H4.Prepare; L.Clear; H4.Do
+  | 4: H5.Prepare; L.Clear; H5.Do
+  | 5: H6.Prepare; L.Clear; H6.Do
+  | 6: H7.Prepare; L.Clear; H7.Do
+  | 7: H8.Prepare; L.Clear; H8.Do
+  | 8: H9.Prepare; L.Clear; H9.Do
+  | 9: HA.Prepare; L.Clear; HA.Do
+  | 10: HB.Prepare; L.Clear; HB.Do
+  | 11: HC.Prepare; L.Clear; HC.Do
+  | 12: HD.Prepare; L.Clear; HD.Do
+  | 13: M2.Prepare; L.Clear; M2.Do
+  | 14: M3.Prepare; L.Clear; M3.Do
+  | 15: M5.Prepare; L.Clear; M5.Do
+  | 16: A.Prepare; L.Clear; A.Do
+  | 17: C.Prepare; L.Clear; C.Do
+  | 18: X.Prepare; L.Clear; X.Do
+  | 19: K.Prepare; L.Clear; K.Do
+  | 20: B.Prepare; L.Clear; B.Do
+  | 21: R.Prepare; L.Clear; R.Do
+  | 22: PA.Prepare; L.Clear; PA.Do
+  | 23: PS.Prepare; L.Clear; PS.Do
+  | 24: PL.Prepare; L.Clear; PL.Do
+  | 25: PF.Prepare; L.Clear; PF.Do
+  | 26: O.Prepare; L.Clear; O.Do
+  | Still: B.Prepare; L.Clear; B.Do
+  END
+END Part;
+
+PROCEDURE Print(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Print;
+
+PROCEDURE Report(which: INTEGER);
+VAR line: STRING;
+BEGIN
+  line := L.name; IF which = Still THEN line := line + ", always the same text" END;
+  line := line + ": "; line := line + Text.FromInt(L.varied); line := line + " bytes depend on the secret, from "; line := line + Text.FromInt(L.highest);
+  line := line + " to "; line := line + Text.FromInt(L.lowest); line := line + "; not wiped down to "; line := line + Text.FromInt(L.deeper);
+  Print(line)
+END Report;
+
+(* Before all calls: does the zeroing itself leave out a byte? *)
+PROCEDURE Scrubbed;
+VAR line: STRING;
+BEGIN
+  IF Gaps.None() THEN (* nothing to say *)
+  ELSIF Gaps.astray THEN
+    line := "tests/stack cannot judge this build: "; IF Gaps.expected = 0 THEN line := line + "two variables that show how a compiler lays out frames are "; line := line + Text.FromInt(Gaps.build); line := line + " bytes apart, a number that it does not know."
+    ELSE line := line + "the distance from a variable of a called procedure up to the first byte is "; line := line + Text.FromInt(Gaps.distance); line := line + ", and not "; line := line + Text.FromInt(Gaps.expected); line := line + "." END;
+    Print(line);
+    Print("That is not a gap in the zeroing. This compiler lays out frames in another way, and src/Gaps.ob must be looked at before its result counts.")
+  ELSE
+    line := "the zeroing leaves out "; line := line + Text.FromInt(Gaps.gaps); line := line + " bytes, the first "; line := line + Text.FromInt(Gaps.highest);
+    line := line + " below the caller"; IF Gaps.short THEN line := line + ", and does not go deep enough" END; IF Gaps.blind THEN line := line + "; a fault made on purpose was not noticed" END;
+    Print(line)
+  END;
+  IF Gaps.left > 0 THEN
+    line := "without -O, "; line := line + Text.FromInt(Gaps.left); line := line + " bytes stay unwritten, from "; line := line + Text.FromInt(Gaps.place); line := line + " bytes below the caller";
+    Print(line)
+  END;
+  ASSERT(~Gaps.astray); (* another layout of frames, not a gap *)
+  ASSERT(~Gaps.blind); (* else the two below would prove nothing *)
+  (* The depth first: zeros that end too early are gaps, too. *)
+  ASSERT(~Gaps.short); (* fault stack-short *)
+  ASSERT(Gaps.gaps = 0) (* fault stack-gap *)
+END Scrubbed;
+
+PROCEDURE Look(which: INTEGER; names: BOOLEAN);
+VAR call: INTEGER;
+BEGIN
+  call := 1;
+  REPEAT
+    REPEAT L.Begin(call, which = Still); L.Clear; Part(which); IF L.found THEN L.End END UNTIL ~L.Again();
+    IF ~L.found THEN call := 0; L.Begin(0, FALSE)
+    ELSE
+      INC(call);
+      IF names THEN IF which # 0 THEN IF L.why = "" THEN Print(L.name) ELSE Print(L.name + (" leaves: " + L.why)) END END
+      ELSIF L.why = "" THEN
+        IF (which # 0) & ((L.varied > 0) OR (L.deeper > 0)) THEN Report(which) END;
+        IF L.varied > 0 THEN clean := FALSE END; IF L.deeper > 0 THEN reached := FALSE END
+      END
+    END
+  UNTIL call = 0
+END Look;
+
+PROCEDURE main(): INTEGER;
+VAR room: ARRAY 17000 OF BYTE; which: INTEGER; names: BOOLEAN;
+BEGIN
+  L.Start(room, Process.ArgumentCount() > 1); names := Process.ArgumentCount() = 1;
+  IF ~names THEN Scrubbed END;
+  clean := TRUE; reached := TRUE; Look(0, names); ASSERT(names OR ~clean & ~reached);
+  clean := TRUE; reached := TRUE; FOR which := 1 TO Still DO Look(which, names) END;
+  (* The depth first: most faults that leave a secret too deep fail both. *)
+  ASSERT(reached); (* fault stack-depth *)
+  ASSERT(clean); (* fault stack-any *)
+  RETURN 0
+END main;
+END Main.

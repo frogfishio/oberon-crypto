@@ -1,0 +1,35 @@
+MODULE Hash.SHA3x512;
+IMPORT L := Look, Bytes, H := Crypto.SHA3x512, C := Crypto.Core.SHA3x512;
+
+VAR s: H.State; out: H.Digest; part: Bytes.Range; status, taken: INTEGER; shown: STRING;
+
+PROCEDURE Prepare*;
+BEGIN part.start := 0; part.count := 170; H.Open(s); ASSERT(H.UpdateRange(s, L.data, part) = H.Ok) END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.Leaves("Crypto.SHA3x512.Open", "Wipe zeros the stack, at the end of the message") THEN H.Open(s)
+  ELSIF L.At("Crypto.SHA3x512.UpdateText") THEN status := H.UpdateText(s, L.text)
+  ELSIF L.At("Crypto.SHA3x512.UpdateBytes") THEN status := H.UpdateBytes(s, L.bytes)
+  ELSIF L.Leaves("Crypto.SHA3x512.Update", "Wipe zeros the stack, at the end of the message") THEN status := H.Update(s, L.data)
+  ELSIF L.Leaves("Crypto.SHA3x512.UpdateRange", "Wipe zeros the stack, at the end of the message") THEN status := H.UpdateRange(s, L.data, part)
+  ELSIF L.Leaves("Crypto.SHA3x512.Finish", "Wipe zeros the stack, at the end of the message") THEN status := H.Finish(s, out)
+  ELSIF L.At("Crypto.SHA3x512.Wipe") THEN H.Wipe(s)
+  ELSIF L.At("Crypto.SHA3x512.HashText") THEN H.HashText(L.text, out)
+  ELSIF L.At("Crypto.SHA3x512.HashBytes") THEN H.HashBytes(L.bytes, out)
+  ELSIF L.At("Crypto.SHA3x512.Hash") THEN H.Hash(L.data, out)
+  ELSIF L.At("Crypto.SHA3x512.HashRange") THEN status := H.HashRange(L.data, part, out)
+  ELSIF L.Makes("Crypto.SHA3x512.Hex") THEN shown := H.Hex(out)
+  ELSIF L.Leaves("Crypto.Core.SHA3x512.Open", "Wipe zeros the stack, at the end of the message") THEN C.Open(s)
+  ELSIF L.Leaves("Crypto.Core.SHA3x512.Update", "Wipe zeros the stack, at the end of the message") THEN status := C.Update(s, L.data)
+  ELSIF L.Leaves("Crypto.Core.SHA3x512.UpdateRange", "Wipe zeros the stack, at the end of the message") THEN status := C.UpdateRange(s, L.data, part)
+  ELSIF L.Leaves("Crypto.Core.SHA3x512.Finish", "Wipe zeros the stack, at the end of the message") THEN status := C.Finish(s, out)
+  ELSIF L.At("Crypto.Core.SHA3x512.Wipe") THEN C.Wipe(s)
+  ELSIF L.At("Crypto.Core.SHA3x512.Hash") THEN C.Hash(L.data, out)
+  ELSIF L.At("Crypto.Core.SHA3x512.HashRange") THEN status := C.HashRange(L.data, part, out)
+  ELSIF L.At("Crypto.SHA3x512.Wipe, after a message") THEN status := H.Update(s, L.data); status := H.UpdateText(s, L.text); status := H.UpdateBytes(s, L.bytes); status := H.Finish(s, out); H.Wipe(s)
+  ELSIF L.At("Crypto.Core.SHA3x512.Wipe, after a message") THEN status := C.Update(s, L.data); status := C.Finish(s, out); C.Wipe(s)
+  END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END Hash.SHA3x512.

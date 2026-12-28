@@ -1,0 +1,72 @@
+MODULE Public.Agreement;
+(* X25519 and ECDH. The keys of the peers are the same in every round, for everybody may know them. *)
+IMPORT L := Look, X := Crypto.X25519, C := Crypto.Core.X25519, E := Crypto.ECDH, D := Crypto.Core.ECDH;
+
+VAR
+  xk, xi: X.PrivateKey; xp, peer, zero: X.PublicKey; shared, old: X.Secret; none: X.PrivateKey;
+  e2, e3, ei: E.PrivateKey; p2, p3, ep: E.PublicKey; small, half: ARRAY 32 OF BYTE; large, long: ARRAY 48 OF BYTE; point: ARRAY 97 OF BYTE; shorter: ARRAY 65 OF BYTE; share: ARRAY 32 OF BYTE;
+  status, taken, peers: INTEGER;
+
+(* The scalars begin with 1, which keeps them below each group order. *)
+PROCEDURE Prepare*;
+VAR i: INTEGER;
+BEGIN
+  IF peers = 0 THEN peers := 1;
+    FOR i := 0 TO 31 DO small[i] := 1; half[i] := 0 END; FOR i := 0 TO 47 DO large[i] := 1 END;
+    ASSERT((C.ImportPrivate(small, xk) = X.Ok) & (C.PublicOf(xk, peer) = X.Ok) & (C.ImportPublic(half, zero) = X.Ok));
+    ASSERT((D.ImportPrivate(small, e2) = E.Ok) & (D.PublicOf(e2, p2) = E.Ok) & (D.ImportPrivate(large, e3) = E.Ok) & (D.PublicOf(e3, p3) = E.Ok))
+  END;
+  FOR i := 0 TO 31 DO small[i] := L.key[i]; half[i] := L.key[i]; old[i] := L.key[i] END; FOR i := 0 TO 47 DO large[i] := L.data[i] END; small[0] := 1; large[0] := 1;
+  ASSERT((C.ImportPrivate(L.key, xk) = X.Ok) & (D.ImportPrivate(small, e2) = E.Ok) & (D.ImportPrivate(large, e3) = E.Ok));
+  xi := xk; ei := e2
+END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.At("Crypto.X25519.Generate") THEN status := X.Generate(xi)
+  ELSIF L.At("Crypto.X25519.PublicOf") THEN status := X.PublicOf(xk, xp)
+  ELSIF L.At("Crypto.X25519.Agree") THEN status := X.Agree(xk, peer, shared)
+  ELSIF L.At("Crypto.X25519.Agree, refused") THEN status := X.Agree(xk, zero, shared)
+  ELSIF L.At("Crypto.X25519.ImportPrivate") THEN status := X.ImportPrivate(L.key, xi)
+  ELSIF L.At("Crypto.X25519.ImportPrivate, too long") THEN status := X.ImportPrivate(large, xi)
+  ELSIF L.At("Crypto.X25519.ExportPrivate") THEN status := X.ExportPrivate(xk, share)
+  ELSIF L.At("Crypto.X25519.ExportPrivate, no room") THEN status := X.ExportPrivate(xk, long)
+  ELSIF L.Plain("Crypto.X25519.Wipe") THEN X.Wipe(xi)
+  ELSIF L.Plain("Crypto.X25519.WipeSecret") THEN X.WipeSecret(old)
+  ELSIF L.At("Crypto.Core.X25519.Generate") THEN status := C.Generate(xi)
+  ELSIF L.At("Crypto.Core.X25519.PublicOf") THEN status := C.PublicOf(xk, xp)
+  ELSIF L.At("Crypto.Core.X25519.PublicOf, no key") THEN status := C.PublicOf(none, xp)
+  ELSIF L.At("Crypto.Core.X25519.Agree") THEN status := C.Agree(xk, peer, shared)
+  ELSIF L.At("Crypto.Core.X25519.Agree, refused") THEN status := C.Agree(xk, zero, shared)
+  ELSIF L.At("Crypto.Core.X25519.ImportPrivate") THEN status := C.ImportPrivate(L.key, xi)
+  ELSIF L.At("Crypto.Core.X25519.ExportPrivate") THEN status := C.ExportPrivate(xk, share)
+  ELSIF L.Plain("Crypto.Core.X25519.Wipe") THEN C.Wipe(xi)
+  ELSIF L.At("Crypto.ECDH.Generate") THEN status := E.Generate(E.P256, ei)
+  ELSIF L.At("Crypto.ECDH.Generate, P-384") THEN status := E.Generate(E.P384, ei)
+  ELSIF L.At("Crypto.ECDH.PublicOf") THEN status := E.PublicOf(e2, ep)
+  ELSIF L.At("Crypto.ECDH.PublicOf, P-384") THEN status := E.PublicOf(e3, ep)
+  ELSIF L.At("Crypto.ECDH.Agree") THEN status := E.Agree(e2, p2, share)
+  ELSIF L.At("Crypto.ECDH.Agree, P-384") THEN status := E.Agree(e3, p3, long)
+  ELSIF L.At("Crypto.ECDH.Agree, other curve") THEN status := E.Agree(e3, p2, long)
+  ELSIF L.At("Crypto.ECDH.ImportPrivate") THEN status := E.ImportPrivate(small, ei)
+  ELSIF L.At("Crypto.ECDH.ImportPrivate, P-384") THEN status := E.ImportPrivate(large, ei)
+  ELSIF L.At("Crypto.ECDH.ImportPrivate, wrong length") THEN status := E.ImportPrivate(L.data, ei)
+  ELSIF L.At("Crypto.ECDH.ExportPrivate") THEN status := E.ExportPrivate(e2, share)
+  ELSIF L.At("Crypto.ECDH.ExportPrivate, P-384") THEN status := E.ExportPrivate(e3, long)
+  ELSIF L.Plain("Crypto.ECDH.Wipe") THEN E.Wipe(ei)
+  ELSIF L.Plain("Crypto.ECDH.WipeSecret") THEN E.WipeSecret(half)
+  ELSIF L.At("Crypto.Core.ECDH.Generate") THEN status := D.Generate(E.P256, ei)
+  ELSIF L.At("Crypto.Core.ECDH.Generate, no such curve") THEN status := D.Generate(77, ei)
+  ELSIF L.At("Crypto.Core.ECDH.PublicOf") THEN status := D.PublicOf(e2, ep)
+  ELSIF L.At("Crypto.Core.ECDH.Agree") THEN status := D.Agree(e2, p2, share)
+  ELSIF L.At("Crypto.Core.ECDH.Agree, P-384") THEN status := D.Agree(e3, p3, long)
+  ELSIF L.At("Crypto.Core.ECDH.Agree, no room") THEN status := D.Agree(e3, p3, share)
+  ELSIF L.At("Crypto.Core.ECDH.ImportPrivate") THEN status := D.ImportPrivate(small, ei)
+  ELSIF L.At("Crypto.Core.ECDH.ExportPrivate") THEN status := D.ExportPrivate(e2, share)
+  ELSIF L.Plain("Crypto.Core.ECDH.Wipe") THEN D.Wipe(ei)
+  END;
+  taken := L.Move(L.to, L.low, L.All);
+  IF C.ExportPublic(xp, share) = X.Ok THEN L.Public(share, 32) END;
+  IF D.ExportPublic(ep, point) = E.Ok THEN L.Public(point, 97) END; IF D.ExportPublic(ep, shorter) = E.Ok THEN L.Public(shorter, 65) END
+END Do;
+END Public.Agreement.

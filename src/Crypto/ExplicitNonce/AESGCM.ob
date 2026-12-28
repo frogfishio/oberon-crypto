@@ -1,0 +1,192 @@
+(** AES-128-GCM and AES-256-GCM with a nonce that YOU choose, for protocols that dictate it.
+   Two messages under one key and nonce give away both texts and let anyone forge every later message.
+   One text has at most MaxText bytes, about 64 GiB, which is enforced. One key may serve at most 2^32
+   messages if the nonces are drawn at random (SP 800-38D), and no module can count that for you.
+   Count the nonces instead of drawing them, and change the key in time.
+   To protect data of your own use Crypto.SecretBox, which draws the nonce itself.
+   Open, then Associate any number of times, then one Encrypt or one Decrypt, which closes the state.
+   DO NOT COPY A STATE THAT IS OPEN: both would use the same nonce, and nothing can notice it. *)
+MODULE Crypto.ExplicitNonce.AESGCM;
+IMPORT Bytes, C := Crypto.Core, O := Crypto.Internal.Overlap, G := Crypto.Internal.GCM, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of a key for AES-256. One of 16 bytes chooses AES-128. *)
+  KeySize* = G.KeySize;
+  (** The bytes of a nonce. *)
+  NonceSize* = 12; (* LIMITS.md#aes-gcm *)
+  (** The bytes of a tag. *)
+  TagSize* = G.TagSize;
+  (** The longest text, in bytes. *)
+  MaxText* = G.MaxText;
+  (** The most associated data for one message, in bytes. *)
+  MaxAssociated* = G.MaxAssociated;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = C.NotAuthentic;
+
+TYPE
+  (** A secret key. One never loaded, or wiped, is refused. Call WipeKey when you no longer need it. A copy must be wiped as well. *)
+  Key* = G.Key;
+  (** What proves that nobody changed the message. Send it along with the text. *)
+  Tag* = G.Tag;
+  (** One message on its way. DO NOT COPY ONE THAT IS OPEN: both would use the same nonce, and nothing can notice it. *)
+  State* = G.State;
+  (** A number used once. NEVER USE ONE TWICE UNDER THE SAME KEY. It need not be secret. *)
+  Nonce* = ARRAY NonceSize OF BYTE;
+
+PROCEDURE LoadKeyWork(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range; status: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(secret); status := G.LoadKey(k, secret, part);
+  RETURN status
+END LoadKeyWork;
+
+(** Load a key of 16 bytes for AES-128 or 32 for AES-256. InvalidKey for another length, and for all zero, which is an array that nobody
+   filled. On failure the old key stays. Wipe secret after the call. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := LoadKeyWork; IF Scrub.never THEN work := LoadKey END;
+  status := work(k, secret); Scrub.Stack;
+  RETURN status
+END LoadKey;
+
+PROCEDURE LoadKeyRangeWork(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN G.LoadKey(k, secret, part) END LoadKeyRangeWork;
+
+(** LoadKey from this part of the array. InvalidRange when the part does not lie in secret. On failure the old key stays. *)
+PROCEDURE LoadKeyRange*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN
+  work := LoadKeyRangeWork; IF Scrub.never THEN work := LoadKeyRange END;
+  status := work(k, secret, part); Scrub.Stack;
+  RETURN status
+END LoadKeyRange;
+
+PROCEDURE WipeKeyWork(VAR k: Key);
+BEGIN G.WipeKey(k) END WipeKeyWork;
+
+(** Zero the key. It is refused until it is loaded again. *)
+PROCEDURE WipeKey*(VAR k: Key);
+VAR work: PROCEDURE(VAR k: Key);
+BEGIN
+  work := WipeKeyWork; IF Scrub.never THEN work := WipeKey END;
+  work(k); Scrub.Stack
+END WipeKey;
+
+PROCEDURE OpenWork(VAR s: State; k: Key; nonce: Nonce): INTEGER;
+BEGIN RETURN G.Open(s, k, nonce) END OpenWork;
+
+(** Begin a message under this key and nonce. NEVER THE SAME TWO AGAIN for another message: it gives away both texts and lets anyone
+   forge. InvalidKey when the key is not loaded. The state is then unchanged, so an open one stays open with its old nonce. *)
+PROCEDURE Open*(VAR s: State; k: Key; nonce: Nonce): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; k: Key; nonce: Nonce): INTEGER;
+BEGIN
+  work := OpenWork; IF Scrub.never THEN work := Open END;
+  status := work(s, k, nonce); Scrub.Stack;
+  RETURN status
+END Open;
+
+PROCEDURE OpenAnyNonceWork(VAR s: State; k: Key; nonce: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN G.Open(s, k, nonce) END OpenAnyNonceWork;
+
+(** Open for old formats with a nonce of another length, at least one byte, InvalidRange for none. The standard hashes it. Two different
+   nonces may then collide, so prefer 12 bytes. The warning of Open holds here too. *)
+PROCEDURE OpenAnyNonce*(VAR s: State; k: Key; nonce: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; k: Key; nonce: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := OpenAnyNonceWork; IF Scrub.never THEN work := OpenAnyNonce END;
+  status := work(s, k, nonce); Scrub.Stack;
+  RETURN status
+END OpenAnyNonce;
+
+PROCEDURE AssociateWork(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range; status: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(data); status := G.Associate(s, data, part);
+  RETURN status
+END AssociateWork;
+
+(** Add data that is not encrypted but must be the same for Decrypt. The state must be open, otherwise Closed. TooLarge for more than
+   MaxAssociated in all. On failure the state is unchanged. *)
+PROCEDURE Associate*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := AssociateWork; IF Scrub.never THEN work := Associate END;
+  status := work(s, data); Scrub.Stack;
+  RETURN status
+END Associate;
+
+PROCEDURE AssociateRangeWork(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN G.Associate(s, data, part) END AssociateRangeWork;
+
+(** Associate with only this part of data. InvalidRange when the part does not lie in it. *)
+PROCEDURE AssociateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN
+  work := AssociateRangeWork; IF Scrub.never THEN work := AssociateRange END;
+  status := work(s, data, part); Scrub.Stack;
+  RETURN status
+END AssociateRange;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN G.Wipe(s) END WipeWork;
+
+(** Zero and close a state, to give it up early. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE EncryptWork(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF O.One(data, tag) THEN status := InvalidRange ELSE status := G.Encrypt(s, data, part) END;
+  IF status = Ok THEN G.Finish(s, tag); G.Wipe(s) END;
+  RETURN status
+END EncryptWork;
+
+(** Encrypt this part of data in place, give the tag, then wipe and close the state. tag must be another array than data. InvalidRange
+   when it is the same or the part does not lie in data, Closed when the state is not open, TooLarge for more than MaxText. On failure
+   nothing changes. *)
+PROCEDURE Encrypt*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+BEGIN
+  work := EncryptWork; IF Scrub.never THEN work := Encrypt END;
+  status := work(s, data, part, tag); Scrub.Stack;
+  RETURN status
+END Encrypt;
+
+PROCEDURE DecryptWork(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range; tag: Tag): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := G.Add(s, data, part);
+  IF status = Ok THEN
+    IF G.Authentic(s, tag, 0) THEN G.Crypt(s, data, part) ELSE status := NotAuthentic END;
+    G.Wipe(s)
+  END;
+  RETURN status
+END DecryptWork;
+
+(** Check the tag first and only then decrypt this part of data in place. Then wipe and close the state. NotAuthentic for any wrong key,
+   nonce, tag, text or associated data, and then data is unchanged. Closed when the state is not open, InvalidRange when the part does
+   not lie in data, TooLarge for more than MaxText: then nothing changes. *)
+PROCEDURE Decrypt*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range; tag: Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range; tag: Tag): INTEGER;
+BEGIN
+  work := DecryptWork; IF Scrub.never THEN work := Decrypt END;
+  status := work(s, data, part, tag); Scrub.Stack;
+  RETURN status
+END Decrypt;
+END Crypto.ExplicitNonce.AESGCM.

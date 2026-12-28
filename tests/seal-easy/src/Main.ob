@@ -1,0 +1,87 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE Main;
+IMPORT Bytes, M := Bytes.Managed, B := Crypto.SecretBox, Core := Crypto.Core.SecretBox;
+
+VAR key: B.Key; words: STRING; many: BYTES;
+
+PROCEDURE FromHex(hex: STRING): BYTES;
+VAR data: ARRAY 4096 OF BYTE; value: BYTES; i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := ORD(hex[i]); IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + d ELSE data[i DIV 2] := d*16 END
+  END;
+  ASSERT(M.Freeze(data, LEN(hex) DIV 2, value) = M.Ok);
+  RETURN value
+END FromHex;
+
+PROCEDURE Fill;
+VAR i, x: INTEGER; data: ARRAY 4096 OF BYTE; secret: ARRAY 32 OF BYTE;
+BEGIN
+  x := 1;
+  FOR i := 0 TO 4095 DO x := (x*1103515245 + 12345) MOD 80000000H; data[i] := x DIV 65536 MOD 256 END;
+  FOR i := 0 TO 31 DO secret[i] := data[40 + i] END; ASSERT(B.LoadKey(key, secret) = B.Ok);
+  ASSERT(M.Freeze(data, 4096, many) = M.Ok);
+  words := ""; FOR i := 1 TO 200 DO words := words + "a\u{E9}\u{20AC}\u{1F600}" END
+END Fill;
+
+(* Messages made elsewhere. *)
+PROCEDURE Foreign;
+VAR text: STRING; data: BYTES; sealed: BYTES;
+BEGIN
+  text := "before";
+  ASSERT(B.OpenTextWith(key, FromHex("ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529d461d044728a987973e7c8f80d1c119f765777d6369"), "to: ann", text) = B.Ok); ASSERT(text = "hello");
+  ASSERT(B.OpenTextWith(key, FromHex("ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529dc0c32892ee688e8048be29f3b8630c84"), "", text) = B.Ok); ASSERT(text = "");
+  sealed := FromHex("ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529d4fbbc1c9c5dc3a47bb23f6ea4e93920f5a720e1750ba022c1e48d1ff37b2c7a60873f9b7c1376d1aac806d94f071f69a2ec11fec85af315a4257ca1957045b617b9275b8bce2cee203b770cff4200cb48cb823ed93bacba0ebea3c751cea38ecc7c9411782772b860f8d2d8c83be1d220702c04a90841b17e738414717eed16a7c55566ab2246bddf1884caa1a858055354072b917868d65b73929f35333dc87eddc7ce469addd84e876f7bf9af205d6307aeb280040603fd93e1e5ce27e4914e719d241e6047815ea03dc8fa9c9b5a214972a77b0757d96cd36aff66f4e36d79d76a88b7614d977ba315b821a72ff95f3673d3ba2f4f9d92bbc0a562981ff71acaa2a15c91ff28f5e5069314b7b0765653e677d176eecff15549a8b24736fe840db6516263f457b2276eb5a8e994250daf2009c83670cfda657fb677bfab3e1d2ed2dacd39d04341ac806f9bef45c24dbe945d9fcc27d310e979e212dfad017d92d044a1e0f5f2d6c772d5e5ed042227d3bcdbdc2b77ba2b9c7ecbcd3a694dff14a93b37424bc76df1bc2636659016f52e2f62e339474136b4c349c0bf52c8f9d9a2adcef888b0f3a225ca6f723c03012c514dd413a13feaf67f7f328e4f15b0bf7575c368c9c20c55dba1903fba782ec9a7d3bc86bfd925d75f3592c87115dff2bb778b127f1ae72ab829c97d22021d6cd0c82b28a287abafc27455801b40698bc25436ed6e0260edb55e2bbf5fa26bd82f612da27ca8407501a6248323e8cf81f8820a9e15dd69ea4ebd14cd24144f22872a688a4fff749416b144becc062a7ceb31941919f99a1f3405ee8ccefca306e43bb8ece678920cdf577bbcd1f2a9bb9829be4c4d75a3f887ff4783b708f92b724b13b2d907ffbe31310b967ff1780617abf5fc7449cae974dffd3de5a178dbb6e2aba0965c8b445c4459999612573556a2b4d224397b5f1fef722ddc1684f5ac760137e26c152ff15e5c0d61e20aea3b2d3cac41db72b7ae994d95fc30ee5e8a089bc2180e580e35c6739e2408bd5e7370797902c9c47f51e863971dc8e3dd47b9d7ccdfad4a5a1e5cc327e029d3bcf7766ccd398299ea9a0763ec7b81d627a18dc35628147c1e766be2ceed9d8864a232fd45a24748a3c39c668ee3a6033535de52991329531388a62cbe63431cc774d5456bc82977a88d1e95ee840dd94605a5ea616407ec990f69d42a541ac27062f670b4c929a15f00855bbc3059373d4dab0def75aada25c1408c6966363d2c16ebde63e3007ad442b367859590ff7cab7547adda199f38b8bcb9644ea164997cd3c624094eb1d26ada1c9670ce5d8ed5fd095c0fdd06da4ad2a1145f1f87d0184143645f17c6c7fdd92125a24c99f598f756b80e7f92d12101403dd73f6f627d7ee5fd07cf4037ca5e13f07f13da8e62945fff669c6512868ed440a6e626c15800449b00020516fb4aca0722764908006c8f42858a825c9b83f70013b3a386f2a6aa69e6030d37cf49bd562264df024bb140d76c82fea2da306dc17d49889138e544138caea19f6acdccd619532568c9f857469f64a88a080df8ee4adbddcb58067ddec58248e958113f5170f78ce07c602b60aa423662c4b731e14419cabe0d65d58446865596fcf397a8da0a74e785f52f5ba7fc3a182a10aa13376fbc2e92da8ce0347283036ff35ac653e2334fdab26286d3554db20d0fb8ac6a4406270e282ba5d9958f748c3d4be70ce635638e851e4d92bd617ce2a61e8add571fc35fe43c02e097dd0df055628ff2eeaa50647be636a921b4885150c5406ff0eb80b991346776e150c8231371720a9a5b9c7ed6e173d7b1db5243215fc20ef9e8bef7f0bc96409bf87bb96dd86841d75919a13b634cdac5c7a457c5f87801beaf06989b9a2306b55ce17eecc91723ff37b7f100718bfe32dbd475ce0e55d58aefb8ecd2067ac85642b7772390afae8cc21f4e4ecfb93e309fd57e9fcf3f11660715c486bb0adf5048d4b0c98ef6c92e2675458b768d013dedb53612f0b130bc479433469d191aa41fb382e0bb2541429762ddcceee7ecc56edfeef722ea11d76d2478f75361d67c4de7243335508559b4a5d0de2f4e0eb961528231044c81b661c0f247781a766a0a50aac1d8710c7510cf0790d4ee93d682c11725e5f831bfc0d49b2309f3ba923b3a2ba54f01527789ad5c35a9637dc05177ac26b46b76b565dd3154330f5d7962cda84d11e46a8e5c247f7eddd2ad882df24fec8e85b88906792702534fdaa6b07781a6297032a10fac3298f3e99dda1a7bd2d76a0b4909a08a2eac8595b26c542fedb3f487419e745523da6049e4211df0b4de010eb6a8b0e82f9648a51ca53d589ded9a3943d6894680e74e608c267187d6887007ff025444e623c1555941e71a4f022b1656f83fcb96567065e8df9249bf732dba7ab9d179cbcfa3e72b93b38eea2a1a7c14ca9cd26e4c5c96d787aa9314c0e880c081ed8f6dcbc0c9da1bb9c16ce55ef869bf3df9e70a383d57c78f969d7ae76c220ddc45215eb50ad437aed95d8b6b29ee739e34c216015e235743a135979f3b52cf9c748e06ac1b77a31d8f16b6a68fa5f434c263a24fac66214fa46723ce5b63829217048b9916984d99959db63e79574da181507052bcca09a6a935dcfaa797d076911d7e476c40092289daeb29a649db1a2052fec37aaaf65bc60829a859604f5178003f04fcd6f0e3d5180ec984e3ffdb4cc376b0be4a547d1610bd16f5f5b201cb373c322111c2be07cb965242f49a724f36f70a6f1e8a933b2fc2dd9c30992b794944961723309d5c2b01e59d1b8b1022437ed0c3bb9ce26dd67c6337b7ce6");
+  ASSERT(B.OpenTextWith(key, sealed, words, text) = B.Ok); ASSERT(text = words);
+  ASSERT(B.OpenTextWith(key, sealed, words + "a", text) = B.NotAuthentic); ASSERT(B.OpenTextWith(key, sealed, "", text) = B.NotAuthentic);
+  sealed := FromHex("ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529d4f1a977bb853af95e2a5aafa2ecac594899354"); text := "before";
+  ASSERT(B.OpenTextWith(key, sealed, "", text) = B.NotText); ASSERT(text = "before");
+  ASSERT(B.OpenBytesWith(key, sealed, "", data) = B.Ok); ASSERT((LEN(data) = 3) & (data[2] = 255))
+END Foreign;
+
+PROCEDURE Trip(count: INTEGER);
+VAR piece, sealed, again, opened, before: BYTES; part: Bytes.Range; core: ARRAY 4096 OF BYTE; data: ARRAY 4096 OF BYTE; i: INTEGER;
+BEGIN
+  part.start := 0; part.count := count; ASSERT(M.CopyFrom(many, part, data, 0)); ASSERT(M.Freeze(data, count, piece) = M.Ok);
+  ASSERT(B.SealBytesWith(key, piece, "note", sealed) = B.Ok); ASSERT(LEN(sealed) = count + B.Overhead);
+  ASSERT(B.SealBytesWith(key, piece, "note", again) = B.Ok); ASSERT(sealed # again);
+  ASSERT(B.OpenBytesWith(key, sealed, "note", opened) = B.Ok); ASSERT(opened = piece);
+  before := opened; ASSERT(B.OpenBytesWith(key, sealed, "Note", opened) = B.NotAuthentic); ASSERT(opened = before);
+  (* The heap-free layer reads the same message. *)
+  part.count := count + B.Overhead; ASSERT(M.CopyFrom(sealed, part, core, 0));
+  ASSERT(Core.OpenRange(key, core, part, "note"::bytes, data) = Core.Ok);
+  FOR i := 0 TO count - 1 DO ASSERT(data[i] = many[i]) END;
+  (* A change at the start, in the text, and at the end. *)
+  core[0] := (core[0] + 1) MOD 256; ASSERT(M.Freeze(core, part.count, again) = M.Ok); ASSERT(B.OpenBytesWith(key, again, "note", opened) = B.NotAuthentic);
+  core[0] := (core[0] + 255) MOD 256; core[part.count DIV 2] := (core[part.count DIV 2] + 1) MOD 256;
+  ASSERT(M.Freeze(core, part.count, again) = M.Ok); ASSERT(B.OpenBytesWith(key, again, "note", opened) = B.NotAuthentic);
+  core[part.count DIV 2] := (core[part.count DIV 2] + 255) MOD 256; core[part.count - 1] := (core[part.count - 1] + 1) MOD 256;
+  ASSERT(M.Freeze(core, part.count, again) = M.Ok); ASSERT(B.OpenBytesWith(key, again, "note", opened) = B.NotAuthentic);
+  core[part.count - 1] := (core[part.count - 1] + 255) MOD 256;
+  ASSERT(M.Freeze(core, part.count - 1, again) = M.Ok); ASSERT(B.OpenBytesWith(key, again, "note", opened) = B.NotAuthentic);
+  ASSERT(opened = before)
+END Trip;
+
+PROCEDURE Refusals;
+VAR none, k: B.Key; sealed, before, empty: BYTES; text: STRING; secret: ARRAY 32 OF BYTE;
+BEGIN
+  sealed := many; before := many; text := "before";
+  ASSERT(B.SealTextWith(none, "x", "", sealed) = B.InvalidKey); ASSERT(B.SealBytesWith(none, many, "", sealed) = B.InvalidKey);
+  ASSERT(sealed = before); ASSERT(B.OpenTextWith(none, sealed, "", text) = B.InvalidKey);
+  ASSERT(B.OpenBytesWith(none, sealed, "", sealed) = B.InvalidKey);
+  ASSERT(B.OpenTextWith(key, empty, "", text) = B.NotAuthentic); ASSERT(B.OpenTextWith(key, many, "", text) = B.NotAuthentic);
+  ASSERT(text = "before"); ASSERT(sealed = before);
+  ASSERT(B.LoadKey(k, secret) = B.InvalidKey); ASSERT(B.NewKey(k) = B.Ok);
+  ASSERT(B.SealTextWith(k, words, words, sealed) = B.Ok); ASSERT(B.OpenTextWith(k, sealed, words, text) = B.Ok); ASSERT(text = words);
+  ASSERT(B.OpenTextWith(key, sealed, words, text) = B.NotAuthentic);
+  ASSERT(B.SaveKey(k, secret) = B.Ok); B.WipeKey(k); ASSERT(B.SealTextWith(k, "x", "", sealed) = B.InvalidKey);
+  ASSERT(B.LoadKey(k, secret) = B.Ok); ASSERT(B.OpenTextWith(k, sealed, words, text) = B.Ok)
+END Refusals;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Fill; Foreign; Trip(0); Trip(1); Trip(1023); Trip(1024); Trip(1025); Trip(2048); Trip(3000); Refusals;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,30 @@
+MODULE Main;
+(* The BYTES layer of ML-KEM gives what the core gives. *)
+IMPORT M := Crypto.MLKEM768, Core := Crypto.Core.MLKEM768;
+
+PROCEDURE main(): INTEGER;
+VAR key, other: M.PrivateKey; public, peer: M.PublicKey; seed: ARRAY M.SeedSize OF BYTE; long: ARRAY M.ExpandedSize OF BYTE; mine, theirs, old: M.Secret;
+    block: ARRAY M.CiphertextSize OF BYTE; raw: ARRAY M.PublicSize OF BYTE; data, ciphertext, before, empty: BYTES; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 63 DO seed[i] := 3*i END;
+  ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.PublicOf(key, public) = M.Ok); ASSERT(M.ExportPublic(public, data) = M.Ok);
+  ASSERT(Core.ExportPublic(public, raw) = Core.Ok); ASSERT(data = BYTES(raw)); ASSERT(LEN(data) = 1184);
+  ASSERT(M.ImportPublic(data, peer) = M.Ok); ASSERT(M.Encapsulate(peer, mine, ciphertext) = M.Ok); ASSERT(LEN(ciphertext) = 1088);
+  ASSERT(M.Decapsulate(key, ciphertext, theirs) = M.Ok); ASSERT(BYTES(mine) = BYTES(theirs));
+  FOR i := 0 TO 1087 DO block[i] := ciphertext[i] END;
+  ASSERT(Core.Decapsulate(key, block, theirs) = Core.Ok); ASSERT(BYTES(mine) = BYTES(theirs));
+  ASSERT(M.ExportExpanded(key, long) = M.Ok); ASSERT(M.ImportExpanded(long, other) = M.Ok);
+  ASSERT(M.Decapsulate(other, ciphertext, theirs) = M.Ok); ASSERT(BYTES(mine) = BYTES(theirs));
+  ASSERT(M.ExportPrivate(other, seed) = M.Unsupported); ASSERT(M.ExportPrivate(key, seed) = M.Ok); FOR i := 0 TO 63 DO ASSERT(seed[i] = 3*i) END;
+  (* A failure changes nothing. *)
+  before := ciphertext; old := theirs; M.Wipe(other); peer := public;
+  ASSERT(M.Decapsulate(other, ciphertext, theirs) = M.InvalidKey);
+  ASSERT(M.Decapsulate(key, ciphertext + ciphertext, theirs) = M.InvalidRange); ASSERT(M.Decapsulate(key, empty, theirs) = M.InvalidRange);
+  ASSERT(M.Decapsulate(key, data, theirs) = M.InvalidRange); ASSERT(BYTES(theirs) = BYTES(old));   (* a wrong length *)
+  ASSERT(M.ImportPublic(empty, peer) = M.InvalidKey); ASSERT(M.ImportPublic(data + data, peer) = M.InvalidKey); ASSERT(M.ImportPublic(ciphertext, peer) = M.InvalidKey);
+  ASSERT(M.PublicOf(other, peer) = M.InvalidKey); ASSERT(M.ExportPublic(peer, before) = M.Ok); ASSERT(before = data);
+  M.WipeSecret(mine); FOR i := 0 TO 31 DO ASSERT(mine[i] = 0) END;
+  ASSERT(M.Generate(key) = M.Ok); ASSERT(M.PublicOf(key, public) = M.Ok); ASSERT(M.ExportPublic(public, before) = M.Ok); ASSERT(before # data);
+  RETURN 0
+END main;
+END Main.

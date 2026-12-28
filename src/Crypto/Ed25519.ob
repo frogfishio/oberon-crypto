@@ -1,0 +1,135 @@
+(** Signatures of RFC 8032. Crypto.Core.Ed25519 is the same without STRING and BYTES. *)
+MODULE Crypto.Ed25519;
+IMPORT Core := Crypto.Core.Ed25519, M := Crypto.Internal.CurveManaged;
+
+CONST
+  (** The bytes of a public key, and of the seed that is the private key. *)
+  Size* = Core.Size;
+  (** The bytes of a signature. *)
+  SignatureSize* = Core.SignatureSize;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = Core.Unavailable;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = Core.NotAuthentic;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+  (** The message changed while it was being signed. No signature was made. *)
+  Changed* = Core.Changed;
+
+TYPE
+  (** The key that signs. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as well. *)
+  PrivateKey* = Core.PrivateKey;
+  (** The key that verifies. One never set is refused. *)
+  PublicKey* = Core.PublicKey;
+  (** A message that is not in one array, for SignSource and VerifySource. Extend this record with what your Reader needs, such as a
+     file. *)
+  Source* = Core.Source;
+  (** Puts the next bytes of the message in block and says in part which of them it filled. An empty part ends the message, and one
+     outside block stops with InvalidRange. at is 0 at the start of a pass and is the reader's own to advance. Signing makes two passes,
+     and both must give the same bytes. *)
+  Reader* = Core.Reader;
+
+(** Make a new key from the operating system's random source. Unavailable when it gives nothing, and key is then unchanged. *)
+PROCEDURE Generate*(VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.Generate(key) END Generate;
+
+(** The public key to give to everyone who verifies. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN RETURN Core.PublicOf(key, public) END PublicOf;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN Core.Wipe(key) END Wipe;
+
+(** Sign the UTF-8 bytes of text. The signature has 64 bytes, and the same call always gives the same one. InvalidKey when the key is not
+   set, and signature is then unchanged. *)
+PROCEDURE SignText*(key: PrivateKey; text: STRING; VAR signature: BYTES): INTEGER;
+VAR source: M.Text; result: Core.Signature;
+BEGIN
+  source.text := text;
+  RETURN M.Give(Core.SignSource(key, M.ReadText, source, result), result, signature)
+END SignText;
+
+(** Sign data. The signature has 64 bytes. InvalidKey when the key is not set, and signature is then unchanged. *)
+PROCEDURE SignBytes*(key: PrivateKey; data: BYTES; VAR signature: BYTES): INTEGER;
+VAR source: M.Data; result: Core.Signature;
+BEGIN
+  source.data := data;
+  RETURN M.Give(Core.SignSource(key, M.ReadData, source, result), result, signature)
+END SignBytes;
+
+(** Sign the whole array. The signature has 64 bytes. InvalidKey when the key is not set, and signature is then unchanged. *)
+PROCEDURE Sign*(key: PrivateKey; data: ARRAY OF BYTE; VAR signature: BYTES): INTEGER;
+VAR result: Core.Signature;
+BEGIN RETURN M.Give(Core.Sign(key, data, result), result, signature) END Sign;
+
+(** Sign a message that reader gives in blocks, such as a long file. It is read twice: Changed when the two passes differ, since such a
+   signature could give the key away. InvalidRange when the reader names a part outside block, InvalidKey when the key is not set. On
+   failure signature is unchanged. reader must not be NIL. *)
+PROCEDURE SignSource*(key: PrivateKey; reader: Reader; VAR source: Source; VAR signature: BYTES): INTEGER;
+VAR result: Core.Signature;
+BEGIN RETURN M.Give(Core.SignSource(key, reader, source, result), result, signature) END SignSource;
+
+(** Ok when signature is right for the message that reader gives in blocks, otherwise NotAuthentic. InvalidKey when the key was never
+   set, InvalidRange when the reader names a part outside block. DO NOT ACT ON THE MESSAGE BEFORE THE ANSWER IS OK. *)
+PROCEDURE VerifySource*(key: PublicKey; reader: Reader; VAR source: Source; signature: BYTES): INTEGER;
+VAR block: Core.Signature; short: ARRAY 1 OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(signature) = LEN(block)) & M.Fits(signature, block) THEN
+    status := Core.VerifySource(key, reader, source, block)
+  ELSE status := Core.VerifySource(key, reader, source, short) END;
+  RETURN status
+END VerifySource;
+
+(** Ok when signature is right for the UTF-8 bytes of text under key, otherwise NotAuthentic. InvalidKey when the key was never set. *)
+PROCEDURE VerifyText*(key: PublicKey; text: STRING; signature: BYTES): INTEGER;
+VAR source: M.Text;
+BEGIN source.text := text; RETURN VerifySource(key, M.ReadText, source, signature) END VerifyText;
+
+(** Ok when signature is right for data under key, otherwise NotAuthentic. InvalidKey when the key was never set. KEEP THE ORDER: first
+   the data, then the signature. *)
+PROCEDURE VerifyBytes*(key: PublicKey; data, signature: BYTES): INTEGER;
+VAR source: M.Data;
+BEGIN source.data := data; RETURN VerifySource(key, M.ReadData, source, signature) END VerifyBytes;
+
+(** Ok when signature is right for the whole array under key, otherwise NotAuthentic. InvalidKey when the key was never set. Give the
+   message first, then the signature. *)
+PROCEDURE Verify*(key: PublicKey; data: ARRAY OF BYTE; signature: BYTES): INTEGER;
+VAR block: Core.Signature; short: ARRAY 1 OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(signature) = LEN(block)) & M.Fits(signature, block) THEN status := Core.Verify(key, data, block)
+  ELSE status := Core.Verify(key, data, short) END;
+  RETURN status
+END Verify;
+
+(** Take the 32 bytes of a public key. InvalidKey for another length, for bytes that are not the canonical encoding of a point, and for
+   the points of low order, for which anyone can make signatures. On failure key is unchanged. It does not tell whose key it is: take it
+   only from somebody you trust. *)
+PROCEDURE ImportPublic*(data: BYTES; VAR key: PublicKey): INTEGER;
+VAR block: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(data) = Size) & M.Fits(data, block) THEN status := Core.ImportPublic(block, key)
+  ELSE status := InvalidKey END;
+  RETURN status
+END ImportPublic;
+
+(** The 32 bytes of the public key. InvalidKey when the key was never set, and data is then unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: BYTES): INTEGER;
+VAR block: ARRAY Size OF BYTE;
+BEGIN RETURN M.Give(Core.ExportPublic(key, block), block, data) END ExportPublic;
+
+(** Take the 32 bytes of the seed, which is the private key of the RFC. InvalidKey for any other length, and for all zero, which is an
+   array that nobody filled. On failure key is unchanged. They stay in an array because a BYTES value cannot be wiped: wipe yours after
+   the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.ImportPrivate(data, key) END ImportPrivate;
+
+(** Write the seed, to store it in a safe place. data must have 32 elements, otherwise InvalidRange. InvalidKey when the key is not set.
+   On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.ExportPrivate(key, data) END ExportPrivate;
+END Crypto.Ed25519.

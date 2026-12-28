@@ -1,0 +1,138 @@
+(** A key from a password, slow and memory-hungry on purpose. Argon2id of RFC 9106, version 19.
+   To store and check passwords use Crypto.Password. This module is for keys, as for Crypto.SecretBox.
+   In its second half Argon2id reads memory at places that depend on the password. That is its
+   design, and it means that a program sharing the processor's cache might learn something. *)
+MODULE Crypto.Argon2id;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, B := Crypto.BLAKE2b, A := Crypto.Internal.Argon2, P := Crypto.Internal.Pages,
+  M := Crypto.Internal.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The shortest salt, in bytes. 16 random bytes are usual. *)
+  MinSalt* = 8; (* LIMITS.md#argon2id *)
+  (** The shortest output, in bytes. A key has 32. *)
+  MinOutput* = 4; (* LIMITS.md#argon2id *)
+  (* The limits: KiB of memory, lanes, and KiB written in all passes together. *)
+  (** The most memory of one call, in KiB. A cost that asks for more is TooLarge. *)
+  MaxMemory* = P.MaxKiB;
+  (** The most lanes. *)
+  MaxLanes* = 64; (* LIMITS.md#work-for-passwords *)
+  (** The most memory times passes, in KiB, so that a cost from outside cannot keep the program busy for long. *)
+  MaxWork* = 1048576; (* LIMITS.md#work-for-passwords *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The system does not give the memory that this cost asks for. *)
+  NoMemory* = C.NoMemory;
+
+TYPE
+  (** How much work a guess costs: memory in KiB, passes over it, and lanes, which are computed one after the other here. Begin with
+     Defaults. *)
+  Cost* = RECORD memory*, passes*, lanes*: INTEGER END;
+
+(** 19 MiB, 2 passes, 1 lane: the least that the OWASP Password Storage Cheat Sheet advises for Argon2id. *)
+PROCEDURE Defaults*(VAR cost: Cost);
+BEGIN cost.memory := 19456; cost.passes := 2; cost.lanes := 1 END Defaults; (* LIMITS.md#defaults-for-passwords *)
+
+(** Whether this cost is allowed: Ok, InvalidRange when it is impossible, or TooLarge when it is over the limits. Nothing is allocated
+   before this test. *)
+PROCEDURE Check*(cost: Cost): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (cost.passes < 1) OR (cost.lanes < 1) OR (cost.memory < 8) THEN status := InvalidRange (* LIMITS.md#argon2id *)
+  ELSIF (cost.memory > MaxMemory) OR (cost.lanes > MaxLanes) OR (cost.passes > MaxWork DIV cost.memory) THEN status := TooLarge
+  ELSIF cost.memory < 8*cost.lanes THEN status := InvalidRange
+  ELSE status := Ok END;
+  RETURN status
+END Check;
+
+PROCEDURE Number(VAR s: B.State; value: INTEGER);
+VAR data: ARRAY 4 OF BYTE; i: INTEGER; (* LIMITS.md#argon2id *)
+BEGIN
+  FOR i := 0 TO 3 DO data[i] := ASR(value, 8*i) MOD 256 END; (* LIMITS.md#argon2id *)
+  ASSERT(B.Update(s, data) = B.Ok)
+END Number;
+
+(* The first hash, up to the password. *)
+PROCEDURE Start(VAR s: B.State; cost: Cost; output, password: INTEGER);
+BEGIN
+  B.Open(s); Number(s, cost.lanes); Number(s, output); Number(s, cost.memory); Number(s, cost.passes);
+  Number(s, 19); Number(s, 2); Number(s, password)
+END Start;
+
+PROCEDURE End(VAR s: B.State; salt: ARRAY OF BYTE; part: Bytes.Range; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR digest: B.Digest; seed: ARRAY 72 OF BYTE; i, status: INTEGER; (* LIMITS.md#argon2id *)
+BEGIN
+  Number(s, part.count); ASSERT(B.UpdateRange(s, salt, part) = B.Ok); Number(s, 0); Number(s, 0);
+  ASSERT(B.Finish(s, digest) = B.Ok); B.Wipe(s);
+  FOR i := 0 TO B.Size - 1 DO seed[i] := digest[i] END; SYSTEM.WIPE(digest);
+  IF A.Run(seed, cost.memory, cost.passes, cost.lanes, output) THEN status := Ok ELSE status := NoMemory END;
+  SYSTEM.WIPE(seed);
+  RETURN status
+END End;
+
+PROCEDURE Refuse(password, salt, output: INTEGER; cost: Cost): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF password = 0 THEN status := InvalidKey
+  ELSIF (salt < MinSalt) OR (output < MinOutput) THEN status := InvalidRange
+  ELSE status := Check(cost) END;
+  RETURN status
+END Refuse;
+
+PROCEDURE DeriveRangeWork(password: STRING; salt: ARRAY OF BYTE; size: INTEGER; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR s: B.State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, length, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  status := Refuse(LEN(password), size, LEN(output), cost);
+  IF size > LEN(salt) THEN status := InvalidRange END;
+  IF status = Ok THEN
+    at := 0; length := 0;
+    WHILE at < LEN(password) DO M.NextText(password, at, block, part); INC(length, part.count) END;
+    SYSTEM.WIPE(block);
+    Start(s, cost, LEN(output), length); ASSERT(B.UpdateText(s, password) = B.Ok);
+    part.start := 0; part.count := size; status := End(s, salt, part, cost, output)
+  END;
+  RETURN status
+END DeriveRangeWork;
+
+(** Derive with the first size bytes of salt. InvalidRange when it has fewer. *)
+PROCEDURE DeriveRange*(password: STRING; salt: ARRAY OF BYTE; size: INTEGER; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password: STRING; salt: ARRAY OF BYTE; size: INTEGER; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := DeriveRangeWork; IF Scrub.never THEN work := DeriveRange END;
+  status := work(password, salt, size, cost, output); Scrub.Deep;
+  RETURN status
+END DeriveRange;
+
+(** Fill output from the UTF-8 bytes of password, without normalization. Draw the salt with Crypto.Random and store it with the cost: it
+   takes both to get the same key again. InvalidKey for an empty password, InvalidRange or TooLarge for a cost that Check refuses,
+   InvalidRange also for a salt below MinSalt or an output below MinOutput, NoMemory when the system does not give the memory. On failure
+   output is unchanged. *)
+PROCEDURE Derive*(password: STRING; salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN DeriveRange(password, salt, LEN(salt), cost, output) END Derive;
+
+PROCEDURE DeriveArrayWork(password, salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR s: B.State; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := Refuse(LEN(password), LEN(salt), LEN(output), cost);
+  IF status = Ok THEN
+    Start(s, cost, LEN(output), LEN(password)); ASSERT(B.Update(s, password) = B.Ok);
+    part.start := 0; part.count := LEN(salt); status := End(s, salt, part, cost, output)
+  END;
+  RETURN status
+END DeriveArrayWork;
+
+(** Derive with the password in an array, which you can wipe. output may be the same array as password or salt. KEEP THE ORDER: with
+   these two exchanged the result is Ok and another key. *)
+PROCEDURE DeriveArray*(password, salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password, salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := DeriveArrayWork; IF Scrub.never THEN work := DeriveArray END;
+  status := work(password, salt, cost, output); Scrub.Deep;
+  RETURN status
+END DeriveArray;
+END Crypto.Argon2id.

@@ -1,0 +1,12 @@
+MODULE Same;
+(* Room is longer than two digests of every hash. *)
+TYPE Room* = ARRAY 200 OF BYTE;
+
+PROCEDURE Same*(a, b: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := LEN(a) = LEN(b); i := 0;
+  WHILE same & (i < LEN(a)) DO same := a[i] = b[i]; INC(i) END;
+  RETURN same
+END Same;
+END Same.

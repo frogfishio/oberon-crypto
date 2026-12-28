@@ -1,0 +1,22 @@
+MODULE Control;
+IMPORT L := Look;
+
+VAR taken, sum: INTEGER;
+
+(* The control: a copy of the secret that nobody wipes, deeper than an ordinary sweep. It calls itself, so that it
+   cannot become a part of its caller. *)
+PROCEDURE Forgotten(more: INTEGER): INTEGER;
+VAR copy: ARRAY 2000 OF BYTE; i, sum: INTEGER;
+BEGIN
+  sum := 0; IF more > 0 THEN sum := Forgotten(more - 1) END;
+  FOR i := 0 TO LEN(copy) - 1 DO copy[i] := L.key[(i + sum) MOD 32] DIV 2 + 1 END;
+  FOR i := 0 TO LEN(copy) - 1 DO sum := (sum*3 + copy[(i*7) MOD LEN(copy)]) MOD 65536 END;
+  RETURN sum
+END Forgotten;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.At("control, a copy that nobody wipes") THEN sum := Forgotten(9) END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END Control.

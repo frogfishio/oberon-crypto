@@ -1,0 +1,254 @@
+MODULE Look;
+(* What did one call of the library leave on the stack? The stack is painted before the call and copied away right after it.
+   This is done from the frame of the caller itself, so that no procedure of the test lies over what the library left. The copy
+   takes in the whole frame of the caller, for the compiler may put a procedure of the library into it.
+   Reading below the own frame is outside the language. It works on macOS arm64 and Linux x86-64, with and without -O.
+   What stays unseen: the registers themselves, and the few words that the copying function of the system writes over before it reads. *)
+IMPORT SYSTEM, M := Bytes.Managed, Console := IO.Console, IO, Text, Fmt := Text.Fmt;
+
+CONST
+  Room = 16384; Deep* = 144000; All* = Deep + Room; Words = All DIV 8; Paint = 5555555555555555H;
+  (* The first rounds are not looked at. In them the heap comes to the state that it then has in each round. *)
+  Rounds = 6; Warm = 6;
+  (* In words, below the caller: the frame of the operation itself, which its own sweep cannot reach. *)
+  Below = 512;
+  Own = 4000; (* bytes *)
+
+TYPE Copy = ARRAY Words OF INTEGER; Mark = POINTER TO RECORD data: ARRAY 16 OF BYTE END;
+
+VAR
+  (* For Move, which every caller uses after the call. *)
+  raw*: ARRAY All OF BYTE; low*, to*: INTEGER;
+  now: Copy; kept: ARRAY Rounds OF Copy; seed: INTEGER;
+  round: INTEGER;
+  heap, byte, floor: INTEGER; open: ARRAY 4096 OF INTEGER; known: INTEGER;
+  (* The call to look at, by number, and its name once it is found. *)
+  wanted, seen: INTEGER; found*, trace, still, makes, plain: BOOLEAN; name*, why*: STRING;
+  (* Bytes that depend on the secret, where the first and the last of them lie, in bytes below the caller, about, and how
+     deep something lies that no sweep reached. *)
+  varied*, highest*, lowest*, deeper*: INTEGER;
+  (* The secrets of this round. *)
+  key*, tag*: ARRAY 32 OF BYTE; data*: ARRAY 200 OF BYTE; text*, word*: STRING; bytes*: BYTES;
+  letters: ARRAY 201 OF CHAR;
+
+(* SYSTEM reaches only what belongs to the program, so functions of the system do this. *)
+EXTERN "C" PROCEDURE Fill*(to: INTEGER; value: INT32; count: INTEGER): INTEGER ["memset"];
+EXTERN "C" PROCEDURE Move*(to, from, count: INTEGER): INTEGER ["memmove"];
+
+(* Where data lies for the system. SYSTEM.ADR gives a number that only SYSTEM understands. C gets an open array as its first byte and
+   its length, so this looks for the length as a byte, and finds it at once. *)
+EXTERN "C" PROCEDURE Find(data: ARRAY OF BYTE; count: INTEGER): INTEGER ["memchr"];
+
+PROCEDURE Address*(VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  data[0] := LEN(data) MOD 256;
+  RETURN Find(data, 1)
+END Address;
+
+(* Use the stack once, so that the system gives it to the program. *)
+PROCEDURE Touch(more: INTEGER);
+VAR block: ARRAY 4000 OF BYTE;
+BEGIN
+  IF more > 0 THEN Touch(more - 1) END;
+  SYSTEM.WIPE(block)
+END Touch;
+
+(* room is a local variable of the main program, above every frame that is looked at. *)
+PROCEDURE Start*(VAR room: ARRAY OF BYTE; show: BOOLEAN);
+VAR mark: Mark;
+BEGIN
+  ASSERT(LEN(room) >= Room + 16);
+  low := Address(room) DIV 16*16 + 16 - Deep; to := Address(raw); SYSTEM.WIPE(room);
+  trace := show; NEW(mark); heap := Address(mark.data); FREE(mark); Touch(50)
+END Start;
+
+(* The paint cannot reach the frames of those that paint. Two rows of zeros in different steps go before it, so that only these
+   frames are left, the same in every round. UNPK writes the 4 bytes that the compiler reserves for it in every frame and else leaves as they were. *)
+PROCEDURE Blank(more: INTEGER);
+VAR block: ARRAY 1024 OF BYTE; x: REAL; n: INTEGER;
+BEGIN IF more > 0 THEN Blank(more - 1) END; SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END Blank;
+
+PROCEDURE Blanker(more: INTEGER);
+VAR block: ARRAY 1000 OF BYTE; x: REAL; n: INTEGER;
+BEGIN IF more > 0 THEN Blanker(more - 1) END; SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END Blanker;
+
+(* Before the caller itself is called, so that its frame holds nothing of the preparation. *)
+PROCEDURE Clear*;
+VAR x: REAL; n: INTEGER;
+BEGIN Blank(20); Blanker(20); x := 0.0; UNPK(x, n) END Clear;
+
+(* From below the own frame downwards. It calls itself so that no compiler can make it a part of the caller. *)
+PROCEDURE Cover(more: INTEGER);
+VAR here: ARRAY 16 OF BYTE; top: INTEGER;
+BEGIN
+  IF more > 0 THEN Cover(more - 1)
+  ELSE top := Address(here) DIV 16*16 - 256; ASSERT(Fill(low, 85, top - low) = low); floor := (top + 384 + Own - low) DIV 8 END;
+  SYSTEM.WIPE(here)
+END Cover;
+
+(* A caller asks one of these for each of its calls, in a chain of ELSIF. TRUE for the wanted one, with the stack painted. After the call
+   nothing may be left. Its own frame stays where the frame of the call will lie. The addresses that it keeps at the lower end of it, half written over, would look like
+   a secret in a call that zeros no stack. So the paint begins in its own frame and these lie deeper than such a call goes. *)
+PROCEDURE At*(what: STRING): BOOLEAN;
+VAR clean: ARRAY Own OF BYTE; x: REAL; n: INTEGER;
+BEGIN
+  INC(seen);
+  IF seen = wanted THEN found := TRUE; name := what; why := ""; makes := FALSE; plain := FALSE; Clear; Cover(1); ASSERT(Fill(Address(clean), 85, Own) # 0); x := 0.0; UNPK(x, n) END;
+  RETURN seen = wanted
+END At;
+
+(* The same for a call after which the library zeros no stack, because it only copies or compares. Then the depth does not count. *)
+PROCEDURE Plain*(what: STRING): BOOLEAN;
+VAR now: BOOLEAN;
+BEGIN
+  now := At(what); IF now THEN plain := TRUE END;
+  RETURN now
+END Plain;
+
+(* The same for a call that makes values on the heap. The runtime then takes one of a few ways, whatever the secret is, so a word counts
+   only if it had four or more values in the six rounds. That is weaker: a secret that shows in fewer rounds escapes. The depth counts. *)
+PROCEDURE Makes*(what: STRING): BOOLEAN;
+VAR now: BOOLEAN;
+BEGIN
+  now := At(what); IF now THEN makes := TRUE END;
+  RETURN now
+END Makes;
+
+(* The same for a call that may leave a part of the text or message behind, and why. If only the keys change, it may leave nothing. *)
+PROCEDURE Leaves*(what, reason: STRING): BOOLEAN;
+VAR now: BOOLEAN;
+BEGIN
+  now := Makes(what); IF now & ~still THEN why := reason END;
+  RETURN now
+END Leaves;
+
+(* Another value in each round, with the same bytes in the paths that depend on no secret. Round 0 is all zeros and round 1 all ones, the
+   rest random. One byte is then set in round 0, for the library refuses a key of zeros. text holds one byte for each character. *)
+PROCEDURE Secret(VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(data) - 1 DO
+    seed := (seed*1103515245 + 12345) MOD 80000000H;
+    IF round = 0 THEN data[i] := 0 ELSIF round = 1 THEN data[i] := 255 ELSE data[i] := seed DIV 65536 MOD 256 END
+  END
+END Secret;
+
+(* same: the text and data are the same in each round, and only the keys change. *)
+PROCEDURE Begin*(which: INTEGER; same: BOOLEAN);
+VAR i: INTEGER;
+BEGIN
+  IF which = wanted THEN INC(round) ELSE round := -Warm END;
+  wanted := which; known := 0; byte := 0; still := same; seen := 0; found := FALSE;
+  IF round = -Warm THEN varied := 0; deeper := 0; highest := 0; lowest := 0 END;
+  Secret(key); Secret(tag); IF ~still THEN Secret(data) END; IF round = 0 THEN key[0] := 1; data[8] := 1 END;
+  FOR i := 0 TO 199 DO letters[i] := CHR(data[i] DIV 2 MOD 95 + 32) END; letters[200] := 0X;
+  text := STR(letters); letters[24] := 0X; word := STR(letters);
+  ASSERT(M.Freeze(data, LEN(data), bytes) = M.Ok)
+END Begin;
+
+(* What a call gave out for everyone to see, such as a nonce or a sealed text: 8 bytes of it in a row are no secret where they
+   lie on the stack. Nothing shorter is let through, and no small number. *)
+PROCEDURE Public*(data: ARRAY OF BYTE; count: INTEGER);
+VAR i, j, word: INTEGER;
+BEGIN
+  FOR i := 0 TO count - 8 DO
+    word := 0; FOR j := 0 TO 7 DO word := ORD(BITS(LSL(word, 8)) + BITS(data[i + 7 - j])) END;
+    IF (word < 0) OR (word > 0FFFFFFFFH) THEN open[known] := word; INC(known) END
+  END
+END Public;
+
+(* One byte of what is public, such as the last of a sealed text: a loop may leave it in a register. Only this one value is let through in this
+   round. *)
+PROCEDURE PublicByte*(value: BYTE);
+BEGIN byte := value END PublicByte;
+
+(* TRUE for a word that may differ: 8 public bytes, or where a value lies on the heap, as an address or as a distance from the start of the
+   heap. Values lie elsewhere in each round. A byte of a secret is never taken for one of these, and a longer piece would have to look like
+   one in every round. The byte above an address may hold a truth value that was given back: code without -O puts it there. *)
+PROCEDURE OnHeap(word: INTEGER): BOOLEAN;
+BEGIN RETURN (word > 0FFFFFFFFH) & (word > heap - 1073741824) & (word < heap + 1073741824) END OnHeap;
+
+PROCEDURE Harmless(word: INTEGER): BOOLEAN;
+CONST True = 100000000000000H;
+VAR i: INTEGER;
+BEGIN
+  i := 0; WHILE (i < known) & (open[i] # word) DO INC(i) END;
+  RETURN (i < known) OR (word = byte) OR OnHeap(word) OR (word DIV True = 1) & OnHeap(word MOD True) OR (word >= 256) & (word < 1048576) & (word MOD 8 = 0)
+END Harmless;
+
+PROCEDURE Deeper(at: INTEGER);
+BEGIN IF 8*(floor - at) > deeper THEN deeper := 8*(floor - at) END END Deeper;
+
+(* The zeros of the sweep must have reached everything that was written. Two signs that they did not: the deepest KiB that was
+   written is not zeros with a few return addresses; or higher up, below the frame of the operation itself, more than 24 words
+   in a row hold no 8 zeros. The second is needed where a procedure inside sweeps for itself, deeper than the one outside.
+   This also sees what is the same for every secret. The procedure that writes the zeros leaves
+   words of its own below them, such as return addresses: up to 6 were seen, so 8 are allowed. A call that leaves 8 such words or fewer
+   below the zeros is not noticed for its depth. Words that change with the secret count at every depth, and stack-margin keeps a fifth free. *)
+PROCEDURE Reach;
+VAR from, i, dirty, run, clean: INTEGER;
+BEGIN
+  from := 0; WHILE (from < Words) & (now[from] = Paint) DO INC(from) END;
+  dirty := 0; FOR i := from TO from + 127 DO IF (i >= Words) OR (now[i MOD Words] # 0) THEN INC(dirty) END END;
+  IF dirty > 8 THEN Deeper(from) END;
+  run := 0; clean := from; i := from;
+  WHILE i < floor - Below DO
+    IF now[i] = 0 THEN INC(run) ELSE run := 0 END;
+    IF run >= 8 THEN clean := i ELSIF i - clean > 24 THEN Deeper(i); i := Words END;
+    INC(i)
+  END
+END Reach;
+
+(* TRUE while the same call needs another round. The number of the round stays here, for a caller that kept it in a register would find it on
+   the stack. *)
+PROCEDURE Again*(): BOOLEAN;
+BEGIN RETURN found & (round < Rounds - 1) END Again;
+
+PROCEDURE Show(at: INTEGER);
+VAR line: STRING; r: INTEGER;
+BEGIN
+  line := name + " at "; line := line + Text.FromInt(8*(floor - at)); line := line + ":";
+  FOR r := 0 TO Rounds - 1 DO line := line + " "; line := line + Fmt.Hex(kept[r][at]) END;
+  ASSERT(Console.PrintLine(line) = IO.Ok)
+END Show;
+
+(* How many values this word had. *)
+PROCEDURE Values(at: INTEGER): INTEGER;
+VAR r, s, count: INTEGER;
+BEGIN
+  count := 0;
+  FOR r := 0 TO Rounds - 1 DO
+    s := 0; WHILE kept[s][at] # kept[r][at] DO INC(s) END; IF s = r THEN INC(count) END
+  END;
+  RETURN count
+END Values;
+
+PROCEDURE Judge;
+VAR i, most: INTEGER;
+BEGIN
+  IF makes THEN most := 3 ELSE most := 1 END;
+  FOR i := 0 TO Words - 1 DO
+    IF Values(i) > most THEN
+      INC(varied, 8); IF trace & (why = "") THEN Show(i) END;
+      IF varied = 8 THEN lowest := 8*(floor - i) END; highest := 8*(floor - i)
+    END
+  END
+END Judge;
+
+PROCEDURE Compare;
+VAR i, j, word: INTEGER;
+BEGIN
+  FOR i := 0 TO Words - 1 DO
+    word := 0; FOR j := 0 TO 7 DO word := ORD(BITS(LSL(word, 8)) + BITS(raw[8*i + 7 - j])) END;
+    IF (word # 0) & (word # Paint) & Harmless(word) THEN word := 1 END;
+    now[i] := word
+  END;
+  IF ~plain THEN Reach END;
+  IF round < 0 THEN deeper := 0 ELSE kept[round] := now; IF round = Rounds - 1 THEN Judge END END
+END Compare;
+
+(* The first rounds are compared, too, and the result is dropped: what this test itself leaves on the stack is then the same before
+   each round. *)
+PROCEDURE End*;
+BEGIN Compare END End;
+END Look.

@@ -1,0 +1,316 @@
+(** Key files, as OpenSSL and most other programs read and write them. Text is a PEM file, which begins with
+   "-----BEGIN PUBLIC KEY-----" or "-----BEGIN PRIVATE KEY-----". Bytes is a PEM file or DER.
+   Crypto.Core.Keys is the same without STRING and BYTES.
+
+   Every Read answers Syntax for a malformed file, Unsupported for a proper one that holds something
+   else, TooLarge for one of more than 2048 bytes, and InvalidKey for an unsafe key. The key is then unchanged. *)
+MODULE Crypto.Keys;
+IMPORT SYSTEM, Bytes, Core := Crypto.Core.Keys, Ed := Crypto.Core.Ed25519, X := Crypto.Core.X25519, EC := Crypto.Core.ECDSA,
+  R := Crypto.Core.RSA, T := Crypto.Internal.Managed, M := Crypto.Internal.CurveManaged, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (* What KindOfText and KindOfBytes give. *)
+  (** Not a proper public file of one of these kinds. This and the next five are what KindOf, KindOfText and KindOfBytes give. *)
+  Unknown* = Core.Unknown;
+  (** A public key for Crypto.Ed25519. *)
+  Ed25519* = Core.Ed25519;
+  (** A public key for Crypto.X25519. *)
+  X25519* = Core.X25519;
+  (** A public key for Crypto.RSA. *)
+  RSA* = Core.RSA;
+  (** A public key for Crypto.ECDSA on P-256. *)
+  P256* = Core.P256;
+  (** A public key for Crypto.ECDSA on P-384. *)
+  P384* = Core.P384;
+  (** The longest file, in bytes. *)
+  MaxBytes* = Core.MaxBytes;
+  (* The elements of the array that WriteEd25519Private and WriteX25519Private fill: the length says which of the two forms you want. *)
+  (** The elements of the array for WriteEd25519Private that choose PEM. *)
+  Ed25519PrivatePEM* = Core.Ed25519PrivatePEM;
+  (** The elements of the array for WriteEd25519Private that choose DER. *)
+  Ed25519PrivateDER* = Core.Ed25519PrivateDER;
+  (** The elements of the array for WriteX25519Private that choose PEM. *)
+  X25519PrivatePEM* = Core.X25519PrivatePEM;
+  (** The elements of the array for WriteX25519Private that choose DER. *)
+  X25519PrivateDER* = Core.X25519PrivateDER;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = Core.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+  (** The stored text or file is malformed. *)
+  Syntax* = Core.Syntax;
+  (** It is proper, but of a kind or version that this library does not have. *)
+  Unsupported* = Core.Unsupported;
+
+(* A little more, so that a text of just MaxBytes fits whatever its last character is. *)
+TYPE Block = ARRAY MaxBytes + 3 OF BYTE;
+
+PROCEDURE OfText(text: STRING; VAR block: Block; VAR part: Bytes.Range): INTEGER;
+VAR at, status: INTEGER;
+BEGIN
+  at := 0; T.NextText(text, at, block, part);
+  IF at = LEN(text) THEN status := Ok ELSE status := TooLarge END;
+  RETURN status
+END OfText;
+
+PROCEDURE OfBytes(data: BYTES; VAR block: Block; VAR part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  IF M.Fits(data, block) THEN status := Ok ELSE status := TooLarge END;
+  RETURN status
+END OfBytes;
+
+(* A file of plain ASCII as a STRING. *)
+PROCEDURE Characters(file: ARRAY OF BYTE): STRING;
+VAR text: ARRAY Core.Ed25519PrivatePEM + 1 OF CHAR; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(file) - 1 DO text[i] := CHR(file[i]) END;
+  text[LEN(file)] := 0X;
+  RETURN STR(text)
+END Characters;
+
+(** What a public file holds: Ed25519, X25519, RSA, P256 or P384. Unknown for anything that is not a proper
+   public file of one of them. The key itself may still be refused when it is read. *)
+PROCEDURE KindOfText*(text: STRING): INTEGER;
+VAR block: Block; part: Bytes.Range; kind: INTEGER;
+BEGIN
+  kind := Unknown;
+  IF OfText(text, block, part) = Ok THEN kind := Core.KindOf(block, part) END;
+  RETURN kind
+END KindOfText;
+
+(** What a public file holds, as KindOfText tells for text. data is PEM or DER. *)
+PROCEDURE KindOfBytes*(data: BYTES): INTEGER;
+VAR block: Block; part: Bytes.Range; kind: INTEGER;
+BEGIN
+  kind := Unknown;
+  IF OfBytes(data, block, part) = Ok THEN kind := Core.KindOf(block, part) END;
+  RETURN kind
+END KindOfBytes;
+
+(* Public keys. *)
+
+(** Read a public key from a PEM file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is then
+   unchanged. *)
+PROCEDURE ReadEd25519Text*(text: STRING; VAR key: Ed.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfText(text, block, part);
+  IF status = Ok THEN status := Core.ReadEd25519(block, part, key) END;
+  RETURN status
+END ReadEd25519Text;
+
+(** Read a public key from a PEM or DER file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is
+   then unchanged. *)
+PROCEDURE ReadEd25519Bytes*(data: BYTES; VAR key: Ed.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfBytes(data, block, part);
+  IF status = Ok THEN status := Core.ReadEd25519(block, part, key) END;
+  RETURN status
+END ReadEd25519Bytes;
+
+(** Read a public key from a PEM file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is then
+   unchanged. *)
+PROCEDURE ReadX25519Text*(text: STRING; VAR key: X.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfText(text, block, part);
+  IF status = Ok THEN status := Core.ReadX25519(block, part, key) END;
+  RETURN status
+END ReadX25519Text;
+
+(** Read a public key from a PEM or DER file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is
+   then unchanged. *)
+PROCEDURE ReadX25519Bytes*(data: BYTES; VAR key: X.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfBytes(data, block, part);
+  IF status = Ok THEN status := Core.ReadX25519(block, part, key) END;
+  RETURN status
+END ReadX25519Bytes;
+
+(** Read a public key on P-256 or P-384 from a PEM file. ECDSA.CurveOf(key) tells which. Syntax, Unsupported, TooLarge or InvalidKey, as
+   the head of this module tells, and key is then unchanged. *)
+PROCEDURE ReadECDSAText*(text: STRING; VAR key: EC.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfText(text, block, part);
+  IF status = Ok THEN status := Core.ReadECDSA(block, part, key) END;
+  RETURN status
+END ReadECDSAText;
+
+(** Read a public key on P-256 or P-384 from a PEM or DER file. ECDSA.CurveOf(key) tells which. Syntax, Unsupported, TooLarge or
+   InvalidKey, as the head of this module tells, and key is then unchanged. *)
+PROCEDURE ReadECDSABytes*(data: BYTES; VAR key: EC.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfBytes(data, block, part);
+  IF status = Ok THEN status := Core.ReadECDSA(block, part, key) END;
+  RETURN status
+END ReadECDSABytes;
+
+(** Read a public key from a PEM file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is then
+   unchanged. *)
+PROCEDURE ReadRSAText*(text: STRING; VAR key: R.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfText(text, block, part);
+  IF status = Ok THEN status := Core.ReadRSA(block, part, key) END;
+  RETURN status
+END ReadRSAText;
+
+(** Read a public key from a PEM or DER file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is
+   then unchanged. *)
+PROCEDURE ReadRSABytes*(data: BYTES; VAR key: R.PublicKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfBytes(data, block, part);
+  IF status = Ok THEN status := Core.ReadRSA(block, part, key) END;
+  RETURN status
+END ReadRSABytes;
+
+(** Write a public key as a PEM file. InvalidKey when the key was never set, and text is then unchanged. *)
+PROCEDURE WriteEd25519Text*(key: Ed.PublicKey; VAR text: STRING): INTEGER;
+VAR file: ARRAY Core.Ed25519PublicPEM OF BYTE; status: INTEGER;
+BEGIN
+  status := Core.WriteEd25519(key, file);
+  IF status = Ok THEN text := Characters(file) END;
+  RETURN status
+END WriteEd25519Text;
+
+(** Write a public key as DER. InvalidKey when the key was never set, and data is then unchanged. *)
+PROCEDURE WriteEd25519Bytes*(key: Ed.PublicKey; VAR data: BYTES): INTEGER;
+VAR file: ARRAY Core.Ed25519PublicDER OF BYTE;
+BEGIN RETURN M.Give(Core.WriteEd25519(key, file), file, data) END WriteEd25519Bytes;
+
+(** Write a public key as a PEM file. InvalidKey when the key was never set, and text is then unchanged. *)
+PROCEDURE WriteX25519Text*(key: X.PublicKey; VAR text: STRING): INTEGER;
+VAR file: ARRAY Core.Ed25519PublicPEM OF BYTE; status: INTEGER;
+BEGIN
+  status := Core.WriteX25519(key, file);
+  IF status = Ok THEN text := Characters(file) END;
+  RETURN status
+END WriteX25519Text;
+
+(** Write a public key as DER. InvalidKey when the key was never set, and data is then unchanged. *)
+PROCEDURE WriteX25519Bytes*(key: X.PublicKey; VAR data: BYTES): INTEGER;
+VAR file: ARRAY Core.Ed25519PublicDER OF BYTE;
+BEGIN RETURN M.Give(Core.WriteX25519(key, file), file, data) END WriteX25519Bytes;
+
+(* Private keys, as PKCS #8 of version 1 without a password: what "openssl genpkey" writes.
+   A STRING cannot be wiped, so its key stays in memory. The calls with an array do not have that
+   problem: they take PEM or DER, the whole array, and give PEM for 119 elements and DER for 48. *)
+
+PROCEDURE ReadEd25519PrivateTextWork(text: STRING; VAR key: Ed.PrivateKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfText(text, block, part);
+  IF status = Ok THEN status := Core.ReadEd25519Private(block, part, key) END;
+  SYSTEM.WIPE(block);
+  RETURN status
+END ReadEd25519PrivateTextWork;
+
+(** Read a private key from a PEM file. Prefer ReadEd25519Private: the STRING holds the key, cannot be wiped, and stays in memory until
+   the program needs the room. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is then unchanged. *)
+PROCEDURE ReadEd25519PrivateText*(text: STRING; VAR key: Ed.PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(text: STRING; VAR key: Ed.PrivateKey): INTEGER;
+BEGIN
+  work := ReadEd25519PrivateTextWork; IF Scrub.never THEN work := ReadEd25519PrivateText END;
+  status := work(text, key); Scrub.Stack;
+  RETURN status
+END ReadEd25519PrivateText;
+
+(** Read a private key from the whole array, a PEM or DER file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module
+   tells, and key is then unchanged. Wipe data after the call. *)
+PROCEDURE ReadEd25519Private*(data: ARRAY OF BYTE; VAR key: Ed.PrivateKey): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN Core.ReadEd25519Private(data, part, key)
+END ReadEd25519Private;
+
+PROCEDURE WriteEd25519PrivateTextWork(key: Ed.PrivateKey; VAR text: STRING): INTEGER;
+VAR file: ARRAY Core.Ed25519PrivatePEM OF BYTE; status: INTEGER;
+BEGIN
+  status := Core.WriteEd25519Private(key, file);
+  IF status = Ok THEN text := Characters(file) END;
+  SYSTEM.WIPE(file);
+  RETURN status
+END WriteEd25519PrivateTextWork;
+
+(** Write a private key as a PEM file. Prefer WriteEd25519Private, which writes the same file into an array that you can wipe with
+   Crypto.Wipe. The STRING made here holds the private key, cannot be wiped, and stays in memory until the program needs the room.
+   InvalidKey when the key is not set, and text is then unchanged. THE FILE IS NOT ENCRYPTED. *)
+PROCEDURE WriteEd25519PrivateText*(key: Ed.PrivateKey; VAR text: STRING): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: Ed.PrivateKey; VAR text: STRING): INTEGER;
+BEGIN
+  work := WriteEd25519PrivateTextWork; IF Scrub.never THEN work := WriteEd25519PrivateText END;
+  status := work(key, text); Scrub.Deep;
+  RETURN status
+END WriteEd25519PrivateText;
+
+(** Write a private key as PKCS #8: PEM when data has Ed25519PrivatePEM elements, DER when it has Ed25519PrivateDER, InvalidRange for any
+   other length. InvalidKey when the key is not set. On failure data is unchanged. THE FILE IS NOT ENCRYPTED. Wipe data when it is saved. *)
+PROCEDURE WriteEd25519Private*(key: Ed.PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.WriteEd25519Private(key, data) END WriteEd25519Private;
+
+PROCEDURE ReadX25519PrivateTextWork(text: STRING; VAR key: X.PrivateKey): INTEGER;
+VAR block: Block; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := OfText(text, block, part);
+  IF status = Ok THEN status := Core.ReadX25519Private(block, part, key) END;
+  SYSTEM.WIPE(block);
+  RETURN status
+END ReadX25519PrivateTextWork;
+
+(** Read a private key from a PEM file. Prefer ReadX25519Private: the STRING holds the key, cannot be wiped, and stays in memory until
+   the program needs the room. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells, and key is then unchanged. *)
+PROCEDURE ReadX25519PrivateText*(text: STRING; VAR key: X.PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(text: STRING; VAR key: X.PrivateKey): INTEGER;
+BEGIN
+  work := ReadX25519PrivateTextWork; IF Scrub.never THEN work := ReadX25519PrivateText END;
+  status := work(text, key); Scrub.Stack;
+  RETURN status
+END ReadX25519PrivateText;
+
+(** Read a private key from the whole array, a PEM or DER file. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module
+   tells, and key is then unchanged. Wipe data after the call. *)
+PROCEDURE ReadX25519Private*(data: ARRAY OF BYTE; VAR key: X.PrivateKey): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN Core.ReadX25519Private(data, part, key)
+END ReadX25519Private;
+
+PROCEDURE WriteX25519PrivateTextWork(key: X.PrivateKey; VAR text: STRING): INTEGER;
+VAR file: ARRAY Core.Ed25519PrivatePEM OF BYTE; status: INTEGER;
+BEGIN
+  status := Core.WriteX25519Private(key, file);
+  IF status = Ok THEN text := Characters(file) END;
+  SYSTEM.WIPE(file);
+  RETURN status
+END WriteX25519PrivateTextWork;
+
+(** Write a private key as a PEM file. Prefer WriteX25519Private, which writes the same file into an array that you can wipe with
+   Crypto.Wipe. The STRING made here holds the private key, cannot be wiped, and stays in memory until the program needs the room.
+   InvalidKey when the key is not set, and text is then unchanged. THE FILE IS NOT ENCRYPTED. *)
+PROCEDURE WriteX25519PrivateText*(key: X.PrivateKey; VAR text: STRING): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: X.PrivateKey; VAR text: STRING): INTEGER;
+BEGIN
+  work := WriteX25519PrivateTextWork; IF Scrub.never THEN work := WriteX25519PrivateText END;
+  status := work(key, text); Scrub.Deep;
+  RETURN status
+END WriteX25519PrivateText;
+
+(** Write a private key as PKCS #8: PEM when data has X25519PrivatePEM elements, DER when it has X25519PrivateDER, InvalidRange for any
+   other length. InvalidKey when the key is not set. On failure data is unchanged. THE FILE IS NOT ENCRYPTED. Wipe data when it is saved. *)
+PROCEDURE WriteX25519Private*(key: X.PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.WriteX25519Private(key, data) END WriteX25519Private;
+
+END Crypto.Keys.

@@ -1,0 +1,59 @@
+MODULE MAC.HMAC384;
+IMPORT L := Look, Bytes, H := Crypto.HMAC384, C := Crypto.Core.HMAC384;
+
+VAR k: H.Key; s: H.State; out: H.Tag; part, few: Bytes.Range; status, taken: INTEGER; same: BOOLEAN; shown: STRING;
+
+PROCEDURE Prepare*;
+BEGIN
+  part.start := 0; part.count := 170; few.start := 3; few.count := 5;
+  ASSERT((H.LoadKey(k, L.data) = H.Ok) & (H.Open(s, k) = H.Ok) & (H.UpdateRange(s, L.data, part) = H.Ok) & (H.Sign(k, L.data, out) = H.Ok)); shown := H.Hex(out)
+END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.At("Crypto.HMAC384.LoadKey") THEN status := H.LoadKey(k, L.data)
+  ELSIF L.At("Crypto.HMAC384.LoadKeyRange") THEN status := H.LoadKeyRange(k, L.data, part)
+  ELSIF L.At("Crypto.HMAC384.LoadShortKey") THEN status := H.LoadShortKey(k, L.data, few)
+  ELSIF L.At("Crypto.HMAC384.WipeKey") THEN H.WipeKey(k)
+  ELSIF L.Plain("Crypto.HMAC384.Open") THEN status := H.Open(s, k)
+  ELSIF L.Leaves("Crypto.HMAC384.Update", "Finish, FinishVerify and Wipe zero the stack, at the end of the message") THEN status := H.Update(s, L.data)
+  ELSIF L.Leaves("Crypto.HMAC384.UpdateRange", "Finish, FinishVerify and Wipe zero the stack, at the end of the message") THEN status := H.UpdateRange(s, L.data, part)
+  ELSIF L.At("Crypto.HMAC384.Finish") THEN status := H.Finish(s, out)
+  ELSIF L.At("Crypto.HMAC384.FinishVerify") THEN same := H.FinishVerify(s, out)
+  ELSIF L.At("Crypto.HMAC384.Wipe") THEN H.Wipe(s)
+  ELSIF L.At("Crypto.HMAC384.Sign") THEN status := H.Sign(k, L.data, out)
+  ELSIF L.At("Crypto.HMAC384.SignRange") THEN status := H.SignRange(k, L.data, part, out)
+  ELSIF L.At("Crypto.HMAC384.Verify") THEN same := H.Verify(k, L.data, out)
+  ELSIF L.At("Crypto.HMAC384.Verify, wrong") THEN same := H.Verify(k, L.data, L.tag)
+  ELSIF L.At("Crypto.HMAC384.VerifyRange") THEN same := H.VerifyRange(k, L.data, part, out)
+  ELSIF L.At("Crypto.Core.HMAC384.LoadKey") THEN status := C.LoadKey(k, L.data)
+  ELSIF L.At("Crypto.Core.HMAC384.LoadKeyRange") THEN status := C.LoadKeyRange(k, L.data, part)
+  ELSIF L.At("Crypto.Core.HMAC384.LoadShortKey") THEN status := C.LoadShortKey(k, L.data, few)
+  ELSIF L.At("Crypto.Core.HMAC384.WipeKey") THEN C.WipeKey(k)
+  ELSIF L.Plain("Crypto.Core.HMAC384.Open") THEN status := C.Open(s, k)
+  ELSIF L.Leaves("Crypto.Core.HMAC384.Update", "Finish, FinishVerify and Wipe zero the stack, at the end of the message") THEN status := C.Update(s, L.data)
+  ELSIF L.Leaves("Crypto.Core.HMAC384.UpdateRange", "Finish, FinishVerify and Wipe zero the stack, at the end of the message") THEN status := C.UpdateRange(s, L.data, part)
+  ELSIF L.At("Crypto.Core.HMAC384.Finish") THEN status := C.Finish(s, out)
+  ELSIF L.At("Crypto.Core.HMAC384.FinishVerify") THEN same := C.FinishVerify(s, out)
+  ELSIF L.At("Crypto.Core.HMAC384.Wipe") THEN C.Wipe(s)
+  ELSIF L.At("Crypto.Core.HMAC384.Sign") THEN status := C.Sign(k, L.data, out)
+  ELSIF L.At("Crypto.Core.HMAC384.SignRange") THEN status := C.SignRange(k, L.data, part, out)
+  ELSIF L.At("Crypto.Core.HMAC384.Verify") THEN same := C.Verify(k, L.data, out)
+  ELSIF L.At("Crypto.Core.HMAC384.Verify, wrong") THEN same := C.Verify(k, L.data, L.tag)
+  ELSIF L.At("Crypto.Core.HMAC384.VerifyRange") THEN same := C.VerifyRange(k, L.data, part, out)
+  ELSIF L.At("Crypto.HMAC384.LoadKeyText") THEN status := H.LoadKeyText(k, L.text)
+  ELSIF L.At("Crypto.HMAC384.LoadKeyBytes") THEN status := H.LoadKeyBytes(k, L.bytes)
+  ELSIF L.At("Crypto.HMAC384.UpdateText") THEN status := H.UpdateText(s, L.text)
+  ELSIF L.At("Crypto.HMAC384.UpdateBytes") THEN status := H.UpdateBytes(s, L.bytes)
+  ELSIF L.At("Crypto.HMAC384.SignText") THEN status := H.SignText(k, L.text, out)
+  ELSIF L.At("Crypto.HMAC384.SignBytes") THEN status := H.SignBytes(k, L.bytes, out)
+  ELSIF L.At("Crypto.HMAC384.VerifyText") THEN same := H.VerifyText(k, L.text, out)
+  ELSIF L.At("Crypto.HMAC384.VerifyBytes") THEN same := H.VerifyBytes(k, L.bytes, out)
+  ELSIF L.Makes("Crypto.HMAC384.Hex") THEN shown := H.Hex(out)
+  ELSIF L.At("Crypto.HMAC384.IsHex") THEN same := H.IsHex(out, shown)
+  ELSIF L.At("Crypto.HMAC384.Finish, after a message") THEN status := H.UpdateRange(s, L.data, part); status := H.Finish(s, out)
+  ELSIF L.At("Crypto.Core.HMAC384.Finish, after a message") THEN status := C.UpdateRange(s, L.data, part); status := C.Finish(s, out)
+  END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END MAC.HMAC384.

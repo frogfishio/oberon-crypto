@@ -1,0 +1,60 @@
+MODULE Crypto.Internal.Managed;
+
+(* Private to this package. Moves STRING and BYTES values through a caller's block. *)
+IMPORT Bytes, M := Bytes.Managed, U := Text.UTF8;
+
+(* Encode whole characters of text from index at onwards until block is full. *)
+PROCEDURE NextText*(text: STRING; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR used: INTEGER;
+BEGIN
+  used := 0;
+  WHILE (at < LEN(text)) & (used <= LEN(block) - 4) DO (* LIMITS.md#blocks-for-copying *)
+    ASSERT(U.Encode(block, used, ORD(text[at])) = U.Ok); INC(at)
+  END;
+  part.start := 0; part.count := used
+END NextText;
+
+PROCEDURE NextBytes*(data: BYTES; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR source: Bytes.Range;
+BEGIN
+  source.start := at; source.count := LEN(data) - at;
+  IF source.count > LEN(block) THEN source.count := LEN(block) END;
+  ASSERT(M.CopyFrom(data, source, block, 0));
+  INC(at, source.count);
+  part.start := 0; part.count := source.count
+END NextBytes;
+
+PROCEDURE Digit(value: INTEGER): CHAR;
+BEGIN
+  IF value < 10 THEN INC(value, 48) ELSE INC(value, 87) END;
+  RETURN CHR(value)
+END Digit;
+
+(* No digest here is longer than 64 bytes. *)
+PROCEDURE Hex*(digest: ARRAY OF BYTE): STRING;
+VAR text: ARRAY 129 OF CHAR; i: INTEGER; (* LIMITS.md#work-space *)
+BEGIN
+  FOR i := 0 TO LEN(digest) - 1 DO
+    text[2*i] := Digit(digest[i] DIV 16); text[2*i + 1] := Digit(digest[i] MOD 16)
+  END;
+  text[2*LEN(digest)] := 0X;
+  RETURN STR(text)
+END Hex;
+
+(* Hexadecimal in either case that gives exactly LEN(data) bytes. The text is not secret. *)
+PROCEDURE FromHex*(text: STRING; VAR data: ARRAY OF BYTE): BOOLEAN;
+VAR i, c, value: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := LEN(text) = 2*LEN(data); i := 0;
+  WHILE ok & (i < LEN(text)) DO
+    c := ORD(text[i]);
+    IF (c >= 48) & (c <= 57) THEN value := c - 48
+    ELSIF (c >= 97) & (c <= 102) THEN value := c - 87
+    ELSIF (c >= 65) & (c <= 70) THEN value := c - 55
+    ELSE ok := FALSE; value := 0 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + value ELSE data[i DIV 2] := value*16 END;
+    INC(i)
+  END;
+  RETURN ok
+END FromHex;
+END Crypto.Internal.Managed.

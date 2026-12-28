@@ -1,0 +1,143 @@
+MODULE Crypto.Internal.ChaChaPoly;
+
+(* Private to this package. The authenticated encryption of RFC 8439, one step at a time.
+   A caller that decrypts must check the tag before it lets go of any text. *)
+IMPORT SYSTEM, Bytes, C := Crypto.Core, E := Crypto.Core.Equal, P := Crypto.Internal.Poly1305,
+  S := Crypto.Internal.ChaCha;
+
+CONST
+  KeySize* = 32; TagSize* = 16; (* LIMITS.md#chacha20-poly1305 *)
+  (* 2^32 - 1 blocks, because block zero makes the key of the tag. *)
+  MaxText* = 274877906880; MaxAssociated* = 9223372036854775807; (* LIMITS.md#chacha20-poly1305 *)
+  Shut = 0; Associating = 1; Working = 2;
+
+TYPE
+  (* A zeroed key is not loaded. *)
+  Key* = RECORD loaded: INTEGER; bytes*: ARRAY KeySize OF BYTE END;
+  Tag* = ARRAY TagSize OF BYTE;
+  State* = RECORD
+    associated, text, phase: INTEGER;
+    stream: S.State; mac: P.State
+  END;
+
+PROCEDURE WipeKey*(VAR k: Key);
+BEGIN SYSTEM.WIPE(k.bytes); k.loaded := 0 END WipeKey;
+
+(* Exactly KeySize bytes. All zero is refused, for that is an array nobody filled.
+   On failure the old key stays. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR i, any, status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(secret), part.start, part.count) THEN status := C.InvalidRange
+  ELSIF part.count # KeySize THEN status := C.InvalidKey
+  ELSE
+    any := 0; FOR i := 0 TO KeySize - 1 DO any := ORD(BITS(any) + BITS(secret[part.start + i])) END;
+    IF any = 0 THEN status := C.InvalidKey
+    ELSE
+      FOR i := 0 TO KeySize - 1 DO k.bytes[i] := secret[part.start + i] END;
+      k.loaded := 1; status := C.Ok
+    END
+  END;
+  RETURN status
+END LoadKey;
+
+PROCEDURE Loaded*(k: Key): BOOLEAN;
+BEGIN RETURN k.loaded = 1 END Loaded;
+
+PROCEDURE Start(VAR s: State);
+VAR first: ARRAY 32 OF BYTE; (* LIMITS.md#chacha20-poly1305 *)
+BEGIN
+  S.Take(s.stream, first); P.Open(s.mac, first); SYSTEM.WIPE(first);
+  s.associated := 0; s.text := 0; s.phase := Associating
+END Start;
+
+(* A nonce of 12 bytes. *)
+PROCEDURE Open*(VAR s: State; k: Key; nonce: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF k.loaded # 1 THEN status := C.InvalidKey
+  ELSE S.Open(s.stream, k.bytes, nonce); Start(s); status := C.Ok END;
+  RETURN status
+END Open;
+
+(* A nonce of 24 bytes. *)
+PROCEDURE OpenLong*(VAR s: State; k: Key; nonce: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF k.loaded # 1 THEN status := C.InvalidKey
+  ELSE S.OpenLong(s.stream, k.bytes, nonce); Start(s); status := C.Ok END;
+  RETURN status
+END OpenLong;
+
+(* Callers sweep the stack after this and after everything else that worked with a key.
+   Not in here: a procedure may save registers of its caller, with parts of a secret in them, above the place where its own
+   sweep begins. *)
+PROCEDURE Wipe*(VAR s: State);
+BEGIN S.Wipe(s.stream); P.Wipe(s.mac); s.associated := 0; s.text := 0; s.phase := Shut END Wipe;
+
+PROCEDURE Check(VAR s: State; length, limit, size: INTEGER; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF s.phase = Shut THEN status := C.Closed
+  ELSIF ~Bytes.ValidRange(size, part.start, part.count) THEN status := C.InvalidRange
+  ELSIF part.count > limit - length THEN status := C.TooLarge
+  ELSE status := C.Ok END;
+  RETURN status
+END Check;
+
+(* All of it comes before the first text. Later it is refused as Closed. *)
+PROCEDURE Associate*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Check(s, s.associated, MaxAssociated, LEN(data), part);
+  IF (status = C.Ok) & (s.phase # Associating) THEN status := C.Closed END;
+  IF status = C.Ok THEN P.Update(s.mac, data, part); INC(s.associated, part.count) END;
+  RETURN status
+END Associate;
+
+(* Count and authenticate the next piece of encrypted text. *)
+PROCEDURE Add*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Check(s, s.text, MaxText, LEN(data), part);
+  IF status = C.Ok THEN
+    IF s.phase = Associating THEN P.Pad(s.mac); s.phase := Working END;
+    P.Update(s.mac, data, part); INC(s.text, part.count)
+  END;
+  RETURN status
+END Add;
+
+(* Encrypt or decrypt the next piece. The range must be valid. *)
+PROCEDURE Crypt*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range);
+BEGIN S.Xor(s.stream, data, part) END Crypt;
+
+PROCEDURE Encrypt*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Check(s, s.text, MaxText, LEN(data), part);
+  IF status = C.Ok THEN Crypt(s, data, part); status := Add(s, data, part) END;
+  RETURN status
+END Encrypt;
+
+(* The state must be open and stays so, for Crypt. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: Tag);
+VAR lengths: ARRAY 16 OF BYTE; part: Bytes.Range; i: INTEGER; (* LIMITS.md#chacha20-poly1305 *)
+BEGIN
+  P.Pad(s.mac);
+  FOR i := 0 TO 7 DO (* LIMITS.md#chacha20-poly1305 *)
+    lengths[i] := ASR(s.associated, 8*i) MOD 256; lengths[8 + i] := ASR(s.text, 8*i) MOD 256
+  END;
+  part.start := 0; part.count := 16; P.Update(s.mac, lengths, part); (* LIMITS.md#chacha20-poly1305 *)
+  P.Finish(s.mac, tag)
+END Finish;
+
+(* Compare tag with the 16 bytes of data from at onwards. *)
+PROCEDURE Authentic*(VAR s: State; data: ARRAY OF BYTE; at: INTEGER): BOOLEAN;
+VAR right, given: Tag; i: INTEGER; same: BOOLEAN;
+BEGIN
+  Finish(s, right);
+  FOR i := 0 TO TagSize - 1 DO given[i] := data[at + i] END;
+  same := E.Same(right, given); SYSTEM.WIPE(right);
+  RETURN same
+END Authentic;
+END Crypto.Internal.ChaChaPoly.

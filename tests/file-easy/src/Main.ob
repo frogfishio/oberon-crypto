@@ -1,0 +1,79 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. The Rust crate age gave the same payloads. *)
+MODULE Main;
+IMPORT Bytes, M := Bytes.Managed, F := Crypto.SealedFile, T := Common;
+
+VAR key: F.Key;
+
+PROCEDURE Slice(data: BYTES; start, count: INTEGER): BYTES;
+VAR part: Bytes.Range; block: ARRAY 200000 OF BYTE; value: BYTES;
+BEGIN
+  part.start := start; part.count := count; ASSERT(M.CopyFrom(data, part, block, 0)); ASSERT(M.Freeze(block, count, value) = M.Ok);
+  RETURN value
+END Slice;
+
+(* Feed data in pieces of the given size. *)
+PROCEDURE Feed(VAR s: F.State; data: BYTES; piece: INTEGER; VAR all: BYTES): INTEGER;
+VAR output, empty: BYTES; at, n, status: INTEGER;
+BEGIN
+  at := 0; status := F.Ok;
+  WHILE (status = F.Ok) & (at < LEN(data)) DO
+    n := LEN(data) - at; IF n > piece THEN n := piece END;
+    output := empty; status := F.Add(s, Slice(data, at, n), output); all := all + output; INC(at, n)
+  END;
+  output := empty; IF status = F.Ok THEN status := F.Finish(s, output); all := all + output END;
+  RETURN status
+END Feed;
+
+PROCEDURE Open(sealed: BYTES; piece: INTEGER; VAR text: BYTES): INTEGER;
+VAR s: F.State; empty: BYTES; status: INTEGER;
+BEGIN
+  text := empty; ASSERT(F.StartOpening(s, key) = F.Ok); status := Feed(s, sealed, piece, text);
+  IF status # F.Ok THEN ASSERT(F.Add(s, sealed, text) = F.Closed); ASSERT(F.Finish(s, text) = F.Closed) END;
+  RETURN status
+END Open;
+
+PROCEDURE Trip(data: BYTES; piece, back: INTEGER);
+VAR s: F.State; sealed, text: BYTES; size: INTEGER;
+BEGIN
+  ASSERT(F.StartSealing(s, key, sealed) = F.Ok); ASSERT(Feed(s, data, piece, sealed) = F.Ok);
+  size := (LEN(data) + 65535) DIV 65536; IF size = 0 THEN size := 1 END;
+  ASSERT(LEN(sealed) = 16 + LEN(data) + 16*size);
+  ASSERT(Open(sealed, back, text) = F.Ok); ASSERT(text = data);
+  (* Cut and extended. *)
+  ASSERT(Open(Slice(sealed, 0, LEN(sealed) - 1), back, text) = F.NotAuthentic);
+  ASSERT(Open(Slice(sealed, 0, 16), back, text) = F.NotAuthentic); ASSERT(Open(Slice(sealed, 0, 15), back, text) = F.NotAuthentic);
+  ASSERT(Open(sealed + BYTES("x"::bytes), back, text) = F.NotAuthentic);
+  IF size > 1 THEN ASSERT(Open(Slice(sealed, 0, 16 + 65552), back, text) = F.NotAuthentic) END
+END Trip;
+
+PROCEDURE Tiny(): BYTES;
+CONST Hex = "ff56e17020fb8fb1580590c509dc53cd202921aa89953bb0f58fd1ca17ce1d50a185c7efa7"::bytes;
+VAR data: ARRAY 37 OF BYTE; value: BYTES; i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(Hex) - 1 DO
+    d := Hex[i]; IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + d ELSE data[i DIV 2] := d*16 END
+  END;
+  ASSERT(M.Freeze(data, LEN(data), value) = M.Ok);
+  RETURN value
+END Tiny;
+
+PROCEDURE main(): INTEGER;
+VAR all, text, sealed, before: BYTES; secret, saved, blank: ARRAY 32 OF BYTE; short: ARRAY 31 OF BYTE; empty: F.Key; none: F.Key; s: F.State; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO secret[i] := T.data[40 + i] END; ASSERT(F.LoadKey(key, secret) = F.Ok); ASSERT(F.LoadKey(key, blank) = F.InvalidKey);   (* zeros, and the old key stays *)
+  ASSERT((F.SaveKey(key, saved) = F.Ok) & (F.SaveKey(key, short) = F.InvalidRange) & (F.SaveKey(empty, saved) = F.InvalidKey)); FOR i := 0 TO 31 DO ASSERT(saved[i] = secret[i]) END;
+  ASSERT(M.Freeze(T.data, LEN(T.data), all) = M.Ok);
+  (* A file made elsewhere. *)
+  ASSERT(Open(Tiny(), 7, text) = F.Ok); ASSERT(text = BYTES("hello"::bytes));
+  Trip(Slice(all, 0, 0), 1, 1); Trip(Slice(all, 0, 1), 1, 1); Trip(Slice(all, 0, 1000), 7, 33); Trip(Slice(all, 0, 65536), 65536, 1000);
+  Trip(Slice(all, 0, 65537), 65537, 65552); Trip(Slice(all, 0, 131072), 200000, 200000); Trip(Slice(all, 0, 131072), 9999, 65551);
+  Trip(Slice(all, 0, 190000), 65535, 7777);
+  before := all; sealed := all;
+  ASSERT(F.StartSealing(s, none, sealed) = F.InvalidKey); ASSERT(sealed = before); ASSERT(F.StartOpening(s, none) = F.InvalidKey);
+  ASSERT(F.Add(s, all, sealed) = F.Closed); ASSERT(F.Finish(s, sealed) = F.Closed); ASSERT(sealed = before);
+  ASSERT(F.StartOpening(s, key) = F.Ok); ASSERT(F.Add(s, all, sealed) = F.NotAuthentic); ASSERT(sealed = before);
+  ASSERT(F.StartOpening(s, key) = F.Ok); F.Wipe(s); ASSERT(F.Finish(s, sealed) = F.Closed);
+  RETURN 0
+END main;
+END Main.

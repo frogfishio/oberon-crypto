@@ -1,0 +1,104 @@
+(** Key encapsulation of FIPS 203 with ML-KEM-768. Crypto.Core.MLKEM768 is the same without BYTES.
+   One side sends its public key, the other encapsulates with it and sends back the ciphertext, and both have a secret. *)
+MODULE Crypto.MLKEM768;
+IMPORT SYSTEM, Core := Crypto.Core.MLKEM768, M := Crypto.Internal.CurveManaged;
+
+CONST
+  (** The bytes of an exported public key. *)
+  PublicSize* = Core.PublicSize;
+  (** The bytes of a private key as a seed, the form to store. *)
+  SeedSize* = Core.SeedSize;
+  (** The bytes of an expanded private key. *)
+  ExpandedSize* = Core.ExpandedSize;
+  (** The bytes of a ciphertext. *)
+  CiphertextSize* = Core.CiphertextSize;
+  (** The bytes of the secret. *)
+  SecretSize* = Core.SecretSize;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = Core.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+  (** It is proper, but of a kind or version that this library does not have. *)
+  Unsupported* = Core.Unsupported;
+
+TYPE
+  (** The key that opens. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as well. *)
+  PrivateKey* = Core.PrivateKey;
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = Core.PublicKey;
+  (** What both sides then share. Make keys from it, for example with Crypto.HKDF, then zero it with WipeSecret. *)
+  Secret* = Core.Secret;
+
+(** Make a new key from the operating system's random source. Unavailable when it gives nothing, and key is then unchanged. *)
+PROCEDURE Generate*(VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.Generate(key) END Generate;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN RETURN Core.PublicOf(key, public) END PublicOf;
+
+(** Make a new secret, and the ciphertext of CiphertextSize bytes that carries it to the owner of the public key. InvalidKey when peer is
+   not set, Unavailable without random bytes. On failure nothing changes. It does not tell who the peer is: his public key has to come
+   from a source you trust, or be signed. *)
+PROCEDURE Encapsulate*(peer: PublicKey; VAR secret: Secret; VAR ciphertext: BYTES): INTEGER;
+VAR block: ARRAY CiphertextSize OF BYTE;
+BEGIN RETURN M.Give(Core.Encapsulate(peer, secret, block), block, ciphertext) END Encapsulate;
+
+(** The secret that the ciphertext carries. OK DOES NOT MEAN THAT BOTH SIDES AGREE: a damaged or foreign ciphertext gives Ok and a secret
+   that nobody else has. Only the next message, encrypted or authenticated with a key made from the secret, proves that both have the
+   same. InvalidRange when the ciphertext has a wrong length, InvalidKey when the key is not set. On failure secret is unchanged. *)
+PROCEDURE Decapsulate*(key: PrivateKey; ciphertext: BYTES; VAR secret: Secret): INTEGER;
+VAR block: ARRAY CiphertextSize OF BYTE; none: ARRAY 1 OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(ciphertext) = CiphertextSize) & M.Fits(ciphertext, block) THEN status := Core.Decapsulate(key, block, secret)
+  ELSE status := Core.Decapsulate(key, none, secret) END;
+  RETURN status
+END Decapsulate;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN Core.Wipe(key) END Wipe;
+
+(** Zero the secret as soon as a key has been made from it. *)
+PROCEDURE WipeSecret*(VAR secret: Secret);
+BEGIN SYSTEM.WIPE(secret) END WipeSecret;
+
+(** Take the PublicSize bytes that a peer sent. InvalidKey for any other length, or when a number in them is out of range. On failure key
+   is unchanged. *)
+PROCEDURE ImportPublic*(data: BYTES; VAR key: PublicKey): INTEGER;
+VAR block: ARRAY PublicSize OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(data) = PublicSize) & M.Fits(data, block) THEN status := Core.ImportPublic(block, key)
+  ELSE status := InvalidKey END;
+  RETURN status
+END ImportPublic;
+
+(** The PublicSize bytes to send. InvalidKey when the key is not set, and data is then unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: BYTES): INTEGER;
+VAR block: ARRAY PublicSize OF BYTE;
+BEGIN RETURN M.Give(Core.ExportPublic(key, block), block, data) END ExportPublic;
+
+(** Take the seed of SeedSize bytes, the form to store. InvalidKey for any other length, and for all zero, which is an array that nobody
+   filled. On failure key is unchanged. The seed stays in an array because a BYTES value cannot be wiped: wipe yours after the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.ImportPrivate(data, key) END ImportPrivate;
+
+(** Write the seed, to store in a safe place. data must have SeedSize elements, otherwise InvalidRange. InvalidKey when the key is not
+   set, Unsupported for a key that came in expanded, whose seed is not known. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.ExportPrivate(key, data) END ExportPrivate;
+
+(** Take the expanded private key of the standard, ExpandedSize bytes, for programs that have nothing else. InvalidKey for a wrong
+   length, numbers out of range, a wrong hash, or halves that do not belong together. On failure key is unchanged. Prefer the seed. *)
+PROCEDURE ImportExpanded*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.ImportExpanded(data, key) END ImportExpanded;
+
+(** Write the expanded private key. data must have ExpandedSize elements, otherwise InvalidRange. InvalidKey when the key is not set. On
+   failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportExpanded*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.ExportExpanded(key, data) END ExportExpanded;
+END Crypto.MLKEM768.

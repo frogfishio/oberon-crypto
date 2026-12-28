@@ -1,0 +1,114 @@
+MODULE Main;
+(* The heap-free core of ECDSA against OpenSSL, CryptoKit and hand-made cases. *)
+IMPORT Bytes, E := Crypto.Core.ECDSA, SHA256 := Crypto.Core.SHA256, SHA384 := Crypto.Core.SHA384, T := Vectors, Cases;
+
+VAR turn: INTEGER;
+
+(* The first size bytes of data as a key. *)
+PROCEDURE Import(data: ARRAY OF BYTE; size: INTEGER; VAR key: E.PublicKey): INTEGER;
+VAR status: INTEGER;
+
+  PROCEDURE Try(VAR exact: ARRAY OF BYTE);
+  VAR i: INTEGER;
+  BEGIN
+    FOR i := 0 TO LEN(exact) - 1 DO exact[i] := data[i] END; status := E.ImportPublic(exact, key)
+  END Try;
+
+  PROCEDURE Sizes;
+  VAR a: ARRAY 1 OF BYTE; b: ARRAY 33 OF BYTE; c: ARRAY 49 OF BYTE; d: ARRAY 64 OF BYTE; e: ARRAY 65 OF BYTE;
+      f: ARRAY 66 OF BYTE; g: ARRAY 96 OF BYTE; h: ARRAY 97 OF BYTE; i: ARRAY 98 OF BYTE;
+  BEGIN
+    IF size = 0 THEN status := E.ImportPublic(""::bytes, key)
+    ELSIF size = 1 THEN Try(a) ELSIF size = 33 THEN Try(b) ELSIF size = 49 THEN Try(c)
+    ELSIF size = 64 THEN Try(d) ELSIF size = 65 THEN Try(e) ELSIF size = 66 THEN Try(f)
+    ELSIF size = 96 THEN Try(g) ELSIF size = 97 THEN Try(h) ELSE ASSERT(size = 98); Try(i) END
+  END Sizes;
+
+BEGIN Sizes; RETURN status END Import;
+
+(* The signature is count bytes of its array, at the front or in every fifth call at the end. *)
+PROCEDURE Verify(key: E.PublicKey; digest, signature: ARRAY OF BYTE; count, format: INTEGER): INTEGER;
+VAR part: Bytes.Range; moved: ARRAY 128 OF BYTE; i, status: INTEGER;
+BEGIN
+  part.start := 0; part.count := count; INC(turn);
+  IF turn MOD 5 # 0 THEN status := E.VerifyRange(key, digest, signature, part, format)
+  ELSE
+    part.start := 128 - count; FOR i := 0 TO count - 1 DO moved[part.start + i] := signature[i] END;
+    status := E.VerifyRange(key, digest, moved, part, format)
+  END;
+  RETURN status
+END Verify;
+
+PROCEDURE Digest(key: E.PublicKey; message: ARRAY OF BYTE; part: Bytes.Range; signature: ARRAY OF BYTE; count, format: INTEGER): INTEGER;
+VAR short: SHA256.Digest; long: SHA384.Digest; status: INTEGER;
+BEGIN
+  IF E.CurveOf(key) = E.P384 THEN
+    ASSERT(SHA384.HashRange(message, part, long) = SHA384.Ok); status := Verify(key, long, signature, count, format)
+  ELSE ASSERT(SHA256.HashRange(message, part, short) = SHA256.Ok); status := Verify(key, short, signature, count, format) END;
+  RETURN status
+END Digest;
+
+PROCEDURE Published;
+VAR point: ARRAY 97 OF BYTE; signature, fixed: ARRAY 104 OF BYTE; message: ARRAY 200 OF BYTE; key: E.PublicKey;
+    part: Bytes.Range; at, size, count, rows: INTEGER;
+BEGIN
+  at := 0; rows := 0; message := "sample"::bytes; part.start := 0; part.count := 6;
+  WHILE T.Next(Cases.published, at, point, size) DO
+    ASSERT(T.Next(Cases.published, at, signature, count)); ASSERT(Import(point, size, key) = E.Ok);
+    ASSERT(E.SizeOf(key) = size); ASSERT(E.CurveOf(key) = 4*(size - 1));
+    ASSERT(Digest(key, message, part, signature, count, E.DER) = E.Ok); INC(rows)
+  END;
+  ASSERT(rows = 2);
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.theirs, at, point, size) DO
+    ASSERT(T.Next(Cases.theirs, at, message, part.count)); ASSERT(Import(point, size, key) = E.Ok);
+    ASSERT(T.Next(Cases.theirs, at, signature, count)); ASSERT(Digest(key, message, part, signature, count, E.DER) = E.Ok);
+    ASSERT(T.Next(Cases.theirs, at, fixed, count)); ASSERT(Digest(key, message, part, fixed, count, E.Fixed) = E.Ok);
+    INC(rows)
+  END;
+  ASSERT(rows = 24)
+END Published;
+
+PROCEDURE Points;
+VAR data, back: ARRAY 98 OF BYTE; small: ARRAY 65 OF BYTE; large: ARRAY 97 OF BYTE; key, none: E.PublicKey;
+    digest: ARRAY 32 OF BYTE; middle: ARRAY 40 OF BYTE; old: ARRAY 20 OF BYTE; signature: ARRAY 64 OF BYTE; cut: ARRAY 7 OF BYTE; part: Bytes.Range;
+    at, size, rows, i: INTEGER;
+BEGIN
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.accepted, at, data, size) DO
+    ASSERT(Import(data, size, key) = E.Ok); INC(rows);
+    IF size = 65 THEN
+      ASSERT(E.ExportPublic(key, large) = E.InvalidRange); ASSERT(E.ExportPublic(key, small) = E.Ok);
+      FOR i := 0 TO 64 DO ASSERT(small[i] = data[i]) END
+    ELSE
+      ASSERT(E.ExportPublic(key, small) = E.InvalidRange); ASSERT(E.ExportPublic(key, large) = E.Ok);
+      FOR i := 0 TO 96 DO ASSERT(large[i] = data[i]) END
+    END
+  END;
+  ASSERT(rows >= 4);
+  (* A refused key leaves the last one, on P-384. *)
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.refused, at, data, size) DO
+    ASSERT(Import(data, size, key) = E.InvalidKey); ASSERT(E.CurveOf(key) = E.P384); INC(rows)
+  END;
+  ASSERT(rows = 42);
+  ASSERT(E.ExportPublic(key, back) = E.InvalidRange);
+  FOR i := 0 TO 96 DO large[i] := 0 END; ASSERT(E.ExportPublic(key, large) = E.Ok);
+  (* A key that was never set, and calls that make no sense. *)
+  ASSERT(E.CurveOf(none) = 0); ASSERT(E.SizeOf(none) = 0); ASSERT(E.ExportPublic(none, small) = E.InvalidKey);
+  ASSERT(E.VerifyDigest(none, digest, signature, E.DER) = E.InvalidKey); ASSERT(E.Verify(none, digest, signature, E.Fixed) = E.InvalidKey);
+  ASSERT(E.VerifyDigest(key, digest, signature, 0) = E.InvalidRange); ASSERT(E.VerifyDigest(key, digest, signature, 3) = E.InvalidRange);
+  ASSERT(E.VerifyDigest(key, middle, signature, E.DER) = E.InvalidRange); ASSERT(E.VerifyDigest(key, old, signature, E.DER) = E.InvalidRange);
+  (* The array ends inside s, so whoever trusts its length reads too far. *)
+  at := 0; T.Take("30050201010201"::bytes, at, cut);
+  ASSERT(E.VerifyDigest(key, digest, cut, E.DER) = E.NotAuthentic);
+  part.start := 1; part.count := 64; ASSERT(E.VerifyRange(key, digest, signature, part, E.Fixed) = E.InvalidRange);
+  part.start := -1; ASSERT(E.VerifyRange(key, digest, signature, part, E.DER) = E.InvalidRange)
+END Points;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Published; Points;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,125 @@
+MODULE Crypto.Internal.Poly1305;
+
+(* Private to this package. Poly1305 of RFC 8439. A key must serve one message only.
+   Numbers are five limbs of 26 bits. Between two blocks every limb of h is below 2^26 but for the second, which stays
+   below 2^26 + 2^12. A limb of r, or five times one, is below 2^29. So a sum of five products is below 2^59.
+   No branch or index depends on the key or the data.
+   What a state keeps stands in byte arrays, low byte first, because SYSTEM.WIPE takes only those. The work is done in
+   local variables, whose copies on the stack Crypto.Internal.Scrub removes. *)
+IMPORT SYSTEM, Bytes;
+
+CONST Size = 16; Limb = 4000000H; Word = 100000000H; Top = 1000000H; (* LIMITS.md#work-space *)
+
+TYPE
+  Block = ARRAY Size OF BYTE;
+  Limbs = ARRAY 20 OF BYTE; (* LIMITS.md#chacha20-poly1305 *)
+  (* used bytes wait in block. *)
+  State* = RECORD
+    used: INTEGER;
+    r, pad, block: Block;
+    h: Limbs
+  END;
+
+PROCEDURE Read(data: ARRAY OF BYTE; at: INTEGER): INTEGER;
+BEGIN RETURN data[at] + data[at + 1]*100H + data[at + 2]*10000H + data[at + 3]*1000000H END Read;
+
+PROCEDURE Put(VAR data: ARRAY OF BYTE; at, word: INTEGER);
+BEGIN
+  data[at] := word MOD 100H; data[at + 1] := word DIV 100H MOD 100H;
+  data[at + 2] := word DIV 10000H MOD 100H; data[at + 3] := word DIV 1000000H MOD 100H
+END Put;
+
+(* key has 32 bytes. *)
+PROCEDURE Open*(VAR s: State; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO Size - 1 DO s.r[i] := key[i]; s.pad[i] := key[Size + i] END;
+  FOR i := 3 TO 15 BY 4 DO s.r[i] := s.r[i] MOD 16 END; (* LIMITS.md#chacha20-poly1305 *)
+  FOR i := 4 TO 12 BY 4 DO s.r[i] := s.r[i] DIV 4*4 END; (* LIMITS.md#chacha20-poly1305 *)
+  FOR i := 0 TO LEN(s.h) - 1 DO s.h[i] := 0 END;
+  s.used := 0
+END Open;
+
+(* For count blocks of data from at onwards: h := (h + block)*r modulo 2^130 - 5, not fully reduced.
+   top is Top, the bit above a whole block, or 0 if the block holds its own. *)
+PROCEDURE Absorb(VAR h: Limbs; r: Block; data: ARRAY OF BYTE; at, count, top: INTEGER);
+VAR i, a, b, c, d, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4, t0, t1, t2, t3, t4: INTEGER;
+BEGIN
+  a := Read(r, 0); b := Read(r, 4); c := Read(r, 8); d := Read(r, 12);
+  r0 := a MOD Limb; r1 := a DIV Limb + b MOD 100000H*40H; r2 := b DIV 100000H + c MOD 4000H*1000H;
+  r3 := c DIV 4000H + d MOD 100H*40000H; r4 := d DIV 100H;
+  s1 := 5*r1; s2 := 5*r2; s3 := 5*r3; s4 := 5*r4;
+  h0 := Read(h, 0); h1 := Read(h, 4); h2 := Read(h, 8); h3 := Read(h, 12); h4 := Read(h, 16);
+  FOR i := 1 TO count DO
+    a := Read(data, at); b := Read(data, at + 4); c := Read(data, at + 8); d := Read(data, at + 12); INC(at, Size);
+    h0 := h0 + a MOD Limb; h1 := h1 + (a DIV Limb + b MOD 100000H*40H); h2 := h2 + (b DIV 100000H + c MOD 4000H*1000H);
+    h3 := h3 + (c DIV 4000H + d MOD 100H*40000H); h4 := h4 + (d DIV 100H + top);
+    t0 := h0*r0 + h1*s4 + h2*s3 + h3*s2 + h4*s1;
+    t1 := h0*r1 + h1*r0 + h2*s4 + h3*s3 + h4*s2;
+    t2 := h0*r2 + h1*r1 + h2*r0 + h3*s4 + h4*s3;
+    t3 := h0*r3 + h1*r2 + h2*r1 + h3*r0 + h4*s4;
+    t4 := h0*r4 + h1*r3 + h2*r2 + h3*r1 + h4*r0;
+    t1 := t1 + t0 DIV Limb;
+    t2 := t2 + t1 DIV Limb;
+    t3 := t3 + t2 DIV Limb;
+    t4 := t4 + t3 DIV Limb;
+    t0 := t0 MOD Limb + 5*(t4 DIV Limb);
+    h0 := t0 MOD Limb; h1 := t1 MOD Limb + t0 DIV Limb; h2 := t2 MOD Limb; h3 := t3 MOD Limb; h4 := t4 MOD Limb
+  END;
+  Put(h, 0, h0); Put(h, 4, h1); Put(h, 8, h2); Put(h, 12, h3); Put(h, 16, h4)
+END Absorb;
+
+(* The range must be valid. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range);
+VAR at, stop, blocks: INTEGER;
+BEGIN
+  at := part.start; stop := part.start + part.count;
+  WHILE (s.used > 0) & (at < stop) DO
+    s.block[s.used] := data[at]; INC(at); INC(s.used);
+    IF s.used = Size THEN Absorb(s.h, s.r, s.block, 0, 1, Top); s.used := 0 END
+  END;
+  blocks := (stop - at) DIV Size;
+  IF blocks > 0 THEN Absorb(s.h, s.r, data, at, blocks, Top); INC(at, Size*blocks) END;
+  WHILE at < stop DO s.block[s.used] := data[at]; INC(at); INC(s.used) END
+END Update;
+
+(* Zero bytes up to a multiple of 16. *)
+PROCEDURE Pad*(VAR s: State);
+VAR i: INTEGER;
+BEGIN
+  IF s.used > 0 THEN
+    FOR i := s.used TO Size - 1 DO s.block[i] := 0 END;
+    Absorb(s.h, s.r, s.block, 0, 1, Top); s.used := 0
+  END
+END Pad;
+
+(* tag has 16 bytes. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: ARRAY OF BYTE);
+VAR i, h0, h1, h2, h3, h4, g0, g1, g2, g3, g4, keep, sum: INTEGER;
+BEGIN
+  IF s.used > 0 THEN
+    s.block[s.used] := 1; FOR i := s.used + 1 TO Size - 1 DO s.block[i] := 0 END;
+    Absorb(s.h, s.r, s.block, 0, 1, 0); s.used := 0
+  END;
+  h0 := Read(s.h, 0); h1 := Read(s.h, 4); h2 := Read(s.h, 8); h3 := Read(s.h, 12); h4 := Read(s.h, 16);
+  (* Only h1 can be over 2^26. If its carry runs through to the top, h1 is small, and takes the last carry. *)
+  h2 := h2 + h1 DIV Limb; h1 := h1 MOD Limb;
+  h3 := h3 + h2 DIV Limb; h2 := h2 MOD Limb;
+  h4 := h4 + h3 DIV Limb; h3 := h3 MOD Limb;
+  h0 := h0 + 5*(h4 DIV Limb); h4 := h4 MOD Limb;
+  h1 := h1 + h0 DIV Limb; h0 := h0 MOD Limb;
+  (* g is h + 5. If that reaches 2^130, h was not below the modulus, and g without that bit is the rest. *)
+  g0 := h0 + 5; g1 := h1 + g0 DIV Limb; g2 := h2 + g1 DIV Limb; g3 := h3 + g2 DIV Limb; g4 := h4 + g3 DIV Limb;
+  keep := 1 - g4 DIV Limb;
+  h0 := h0*keep + g0 MOD Limb*(1 - keep); h1 := h1*keep + g1 MOD Limb*(1 - keep); h2 := h2*keep + g2 MOD Limb*(1 - keep);
+  h3 := h3*keep + g3 MOD Limb*(1 - keep); h4 := h4*keep + g4 MOD Limb*(1 - keep);
+  (* The lower 128 bits as four words, plus the second half of the key. *)
+  sum := (h0 + h1*Limb) MOD Word + Read(s.pad, 0); Put(tag, 0, sum);
+  sum := (h1 DIV 40H + h2*100000H) MOD Word + Read(s.pad, 4) + sum DIV Word; Put(tag, 4, sum);
+  sum := (h2 DIV 1000H + h3*4000H) MOD Word + Read(s.pad, 8) + sum DIV Word; Put(tag, 8, sum);
+  sum := (h3 DIV 40000H + h4*100H) MOD Word + Read(s.pad, 12) + sum DIV Word; Put(tag, 12, sum)
+END Finish;
+
+PROCEDURE Wipe*(VAR s: State);
+BEGIN SYSTEM.WIPE(s.r); SYSTEM.WIPE(s.pad); SYSTEM.WIPE(s.block); SYSTEM.WIPE(s.h); s.used := 0 END Wipe;
+END Crypto.Internal.Poly1305.

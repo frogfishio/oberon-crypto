@@ -1,0 +1,28 @@
+MODULE Crypto.Internal.Entropy;
+
+(* The scripted stand-in for tests. It replaces the real module in a private copy. *)
+CONST Most* = 256;
+VAR calls*, failAt: INTEGER; words: ARRAY 4 OF INTEGER; count: INTEGER;
+
+(* Succeed until call number fail, counted from 1. Zero never fails. *)
+PROCEDURE Script*(fail: INTEGER);
+BEGIN calls := 0; failAt := fail; count := 0 END Script;
+
+(* The next calls give these words, most significant byte first. The last one repeats. *)
+PROCEDURE Word*(word: INTEGER);
+BEGIN words[count] := word; INC(count) END Word;
+
+(* Byte i of call c is c + 7i modulo 251, plus 1, so never zero. A failed call writes some of them too. *)
+PROCEDURE Fetch*(VAR block: ARRAY OF BYTE): BOOLEAN;
+VAR i, word: INTEGER;
+BEGIN
+  ASSERT(LEN(block) <= Most); INC(calls);
+  FOR i := 0 TO LEN(block) - 1 DO
+    IF count > 0 THEN
+      IF calls < count THEN word := words[calls - 1] ELSE word := words[count - 1] END;
+      block[i] := ASR(word, 56 - 8*i) MOD 256
+    ELSIF (calls # failAt) OR (i < 100) THEN block[i] := (calls + 7*i) MOD 251 + 1 END
+  END;
+  RETURN calls # failAt
+END Fetch;
+END Crypto.Internal.Entropy.

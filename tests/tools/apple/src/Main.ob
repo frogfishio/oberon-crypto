@@ -1,0 +1,40 @@
+MODULE Main;
+
+(* ML-KEM-768 against Apple CryptoKit, on 200 seeds. A quarter of the ciphertexts are damaged. In a workspace as for tests/tools/live:
+     ./app > questions.txt; swift public_oracle.swift < questions.txt > answers.txt; ./app
+   The first run finds no answers.txt and writes the questions. The second one checks the answers: the public key, the secret, and
+   the secret of a ciphertext that CryptoKit made. *)
+IMPORT IO, IO.Console, IO.Files, M := Crypto.MLKEM768, L := Crypto.Internal.LatticeKEM, S := Crypto.Core.SHA512, S2 := Crypto.Core.SHA256;
+CONST Rounds = 200; Digits = "0123456789abcdef"; Path = "answers.txt";
+PROCEDURE Say(line: STRING); BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Say;
+PROCEDURE Hex(data: BYTES): STRING;
+VAR out: STRING; i: INTEGER;
+BEGIN out := ""; FOR i := 0 TO LEN(data) - 1 DO out := out + (STR(Digits[data[i] DIV 16]) + STR(Digits[data[i] MOD 16])) END; RETURN out END Hex;
+PROCEDURE Nibble(c: INTEGER): INTEGER;
+BEGIN IF c >= 97 THEN DEC(c, 87) ELSE DEC(c, 48) END; RETURN c END Nibble;
+PROCEDURE main(): INTEGER;
+VAR all: BYTES; report: Files.Report; at, i, k: INTEGER; asked: BOOLEAN; name: ARRAY 2 OF BYTE; seed: S.Digest; message: S2.Digest; block: L.Block; key: M.PrivateKey; public: M.PublicKey;
+    data: BYTES; raw: ARRAY 1184 OF BYTE; ct: ARRAY 1088 OF BYTE; secret, other: L.Block;
+  PROCEDURE Word(want: BYTES): BOOLEAN;
+  VAR i: INTEGER; same: BOOLEAN;
+  BEGIN same := TRUE;
+    FOR i := 0 TO LEN(want) - 1 DO same := same & (16*Nibble(all[at]) + Nibble(all[at+1]) = want[i]); INC(at, 2) END; INC(at); RETURN same END Word;
+BEGIN
+  asked := Files.ReadAll(Path, 4000000, all, report) = IO.Ok; at := 0;
+  FOR i := 0 TO Rounds - 1 DO
+    name[0] := i; name[1] := 7; S.Hash(name, seed); S2.Hash(name, message); FOR k := 0 TO 31 DO block[k] := message[k] END;
+    ASSERT(M.ImportPrivate(seed, key) = 0); ASSERT(M.PublicOf(key, public) = 0); ASSERT(M.ExportPublic(public, data) = 0);
+    FOR k := 0 TO 1183 DO raw[k] := data[k] END; L.Seal(raw, block, secret, ct);
+    IF i MOD 4 = 3 THEN ct[5*i] := 255 - ct[5*i]; ASSERT(M.Decapsulate(key, BYTES(ct), secret) = 0) END;
+    IF ~asked THEN
+      Say("mlkem768public " + Hex(BYTES(seed))); Say("mlkem768open " + Hex(BYTES(seed)) + " " + Hex(BYTES(ct))); Say("mlkem768seal " + Hex(data))
+    ELSE
+      ASSERT(Word(data)); ASSERT(Word(BYTES(secret)));
+      FOR k := 0 TO 1087 DO ct[k] := 16*Nibble(all[at]) + Nibble(all[at+1]); INC(at, 2) END; INC(at);
+      ASSERT(M.Decapsulate(key, BYTES(ct), other) = 0); ASSERT(Word(BYTES(other)))
+    END
+  END;
+  IF asked THEN ASSERT(at = LEN(all)); Say("CryptoKit agrees") END;
+  RETURN 0
+END main;
+END Main.

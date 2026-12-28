@@ -1,0 +1,108 @@
+MODULE Main;
+(* The heap-free core of RSA against OpenSSL, Apple's Security framework and hand-made paddings. *)
+IMPORT Bytes, R := Crypto.Core.RSA, SHA256 := Crypto.Core.SHA256, SHA384 := Crypto.Core.SHA384, SHA512 := Crypto.Core.SHA512,
+  T := Vectors, Cases;
+
+VAR keys: ARRAY 7 OF R.PublicKey;
+
+(* The next two words as a key. m and e hold the words. *)
+PROCEDURE Import(table: ARRAY OF BYTE; VAR at: INTEGER; VAR key: R.PublicKey): INTEGER;
+VAR m: ARRAY 1100 OF BYTE; both: ARRAY 1200 OF BYTE; e: ARRAY 16 OF BYTE; a, b: Bytes.Range; i: INTEGER;
+BEGIN
+  ASSERT(T.Next(table, at, m, a.count)); ASSERT(T.Next(table, at, e, b.count));
+  a.start := 7; b.start := a.start + a.count + 1;
+  FOR i := 0 TO a.count - 1 DO both[a.start + i] := m[i] END;
+  FOR i := 0 TO b.count - 1 DO both[b.start + i] := e[i] END;
+  RETURN R.ImportRange(both, a, b, key)
+END Import;
+
+PROCEDURE Verify(key: R.PublicKey; digest, signature: ARRAY OF BYTE; count, scheme: INTEGER): INTEGER;
+VAR a: SHA256.Digest; b: SHA384.Digest; c: SHA512.Digest; part: Bytes.Range; i, status: INTEGER;
+BEGIN
+  part.start := 0; part.count := count;
+  IF R.DigestSize(scheme) = 32 THEN
+    FOR i := 0 TO 31 DO a[i] := digest[i] END; status := R.VerifyRange(key, a, signature, part, scheme)
+  ELSIF R.DigestSize(scheme) = 48 THEN
+    FOR i := 0 TO 47 DO b[i] := digest[i] END; status := R.VerifyRange(key, b, signature, part, scheme)
+  ELSE FOR i := 0 TO 63 DO c[i] := digest[i] END; status := R.VerifyRange(key, c, signature, part, scheme) END;
+  RETURN status
+END Verify;
+
+PROCEDURE Good;
+VAR which, scheme: ARRAY 1 OF BYTE; signature: ARRAY 1100 OF BYTE; part: Bytes.Range; short, other: SHA256.Digest; middle: SHA384.Digest;
+    long: SHA512.Digest; at, i, rows, status: INTEGER;
+BEGIN
+  at := 0; FOR i := 0 TO LEN(keys) - 1 DO ASSERT(Import(Cases.keys, at, keys[i]) = R.Ok) END;
+  ASSERT((R.BitsOf(keys[0]) = 2048) & (R.BitsOf(keys[1]) = 2049) & (R.BitsOf(keys[2]) = 2050) & (R.BitsOf(keys[6]) = 8192));
+  SHA256.Hash("sample"::bytes, short); SHA384.Hash("sample"::bytes, middle); SHA512.Hash("sample"::bytes, long);
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.good, at, which, i) DO
+    T.Take(Cases.good, at, scheme); ASSERT(T.Next(Cases.good, at, signature, part.count));
+    IF scheme[0] MOD 3 = 1 THEN status := R.VerifyRange(keys[which[0]], short, signature, part, scheme[0])
+    ELSIF scheme[0] MOD 3 = 2 THEN status := R.VerifyRange(keys[which[0]], middle, signature, part, scheme[0])
+    ELSE status := R.VerifyRange(keys[which[0]], long, signature, part, scheme[0]) END;
+    ASSERT(status = R.Ok); INC(rows);
+    (* A proper signature, but of another digest. *)
+    IF scheme[0] MOD 3 = 1 THEN
+      other := short; other[31] := (other[31] + 1) MOD 256;
+      ASSERT(R.VerifyRange(keys[which[0]], other, signature, part, scheme[0]) = R.NotAuthentic)
+    END;
+    (* The key of the next size. *)
+    IF which[0] < 2 THEN
+      ASSERT(Verify(keys[which[0] + 1], short, signature, part.count, R.RS256) = R.NotAuthentic)
+    END
+  END;
+  ASSERT(rows >= 63)
+END Good;
+
+PROCEDURE Rules;
+VAR code, which, scheme: ARRAY 1 OF BYTE; digest: ARRAY 64 OF BYTE; signature: ARRAY 1100 OF BYTE; at, count, size, status, accepted: INTEGER;
+BEGIN
+  at := 0; accepted := 0;
+  WHILE T.Next(Cases.rules, at, code, count) DO
+    T.Take(Cases.rules, at, which); T.Take(Cases.rules, at, scheme);
+    ASSERT(T.Next(Cases.rules, at, digest, size)); ASSERT(size = R.DigestSize(scheme[0]));
+    ASSERT(T.Next(Cases.rules, at, signature, count));
+    status := Verify(keys[which[0]], digest, signature, count, scheme[0]);
+    IF code[0] = 0 THEN ASSERT(status = R.Ok); INC(accepted) ELSE ASSERT(status = R.NotAuthentic) END
+  END;
+  ASSERT(accepted = 16)
+END Rules;
+
+(* Is there another word? *)
+PROCEDURE More(table: ARRAY OF BYTE; at: INTEGER): BOOLEAN;
+BEGIN
+  WHILE (at < LEN(table)) & (table[at] <= 32) DO INC(at) END;
+  RETURN at < LEN(table)
+END More;
+
+PROCEDURE Limits;
+VAR key, none: R.PublicKey; m: ARRAY 256 OF BYTE; large: ARRAY 1025 OF BYTE; e: ARRAY 3 OF BYTE; digest: SHA256.Digest; other: SHA384.Digest; part, bad: Bytes.Range;
+    at, last, rows: INTEGER;
+BEGIN
+  at := 0; key := keys[1]; rows := 0;
+  WHILE More(Cases.refused, at) DO ASSERT(Import(Cases.refused, at, key) = R.InvalidKey); ASSERT(R.BitsOf(key) = 2049); INC(rows) END;
+  ASSERT(rows = 28);
+  at := 0; rows := 0;
+  WHILE More(Cases.accepted, at) DO ASSERT(Import(Cases.accepted, at, key) = R.Ok); INC(rows) END;
+  ASSERT(rows = 5); ASSERT(R.BitsOf(key) = 2049);
+  at := 0; T.Take(Cases.keys, at, m); T.Take(Cases.keys, at, e);
+  ASSERT(R.ImportPublic(m, e, key) = R.Ok); ASSERT(R.BitsOf(key) = 2048);
+  ASSERT(R.ImportPublic(large, e, key) = R.InvalidKey); ASSERT(R.ImportPublic(m, m, key) = R.InvalidKey); ASSERT(R.ImportPublic(""::bytes, ""::bytes, key) = R.InvalidKey);
+  part.count := 256; bad.start := 200; bad.count := 57;
+  ASSERT(R.ImportRange(m, part, bad, key) = R.InvalidRange); ASSERT(R.ImportRange(m, bad, part, key) = R.InvalidRange);
+  ASSERT(R.BitsOf(none) = 0); ASSERT(R.VerifyDigest(none, digest, m, R.RS256) = R.InvalidKey); ASSERT(R.Verify(none, digest, m, R.PS512) = R.InvalidKey);
+  ASSERT(R.VerifyDigest(key, digest, m, R.RS384) = R.InvalidRange); ASSERT(R.VerifyDigest(key, other, m, R.PS256) = R.InvalidRange);
+  FOR last := 0 TO 7 BY 7 DO
+    ASSERT(R.VerifyDigest(key, digest, m, last) = R.InvalidRange); ASSERT(R.Verify(key, digest, m, last) = R.InvalidRange);
+    ASSERT(R.VerifyDigest(key, ""::bytes, m, last) = R.InvalidRange)
+  END;
+  ASSERT(R.VerifyRange(key, digest, m, bad, R.RS256) = R.InvalidRange); bad.start := -1; ASSERT(R.VerifyRange(key, digest, m, bad, R.RS256) = R.InvalidRange)
+END Limits;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Good; Rules; Limits;
+  RETURN 0
+END main;
+END Main.

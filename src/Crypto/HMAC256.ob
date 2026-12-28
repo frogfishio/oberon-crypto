@@ -1,0 +1,299 @@
+(** HMAC-SHA-256: a tag that proves who wrote a message. Crypto.Core.HMAC256 is the same
+   without STRING and BYTES. *)
+MODULE Crypto.HMAC256;
+IMPORT SYSTEM, Bytes, Core := Crypto.Core.HMAC256, H := Crypto.SHA256, E := Crypto.Core.Equal,
+  M := Crypto.Internal.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of a tag. *)
+  Size* = Core.Size;
+  (** The shortest key that LoadKey takes, in bytes. *)
+  MinKey* = Core.MinKey;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = Core.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = Core.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+
+TYPE
+  (** What goes along with the message. Compare one with Verify, FinishVerify or IsHex, never with =: the time that = takes tells an
+     attacker how much of his tag is right. *)
+  Tag* = Core.Tag;
+  (** A loaded key. One never loaded, or wiped, is refused. Call WipeKey when you no longer need it. A copy must be wiped as well. *)
+  Key* = Core.Key;
+  (** A message that arrives in pieces. Open it with a key, Update it any number of times, then Finish or FinishVerify, which also wipe
+     it. A state never opened is closed. *)
+  State* = Core.State;
+
+(** Load the whole array as the key: at least MinKey random bytes, InvalidKey for fewer. On failure the old key stays. All zero is taken,
+   because RFC 6979 begins with such a key: check that yours has been filled. A password is not a key. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.LoadKey(k, secret) END LoadKey;
+
+(** Load this part of the array as the key: at least MinKey random bytes, InvalidKey for fewer, InvalidRange when the part does not lie
+   in secret. On failure the old key stays. All zero is taken, because RFC 6979 begins with such a key: check that yours has been filled. *)
+PROCEDURE LoadKeyRange*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN Core.LoadKeyRange(k, secret, part) END LoadKeyRange;
+
+(** For protocols and old secrets that dictate a short key: takes any key of at least one byte. InvalidKey for an empty one, InvalidRange
+   when the part does not lie in secret. On failure the old key stays. A short key can be guessed. *)
+PROCEDURE LoadShortKey*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN Core.LoadShortKey(k, secret, part) END LoadShortKey;
+
+PROCEDURE LoadKeyTextWork(VAR k: Key; text: STRING): INTEGER;
+VAR first, block: ARRAY 1024 OF BYTE; part, more: Bytes.Range; at, status: INTEGER; s: H.State; digest: H.Digest; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  at := 0; M.NextText(text, at, first, part);
+  IF at = LEN(text) THEN status := Core.LoadKeyRange(k, first, part)
+  ELSE
+    (* HMAC replaces a key longer than a block by its digest. *)
+    H.Open(s); ASSERT(H.UpdateRange(s, first, part) = Ok);
+    REPEAT
+      M.NextText(text, at, block, more); ASSERT(H.UpdateRange(s, block, more) = Ok)
+    UNTIL at = LEN(text);
+    ASSERT(H.Finish(s, digest) = Ok); H.Wipe(s);
+    status := Core.LoadKey(k, digest);
+    SYSTEM.WIPE(block); SYSTEM.WIPE(digest)
+  END;
+  SYSTEM.WIPE(first);
+  RETURN status
+END LoadKeyTextWork;
+
+(** Load the UTF-8 bytes of text as the key. InvalidKey for fewer than MinKey bytes, and the old key then stays. Prefer LoadKey: a STRING
+   cannot be wiped and stays in memory. A password is not a key. *)
+PROCEDURE LoadKeyText*(VAR k: Key; text: STRING): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; text: STRING): INTEGER;
+BEGIN
+  work := LoadKeyTextWork; IF Scrub.never THEN work := LoadKeyText END;
+  status := work(k, text); Scrub.Stack;
+  RETURN status
+END LoadKeyText;
+
+PROCEDURE LoadKeyBytesWork(VAR k: Key; data: BYTES): INTEGER;
+VAR first, block: ARRAY 1024 OF BYTE; part, more: Bytes.Range; at, status: INTEGER; s: H.State; digest: H.Digest; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  at := 0; M.NextBytes(data, at, first, part);
+  IF at = LEN(data) THEN status := Core.LoadKeyRange(k, first, part)
+  ELSE
+    (* HMAC replaces a key longer than a block by its digest. *)
+    H.Open(s); ASSERT(H.UpdateRange(s, first, part) = Ok);
+    REPEAT
+      M.NextBytes(data, at, block, more); ASSERT(H.UpdateRange(s, block, more) = Ok)
+    UNTIL at = LEN(data);
+    ASSERT(H.Finish(s, digest) = Ok); H.Wipe(s);
+    status := Core.LoadKey(k, digest);
+    SYSTEM.WIPE(block); SYSTEM.WIPE(digest)
+  END;
+  SYSTEM.WIPE(first);
+  RETURN status
+END LoadKeyBytesWork;
+
+(** Load data as the key. InvalidKey for fewer than MinKey bytes, and the old key then stays. Prefer LoadKey: a BYTES value cannot be
+   wiped and stays in memory. *)
+PROCEDURE LoadKeyBytes*(VAR k: Key; data: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; data: BYTES): INTEGER;
+BEGIN
+  work := LoadKeyBytesWork; IF Scrub.never THEN work := LoadKeyBytes END;
+  status := work(k, data); Scrub.Stack;
+  RETURN status
+END LoadKeyBytes;
+
+(** Zero the key, and the stack that work with it used. It is refused until it is loaded again. *)
+PROCEDURE WipeKey*(VAR k: Key);
+BEGIN Core.WipeKey(k) END WipeKey;
+
+(** Begin a message under this key. InvalidKey when the key was never loaded or is wiped. The state is then unchanged, so an open one
+   stays open with what it held before. *)
+PROCEDURE Open*(VAR s: State; k: Key): INTEGER;
+BEGIN RETURN Core.Open(s, k) END Open;
+
+PROCEDURE UpdateTextWork(VAR s: State; text: STRING): INTEGER;
+VAR next: State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  next := s; at := 0;
+  REPEAT
+    M.NextText(text, at, block, part); status := Core.UpdateRange(next, block, part)
+  UNTIL (status # Ok) OR (at = LEN(text));
+  IF status = Ok THEN s := next END;
+  Core.Wipe(next); SYSTEM.WIPE(block);
+  RETURN status
+END UpdateTextWork;
+
+(** Add the UTF-8 bytes of text to the message. Closed when the state is not open, TooLarge when the message is too long for the hash. On
+   failure the state is unchanged. *)
+PROCEDURE UpdateText*(VAR s: State; text: STRING): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; text: STRING): INTEGER;
+BEGIN
+  work := UpdateTextWork; IF Scrub.never THEN work := UpdateText END;
+  status := work(s, text); Scrub.Stack;
+  RETURN status
+END UpdateText;
+
+PROCEDURE UpdateBytesWork(VAR s: State; data: BYTES): INTEGER;
+VAR next: State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  next := s; at := 0;
+  REPEAT
+    M.NextBytes(data, at, block, part); status := Core.UpdateRange(next, block, part)
+  UNTIL (status # Ok) OR (at = LEN(data));
+  IF status = Ok THEN s := next END;
+  Core.Wipe(next); SYSTEM.WIPE(block);
+  RETURN status
+END UpdateBytesWork;
+
+(** Add data to the message. Closed when the state is not open, TooLarge when the message is too long for the hash. On failure the state
+   is unchanged. *)
+PROCEDURE UpdateBytes*(VAR s: State; data: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; data: BYTES): INTEGER;
+BEGIN
+  work := UpdateBytesWork; IF Scrub.never THEN work := UpdateBytes END;
+  status := work(s, data); Scrub.Stack;
+  RETURN status
+END UpdateBytes;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message is too long for the hash. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.Update(s, data) END Update;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message is too long for the hash. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN Core.UpdateRange(s, data, part) END UpdateRange;
+
+(** Give the tag, then wipe and close the state. Closed when the state is not open, and tag is then unchanged. To check a tag that
+   arrived use FinishVerify. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: Tag): INTEGER;
+BEGIN RETURN Core.Finish(s, tag) END Finish;
+
+(** TRUE only if tag is the whole correct tag of the message. FALSE also for a state that is not open. The state is wiped and closed in
+   any case. *)
+PROCEDURE FinishVerify*(VAR s: State; tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN RETURN Core.FinishVerify(s, tag) END FinishVerify;
+
+(** Drop a state without finishing it: zero it, and the stack that work with it used. *)
+PROCEDURE Wipe*(VAR s: State);
+BEGIN Core.Wipe(s) END Wipe;
+
+PROCEDURE SignTextWork(k: Key; text: STRING; VAR tag: Tag): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  status := Core.Open(s, k);
+  IF status = Ok THEN status := UpdateText(s, text) END;
+  IF status = Ok THEN status := Core.Finish(s, tag) END;
+  RETURN status
+END SignTextWork;
+
+(** The tag of the UTF-8 bytes of text. InvalidKey when the key is not loaded, and tag is then unchanged. *)
+PROCEDURE SignText*(k: Key; text: STRING; VAR tag: Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(k: Key; text: STRING; VAR tag: Tag): INTEGER;
+BEGIN
+  work := SignTextWork; IF Scrub.never THEN work := SignText END;
+  status := work(k, text, tag); Scrub.Stack;
+  RETURN status
+END SignText;
+
+PROCEDURE VerifyTextWork(k: Key; text: STRING; tag: ARRAY OF BYTE): BOOLEAN;
+VAR right: Tag; same: BOOLEAN;
+BEGIN
+  same := FALSE;
+  IF SignText(k, text, right) = Ok THEN same := E.Same(right, tag); SYSTEM.WIPE(right) END;
+  RETURN same
+END VerifyTextWork;
+
+(** TRUE only if tag is the whole correct tag of the UTF-8 bytes of text under this key. FALSE also when the key is not loaded. *)
+PROCEDURE VerifyText*(k: Key; text: STRING; tag: ARRAY OF BYTE): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(k: Key; text: STRING; tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  work := VerifyTextWork; IF Scrub.never THEN work := VerifyText END;
+  same := work(k, text, tag); Scrub.Stack;
+  RETURN same
+END VerifyText;
+
+PROCEDURE SignBytesWork(k: Key; data: BYTES; VAR tag: Tag): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  status := Core.Open(s, k);
+  IF status = Ok THEN status := UpdateBytes(s, data) END;
+  IF status = Ok THEN status := Core.Finish(s, tag) END;
+  RETURN status
+END SignBytesWork;
+
+(** The tag of data. InvalidKey when the key is not loaded, and tag is then unchanged. *)
+PROCEDURE SignBytes*(k: Key; data: BYTES; VAR tag: Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(k: Key; data: BYTES; VAR tag: Tag): INTEGER;
+BEGIN
+  work := SignBytesWork; IF Scrub.never THEN work := SignBytes END;
+  status := work(k, data, tag); Scrub.Stack;
+  RETURN status
+END SignBytes;
+
+PROCEDURE VerifyBytesWork(k: Key; data: BYTES; tag: ARRAY OF BYTE): BOOLEAN;
+VAR right: Tag; same: BOOLEAN;
+BEGIN
+  same := FALSE;
+  IF SignBytes(k, data, right) = Ok THEN same := E.Same(right, tag); SYSTEM.WIPE(right) END;
+  RETURN same
+END VerifyBytesWork;
+
+(** TRUE only if tag is the whole correct tag of data under this key. FALSE also when the key is not loaded. *)
+PROCEDURE VerifyBytes*(k: Key; data: BYTES; tag: ARRAY OF BYTE): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(k: Key; data: BYTES; tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  work := VerifyBytesWork; IF Scrub.never THEN work := VerifyBytes END;
+  same := work(k, data, tag); Scrub.Stack;
+  RETURN same
+END VerifyBytes;
+
+(** The tag of the whole array. InvalidKey when the key is not loaded, and tag is then unchanged. *)
+PROCEDURE Sign*(k: Key; data: ARRAY OF BYTE; VAR tag: Tag): INTEGER;
+BEGIN RETURN Core.Sign(k, data, tag) END Sign;
+
+(** The tag of this part of the array. InvalidKey when the key is not loaded, InvalidRange when the part does not lie in data. On failure
+   tag is unchanged. *)
+PROCEDURE SignRange*(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+BEGIN RETURN Core.SignRange(k, data, part, tag) END SignRange;
+
+(** TRUE only if tag is the whole correct tag of the array data under this key. FALSE also when the key is not loaded. data and tag are
+   both arrays: keep their order. *)
+PROCEDURE Verify*(k: Key; data, tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN RETURN Core.Verify(k, data, tag) END Verify;
+
+(** TRUE only if tag is the whole correct tag of this part of data under this key. FALSE also when the key is not loaded or the part does
+   not lie in data. *)
+PROCEDURE VerifyRange*(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN RETURN Core.VerifyRange(k, data, part, tag) END VerifyRange;
+
+PROCEDURE HexWork(tag: Tag): STRING;
+BEGIN RETURN M.Hex(tag) END HexWork;
+
+(** The tag as lowercase hexadecimal, to send it as text. To check one that arrives use IsHex, and never compare the texts. *)
+PROCEDURE Hex*(tag: Tag): STRING;
+VAR shown: STRING; work: PROCEDURE(tag: Tag): STRING;
+BEGIN
+  work := HexWork; IF Scrub.never THEN work := Hex END;
+  shown := work(tag); Scrub.Stack;
+  RETURN shown
+END Hex;
+
+PROCEDURE IsHexWork(tag: Tag; text: STRING): BOOLEAN;
+VAR given: Tag; same: BOOLEAN;
+BEGIN
+  same := M.FromHex(text, given) & E.Same(tag, given);
+  RETURN same
+END IsHexWork;
+
+(** TRUE if text is this tag in hexadecimal, in either case. The time does not depend on the tag, as far as the README tells under "How it is checked". *)
+PROCEDURE IsHex*(tag: Tag; text: STRING): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(tag: Tag; text: STRING): BOOLEAN;
+BEGIN
+  work := IsHexWork; IF Scrub.never THEN work := IsHex END;
+  same := work(tag, text); Scrub.Stack;
+  RETURN same
+END IsHex;
+END Crypto.HMAC256.

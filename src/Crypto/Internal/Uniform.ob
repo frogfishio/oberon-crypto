@@ -1,0 +1,31 @@
+MODULE Crypto.Internal.Uniform;
+
+IMPORT L := Crypto.Internal.FieldLimbs;
+
+(* Private to this package. word MOD n for word >= 0 and n >= 1, one bit at a time. The processor divides faster when the result is small, so
+   the time of its own instruction would tell something about the number that was drawn. *)
+PROCEDURE Rest(word, n: INTEGER): INTEGER;
+VAR i, rest: INTEGER;
+BEGIN
+  rest := 0;
+  FOR i := 62 TO 0 BY -1 DO
+    (* Twice rest and the next bit, less n. As rest < n, nothing here is too large. FieldLimbs leaves out the check for that, which would be a
+       branch on the drawn number. *)
+    rest := L.Add(L.Sub(rest, L.Sub(n, rest)), L.And(ASR(word, i), 1));
+    rest := L.Add(rest, L.And(n, ASR(rest, 63)))
+  END;
+  RETURN rest
+END Rest;
+
+(* Let word be uniform over 0 through max, and 1 <= n <= max.
+   There are max + 1 words. Refusing the top (max + 1) MOD n of them leaves a multiple of n,
+   so each remainder is hit by equally many words. The refused part is less than half.
+   The time tells how often a word was refused. A refused word is not used, so that says nothing about value. *)
+PROCEDURE Pick*(word, max, n: INTEGER; VAR value: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := word <= max - (max MOD n + 1) MOD n;
+  IF ok THEN value := Rest(word, n) END;
+  RETURN ok
+END Pick;
+END Crypto.Internal.Uniform.

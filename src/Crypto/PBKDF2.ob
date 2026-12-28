@@ -1,0 +1,109 @@
+(** PBKDF2 of RFC 8018: a key from a password, for formats and protocols that ask for it.
+   It fills the whole of output. OWASP advised at least 600000 iterations with SHA-256 or 210000 with
+   SHA-512 in 2023. The password goes in as UTF-8 without normalization. An empty one is InvalidKey.
+   Crypto.Core.PBKDF2 is the same with the password in a byte array. *)
+MODULE Crypto.PBKDF2;
+IMPORT SYSTEM, Bytes, Core := Crypto.Core.PBKDF2, H256 := Crypto.HMAC256, H384 := Crypto.HMAC384,
+  H512 := Crypto.HMAC512, M := Crypto.Internal.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The most iterations in one call. More is TooLarge. *)
+  MaxIterations* = Core.MaxIterations;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = Core.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+
+PROCEDURE SHA256RangeWork(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H256.Key; block: ARRAY 1024 OF BYTE; text: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  at := 0; M.NextText(password, at, block, text);
+  IF at = LEN(password) THEN status := H256.LoadShortKey(k, block, text)
+  ELSE status := H256.LoadKeyText(k, password) END;
+  SYSTEM.WIPE(block);
+  IF status = Ok THEN status := Core.SHA256WithKeyRange(k, salt, part, iterations, output) END;
+  H256.WipeKey(k);
+  RETURN status
+END SHA256RangeWork;
+
+(** SHA256 with a salt that is only this part of its array. InvalidRange also when the part does not lie in it. *)
+PROCEDURE SHA256Range*(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := SHA256RangeWork; IF Scrub.never THEN work := SHA256Range END;
+  status := work(password, salt, part, iterations, output); Scrub.Deep;
+  RETURN status
+END SHA256Range;
+
+(** Fill output from the UTF-8 bytes of password with SHA-256. Draw the salt with Crypto.Random, one for each password, and store it.
+   InvalidKey for an empty password, InvalidRange for fewer than 1 iteration, TooLarge for more than MaxIterations. On failure output is
+   unchanged. *)
+PROCEDURE SHA256*(password: STRING; salt: ARRAY OF BYTE; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(salt);
+  RETURN SHA256Range(password, salt, part, iterations, output)
+END SHA256;
+
+PROCEDURE SHA384RangeWork(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H384.Key; block: ARRAY 1024 OF BYTE; text: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  at := 0; M.NextText(password, at, block, text);
+  IF at = LEN(password) THEN status := H384.LoadShortKey(k, block, text)
+  ELSE status := H384.LoadKeyText(k, password) END;
+  SYSTEM.WIPE(block);
+  IF status = Ok THEN status := Core.SHA384WithKeyRange(k, salt, part, iterations, output) END;
+  H384.WipeKey(k);
+  RETURN status
+END SHA384RangeWork;
+
+(** SHA384 with a salt that is only this part of its array. InvalidRange also when the part does not lie in it. *)
+PROCEDURE SHA384Range*(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := SHA384RangeWork; IF Scrub.never THEN work := SHA384Range END;
+  status := work(password, salt, part, iterations, output); Scrub.Deep;
+  RETURN status
+END SHA384Range;
+
+(** The same as SHA256, with SHA-384. *)
+PROCEDURE SHA384*(password: STRING; salt: ARRAY OF BYTE; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(salt);
+  RETURN SHA384Range(password, salt, part, iterations, output)
+END SHA384;
+
+PROCEDURE SHA512RangeWork(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H512.Key; block: ARRAY 1024 OF BYTE; text: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  at := 0; M.NextText(password, at, block, text);
+  IF at = LEN(password) THEN status := H512.LoadShortKey(k, block, text)
+  ELSE status := H512.LoadKeyText(k, password) END;
+  SYSTEM.WIPE(block);
+  IF status = Ok THEN status := Core.SHA512WithKeyRange(k, salt, part, iterations, output) END;
+  H512.WipeKey(k);
+  RETURN status
+END SHA512RangeWork;
+
+(** SHA512 with a salt that is only this part of its array. InvalidRange also when the part does not lie in it. *)
+PROCEDURE SHA512Range*(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password: STRING; salt: ARRAY OF BYTE; part: Bytes.Range; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := SHA512RangeWork; IF Scrub.never THEN work := SHA512Range END;
+  status := work(password, salt, part, iterations, output); Scrub.Deep;
+  RETURN status
+END SHA512Range;
+
+(** The same as SHA256, with SHA-512. *)
+PROCEDURE SHA512*(password: STRING; salt: ARRAY OF BYTE; iterations: INTEGER; VAR output: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(salt);
+  RETURN SHA512Range(password, salt, part, iterations, output)
+END SHA512;
+END Crypto.PBKDF2.

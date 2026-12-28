@@ -1,0 +1,48 @@
+MODULE Vectors;
+
+(* Reads test tables: hexadecimal words between spaces and line breaks. "-" is an empty word. *)
+
+PROCEDURE Nibble(c: INTEGER): INTEGER;
+BEGIN
+  IF c >= 97 THEN DEC(c, 87) ELSE DEC(c, 48) END;
+  ASSERT((c >= 0) & (c < 16));
+  RETURN c
+END Nibble;
+
+(* The next word fills the front of data. FALSE at the end of the table. *)
+PROCEDURE Next*(table: ARRAY OF BYTE; VAR at: INTEGER; VAR data: ARRAY OF BYTE; VAR count: INTEGER): BOOLEAN;
+VAR more: BOOLEAN;
+BEGIN
+  WHILE (at < LEN(table)) & (table[at] <= 32) DO INC(at) END;
+  more := at < LEN(table); count := 0;
+  IF more & (table[at] = 45) THEN INC(at)
+  ELSE
+    WHILE (at < LEN(table)) & (table[at] > 32) DO
+      data[count] := 16*Nibble(table[at]) + Nibble(table[at + 1]); INC(at, 2); INC(count)
+    END
+  END;
+  RETURN more
+END Next;
+
+(* A word that must be there and must fill data. *)
+PROCEDURE Take*(table: ARRAY OF BYTE; VAR at: INTEGER; VAR data: ARRAY OF BYTE);
+VAR count: INTEGER;
+BEGIN ASSERT(Next(table, at, data, count) & (count = LEN(data))) END Take;
+
+PROCEDURE Same*(a, b: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := LEN(a) = LEN(b); i := 0;
+  WHILE same & (i < LEN(a)) DO same := a[i] = b[i]; INC(i) END;
+  RETURN same
+END Same;
+
+(* Seeded bytes. x is the state. *)
+PROCEDURE Fill*(VAR x: INTEGER; VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(data) - 1 DO
+    x := (x*1103515245 + 12345) MOD 80000000H; data[i] := x DIV 65536 MOD 256
+  END
+END Fill;
+END Vectors.

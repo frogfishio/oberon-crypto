@@ -1,0 +1,78 @@
+MODULE Crypto.Internal.Scrub;
+
+(* Private to this package. Arrays of INTEGER, which SYSTEM.WIPE does not take, and registers that the compiler saves hold parts of
+   secrets. They stay on the stack below the caller when a procedure has returned. Stack and Deep write zeros over that part.
+
+   Every exported procedure that has to do with a secret consists of two:
+
+     PROCEDURE Sign*(key: Key; VAR tag: Tag): INTEGER;
+     VAR status: INTEGER; work: PROCEDURE(key: Key; VAR tag: Tag): INTEGER;
+     BEGIN
+       work := Make; IF Scrub.never THEN work := Sign END;
+       status := work(key, tag); Scrub.Stack;
+       RETURN status
+     END Sign;
+
+   1. Make does the work. Sign reads no secret itself, not even to copy it, and calls Stack after Make has returned. The reason is the registers
+      that a called procedure saves in its own frame: they belong to its caller. A caller that has copied a secret may have the last byte still
+      in one of them, and then each call that it makes writes this byte to the stack, a call of Stack too. Make gives them
+      back as they were in Sign, where they hold nothing secret.
+   2. The compiler must not make Make a part of Sign. With a plain call it did: Sign of ECDSA then had the private key in its own frame, where no
+      sweep reached it. Here it cannot know which of the two is called, because never comes from an address. It is always FALSE.
+   3. zero, zeroMore, zeroRest and zeroEdge below are variables for the same reason. Stack is so small that the compiler puts it into Sign, and the block then starts directly below
+      Sign, over the frame of Make. With a frame in between, a part of that would lie over the used stack and not be zeroed.
+   4. No byte of the used stack may be left out. A frame has places that nothing writes: 4 bytes at its upper end that the compiler reserves in every procedure for the
+      exponent that UNPK finds, and what is needed to make its size a multiple of 16. What Make left there would stay. So the procedures with
+      a large array call UNPK, too. ZeroMore cannot, for without -O more variables would lead to the heap; ZeroEdge does it in the same place. full, and how many calls Stack, Deep and ZeroMore make,
+      give frames without a rest. tests/stack/src/Gaps.ob looks at every byte for such places.
+
+   What this does not reach: the registers themselves, copies that the system made of them or of the stack, and one place in a program built without -O: the 4 bytes for the exponent
+   in the frame of Stack or Deep, 16 to 20 bytes below Sign on arm64, and directly below the return address on x86-64. In the frame of Make the same place is as unused, or holds a part of a register that Sign had.
+   With UNPK in Stack this would be gone, but with -O it would bring in 12 other bytes. tests/stack looks at this place, too, after every call.
+
+   All this is a property of the compiler and not of the language. On macOS arm64 and Linux x86-64 it holds for Oberon 1.2.0+build-1 and 1.3.1+build-794. With any other one, and on any other system, run tests/stack, with and without --release.
+   tests/tools/public_constant_time.capt looks at the stack after each call as well. A Make may call other procedures of this form. *)
+IMPORT SYSTEM;
+
+VAR
+  never*: BOOLEAN; place: INTEGER;
+  zero, zeroMore, zeroRest, zeroEdge: PROCEDURE;
+
+(* One frame and no nested ones: each frame saves registers once more. *)
+PROCEDURE Zero;
+VAR block: ARRAY 10240 OF BYTE; (* LIMITS.md#zeroed-stack *) x: REAL; n: INTEGER;
+BEGIN SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END Zero;
+
+(* Only so that a call goes less deep than what is zeroed, with a fifth to spare. A procedure with more than 65536 bytes of variables gets them
+   from the heap, and then nothing would be zeroed here, so this part has a frame of its own. *)
+PROCEDURE ZeroRest;
+VAR block: ARRAY 20480 OF BYTE; (* LIMITS.md#zeroed-stack *) x: REAL; n: INTEGER;
+BEGIN SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END ZeroRest;
+
+(* For ML-KEM, Argon2id and scrypt, which keep a large record in the frame of one procedure, for ECDH and the secrets of ECDSA, and where BYTES
+   or a STRING is made.
+   The deepest of them, scrypt, goes 57 KB down, and 67 KB without -O. A call takes the smaller block only if a fifth of that stays free. The rest comes first:
+   as the last statement it would get the place of block instead of the place below it. *)
+PROCEDURE ZeroMore;
+VAR block: ARRAY 65536 OF BYTE; (* LIMITS.md#zeroed-stack *) full: CHAR;
+BEGIN full := 0X; zeroRest; zeroEdge; SYSTEM.WIPE(block) END ZeroMore;
+
+(* Over what ZeroMore leaves out at the upper end of its frame, and over its seam to ZeroRest. See 4. Deep calls it first, for ZeroMore saves registers of the public procedure where
+   it would write a few zeros, and twice, only for the size of its own frame. *)
+PROCEDURE ZeroEdge;
+VAR block: ARRAY 64 OF BYTE; (* LIMITS.md#zeroed-stack *) x: REAL; n: INTEGER;
+BEGIN SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END ZeroEdge;
+
+PROCEDURE Stack*;
+VAR full: CHAR; (* see 4 *)
+BEGIN full := 0X; zero END Stack;
+
+PROCEDURE Deep*;
+VAR full: CHAR; (* see 4 *)
+BEGIN full := 0X; zeroEdge; zeroEdge; zeroMore END Deep;
+
+BEGIN
+  never := SYSTEM.VAL(INTEGER, SYSTEM.ADR(place)) < 0;
+  zero := Zero; zeroMore := ZeroMore; zeroRest := ZeroRest; zeroEdge := ZeroEdge;
+  IF never THEN zero := ZeroMore; zeroMore := Zero; zeroRest := Zero; zeroEdge := Zero END
+END Crypto.Internal.Scrub.

@@ -1,0 +1,18 @@
+MODULE Main;
+(* The BYTES layer of X25519MLKEM768 on both ends. *)
+IMPORT H := Crypto.X25519MLKEM768;
+
+PROCEDURE main(): INTEGER;
+VAR key: H.PrivateKey; public, peer: H.PublicKey; mine, theirs: H.Secret; share, answer, old, empty: BYTES; i: INTEGER;
+BEGIN
+  ASSERT(H.Generate(key) = H.Ok); ASSERT(H.PublicOf(key, public) = H.Ok); ASSERT(H.ExportPublic(public, share) = H.Ok); ASSERT(LEN(share) = 1216);
+  ASSERT(H.ImportPublic(share, peer) = H.Ok); ASSERT(H.Encapsulate(peer, theirs, answer) = H.Ok); ASSERT(LEN(answer) = 1120);
+  ASSERT(H.Decapsulate(key, answer, mine) = H.Ok); ASSERT(BYTES(mine) = BYTES(theirs));
+  ASSERT(H.Decapsulate(key, empty, mine) = H.InvalidRange); ASSERT(H.Decapsulate(key, share, mine) = H.InvalidRange); ASSERT(BYTES(mine) = BYTES(theirs));   (* a wrong length *)
+  ASSERT(H.ImportPublic(empty, peer) = H.InvalidKey); ASSERT(H.ImportPublic(answer, peer) = H.InvalidKey); ASSERT(H.ImportPublic(share + share, peer) = H.InvalidKey);
+  H.Wipe(key); old := share; ASSERT(H.PublicOf(key, public) = H.InvalidKey); ASSERT(H.Decapsulate(key, answer, mine) = H.InvalidKey); ASSERT(BYTES(mine) = BYTES(theirs));
+  ASSERT(H.ExportPublic(peer, share) = H.Ok); ASSERT(share = old);
+  H.WipeSecret(mine); FOR i := 0 TO 63 DO ASSERT(mine[i] = 0) END;
+  RETURN 0
+END main;
+END Main.

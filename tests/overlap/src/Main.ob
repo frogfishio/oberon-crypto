@@ -1,0 +1,7 @@
+MODULE Main;
+(* One array as input and output. Every public call that has both is here: it must give what it gives with two arrays, or refuse. *)
+IMPORT Keys, Hashes, Sealed;
+
+PROCEDURE main(): INTEGER;
+BEGIN Keys.Check; Hashes.Check; Sealed.Check; RETURN 0 END main;
+END Main.

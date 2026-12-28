@@ -1,0 +1,161 @@
+MODULE Main;
+(* The heap-free core of Ed25519 against the RFC, OpenSSL and CryptoKit. *)
+IMPORT SYSTEM, Bytes, E := Crypto.Core.Ed25519, T := Vectors, Cases;
+
+TYPE
+  (* Gives its data in pieces of step bytes. In pass wrong it changes the last byte. *)
+  Pieces = RECORD (E.Source) data: ARRAY 3000 OF BYTE; count, step, pass, wrong: INTEGER END;
+  Broken = RECORD (E.Source) start, count: INTEGER END;
+
+PROCEDURE Read(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR n, i: INTEGER;
+BEGIN
+  IF at = 0 THEN INC(source(Pieces).pass) END;
+  n := source(Pieces).count - at; IF n > source(Pieces).step THEN n := source(Pieces).step END;
+  FOR i := 0 TO n - 1 DO block[7 + i] := source(Pieces).data[at + i] END;
+  IF (n > 0) & (at + n = source(Pieces).count) & (source(Pieces).pass = source(Pieces).wrong) THEN
+    block[7 + n - 1] := 255 - block[7 + n - 1]
+  END;
+  part.start := 7; part.count := n; INC(at, n)
+END Read;
+
+PROCEDURE Break(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+BEGIN part.start := source(Broken).start; part.count := source(Broken).count END Break;
+
+(* message is the first count bytes of data. *)
+PROCEDURE Sign(key: E.PrivateKey; data: ARRAY OF BYTE; count: INTEGER; VAR signature: E.Signature): INTEGER;
+VAR s: Pieces; i: INTEGER;
+BEGIN
+  FOR i := 0 TO count - 1 DO s.data[i] := data[i] END; s.count := count; s.step := 64;
+  RETURN E.SignSource(key, Read, s, signature)
+END Sign;
+
+PROCEDURE Verify(key: E.PublicKey; data: ARRAY OF BYTE; count: INTEGER; signature: ARRAY OF BYTE; size: INTEGER): INTEGER;
+VAR s: Pieces; i, status: INTEGER; whole: E.Signature; none: ARRAY 1 OF BYTE; less: ARRAY 63 OF BYTE; more: ARRAY 65 OF BYTE;
+BEGIN
+  FOR i := 0 TO count - 1 DO s.data[i] := data[i] END; s.count := count; s.step := 100;
+  IF size = 64 THEN FOR i := 0 TO 63 DO whole[i] := signature[i] END; status := E.VerifySource(key, Read, s, whole)
+  ELSIF size = 63 THEN FOR i := 0 TO 62 DO less[i] := signature[i] END; status := E.VerifySource(key, Read, s, less)
+  ELSIF size = 65 THEN FOR i := 0 TO 64 DO more[i] := signature[i] END; status := E.VerifySource(key, Read, s, more)
+  ELSE ASSERT(size = 0); status := E.VerifySource(key, Read, s, none) END;
+  RETURN status
+END Verify;
+
+PROCEDURE Published;
+VAR seed, public, data: ARRAY 32 OF BYTE; message: ARRAY 300 OF BYTE; want: E.Signature; got: E.Signature;
+    key: E.PrivateKey; p: E.PublicKey; at, count, rows: INTEGER;
+BEGIN
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.published, at, seed, count) DO
+    T.Take(Cases.published, at, public); ASSERT(T.Next(Cases.published, at, message, count)); T.Take(Cases.published, at, want);
+    ASSERT(E.ImportPrivate(seed, key) = E.Ok); ASSERT(E.PublicOf(key, p) = E.Ok);
+    ASSERT(E.ExportPublic(p, data) = E.Ok); ASSERT(T.Same(data, public));
+    ASSERT(Sign(key, message, count, got) = E.Ok); ASSERT(T.Same(got, want));
+    ASSERT(E.ImportPublic(public, p) = E.Ok);
+    ASSERT(Verify(p, message, count, want, 64) = E.Ok);   (* RFC 8032 *)
+    INC(rows)
+  END;
+  ASSERT(rows = 4);
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.theirs, at, public, count) DO
+    ASSERT(T.Next(Cases.theirs, at, message, count)); T.Take(Cases.theirs, at, want);
+    ASSERT(E.ImportPublic(public, p) = E.Ok); ASSERT(Verify(p, message, count, want, 64) = E.Ok); INC(rows)
+  END;
+  ASSERT(rows = 6)
+END Published;
+
+(* What is accepted and what is not. The list in Cases names every row. *)
+PROCEDURE Rules;
+VAR code: ARRAY 1 OF BYTE; public: ARRAY 32 OF BYTE; message: ARRAY 300 OF BYTE; signature: ARRAY 65 OF BYTE;
+    p, before: E.PublicKey; at, count, size, rows, i: INTEGER; data: ARRAY 32 OF BYTE;
+BEGIN
+  at := 0; rows := 0;
+  FOR i := 0 TO 31 DO data[i] := 66H END; data[0] := 58H; ASSERT(E.ImportPublic(data, before) = E.Ok);
+  WHILE T.Next(Cases.rules, at, code, count) DO
+    T.Take(Cases.rules, at, public); ASSERT(T.Next(Cases.rules, at, message, count));
+    ASSERT(T.Next(Cases.rules, at, signature, size));
+    p := before;
+    IF code[0] = 2 THEN
+      ASSERT(E.ImportPublic(public, p) = E.InvalidKey);
+      ASSERT(E.ExportPublic(p, public) = E.Ok); ASSERT(T.Same(public, data))
+    ELSE
+      ASSERT(E.ImportPublic(public, p) = E.Ok);
+      IF code[0] = 0 THEN ASSERT(Verify(p, message, count, signature, size) = E.Ok)
+      ELSE ASSERT(Verify(p, message, count, signature, size) = E.NotAuthentic) END
+    END;
+    INC(rows)
+  END;
+  ASSERT(rows = 34)
+END Rules;
+
+PROCEDURE Equal(a, b: E.Signature): BOOLEAN;
+BEGIN RETURN T.Same(a, b) END Equal;
+
+PROCEDURE Sources;
+VAR seed: ARRAY 32 OF BYTE; key: E.PrivateKey; p: E.PublicKey; whole, signature, old: E.Signature; s: Pieces; b: Broken;
+    message: ARRAY 100 OF BYTE; i, x: INTEGER;
+BEGIN
+  x := 5; T.Fill(x, seed); T.Fill(x, message);
+  ASSERT(E.ImportPrivate(seed, key) = E.Ok); ASSERT(E.PublicOf(key, p) = E.Ok);
+  ASSERT(E.Sign(key, message, whole) = E.Ok); ASSERT(E.Verify(p, message, whole) = E.Ok);
+  (* The pieces do not matter. *)
+  FOR i := 0 TO 99 DO s.data[i] := message[i] END; s.count := 100;
+  FOR i := 1 TO 100 BY 11 DO
+    s.step := i; ASSERT(E.SignSource(key, Read, s, signature) = E.Ok); ASSERT(Equal(signature, whole));
+    ASSERT(E.VerifySource(p, Read, s, whole) = E.Ok)
+  END;
+  (* A message that is another one in the second pass gives no signature. *)
+  FOR i := 0 TO 63 DO old[i] := 85 END; signature := old;
+  FOR i := 1 TO 2 DO
+    s.pass := 0; s.wrong := i; ASSERT(E.SignSource(key, Read, s, signature) = E.Changed); ASSERT(Equal(signature, old))
+  END;
+  s.pass := 0; s.wrong := 1; ASSERT(E.VerifySource(p, Read, s, whole) = E.NotAuthentic);
+  (* A reader that names a part outside the block. *)
+  b.start := 0; b.count := -1; ASSERT(E.SignSource(key, Break, b, signature) = E.InvalidRange);
+  ASSERT(E.VerifySource(p, Break, b, whole) = E.InvalidRange);
+  b.start := 1; b.count := 1024; ASSERT(E.SignSource(key, Break, b, signature) = E.InvalidRange);
+  ASSERT(E.VerifySource(p, Break, b, whole) = E.InvalidRange);
+  ASSERT(Equal(signature, old));
+  (* Every signature is the same again, and the message is free to be the signature. *)
+  signature := whole; ASSERT(E.Sign(key, signature, signature) = E.Ok); ASSERT(E.Verify(p, whole, signature) = E.Ok)
+END Sources;
+
+(* Every byte of a wiped key, also those no interface shows. *)
+PROCEDURE Gone(VAR key: E.PrivateKey);
+VAR i: INTEGER; b: BYTE;
+BEGIN
+  FOR i := 0 TO SYSTEM.SIZE(E.PrivateKey) - 1 DO
+    SYSTEM.GET(SYSTEM.OFFSET(SYSTEM.ADR(key), i), b); ASSERT(b = 0)
+  END
+END Gone;
+
+PROCEDURE Refusals;
+VAR empty, a: E.PrivateKey; none, p: E.PublicKey; data, back: ARRAY 32 OF BYTE; short: ARRAY 31 OF BYTE;
+    long: ARRAY 33 OF BYTE; signature, old: E.Signature; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO data[i] := i END; FOR i := 0 TO 63 DO old[i] := 85 END; signature := old;
+  ASSERT(E.Sign(empty, data, signature) = E.InvalidKey); ASSERT(Equal(signature, old));
+  ASSERT(E.PublicOf(empty, p) = E.InvalidKey); ASSERT(E.ExportPrivate(empty, back) = E.InvalidKey);
+  ASSERT(E.ExportPublic(none, back) = E.InvalidKey);
+  (* A bad key is reported before a bad signature. *)
+  ASSERT(E.Verify(none, data, signature) = E.InvalidKey); ASSERT(E.Verify(none, data, short) = E.InvalidKey);
+  ASSERT(E.ImportPrivate(data, a) = E.Ok); ASSERT(E.PublicOf(a, p) = E.Ok);
+  ASSERT(E.ImportPrivate(short, a) = E.InvalidKey); ASSERT(E.ImportPrivate(long, a) = E.InvalidKey);
+  ASSERT(E.ImportPublic(short, p) = E.InvalidKey); ASSERT(E.ImportPublic(long, p) = E.InvalidKey);
+  ASSERT(E.ExportPrivate(a, long) = E.InvalidRange); ASSERT(E.ExportPublic(p, short) = E.InvalidRange);
+  ASSERT(E.ExportPrivate(a, back) = E.Ok); ASSERT(T.Same(back, data));
+  ASSERT(E.Sign(a, data, signature) = E.Ok); ASSERT(E.Verify(p, data, signature) = E.Ok);
+  E.Wipe(a); Gone(a); signature := old;
+  ASSERT(E.Sign(a, data, signature) = E.InvalidKey); ASSERT(Equal(signature, old));
+  ASSERT(E.ExportPrivate(a, back) = E.InvalidKey); ASSERT(E.PublicOf(a, p) = E.InvalidKey);
+  (* Two new keys differ. *)
+  ASSERT(E.Generate(a) = E.Ok); ASSERT(E.ExportPrivate(a, data) = E.Ok);
+  ASSERT(E.Generate(a) = E.Ok); ASSERT(E.ExportPrivate(a, back) = E.Ok); ASSERT(~T.Same(data, back))
+END Refusals;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Published; Rules; Sources; Refusals;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,90 @@
+(** What all of this library shares: the statuses, and the comparing and zeroing of secrets. Every procedure that can fail gives a status, and only
+   Ok means that it did what it says. There is one module for each task: the README tells which one to take. *)
+MODULE Crypto;
+IMPORT SYSTEM, C := Crypto.Core, E := Crypto.Core.Equal, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The operation succeeded. It is the only status that means so: test every status you get. The numbers are the same in every module
+     of this library. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+      (** The system gives no random bytes. Nothing was made. Never go on with a value of your own. *)
+      Unavailable* = C.Unavailable;
+      (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+      InvalidKey* = C.InvalidKey;
+      (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. Do not use any of the
+         data. *)
+      NotAuthentic* = C.NotAuthentic;
+      (** The array for the result is too small. *)
+      NoSpace* = C.NoSpace;
+      (** The message is genuine, but it is not UTF-8 text. *)
+      NotText* = C.NotText;
+      (** A stored text, file or key is malformed. *)
+      Syntax* = C.Syntax;
+      (** A text, file, key or curve is proper, but of a kind or version that this library does not have. *)
+      Unsupported* = C.Unsupported;
+      (** The system does not give the memory that this cost asks for. *)
+      NoMemory* = C.NoMemory;
+      (** The message changed while it was being signed. No signature was made. *)
+      Changed* = C.Changed;
+
+(** A status as an English sentence, for a log or a message to the user. It takes the statuses of every module of this library, and any
+   other number has a sentence too. *)
+PROCEDURE Describe*(status: INTEGER): STRING;
+VAR text: STRING;
+BEGIN
+  IF status = Ok THEN text := "The operation succeeded."
+  ELSIF status = InvalidRange THEN text := "The range or count is out of bounds."
+  ELSIF status = Closed THEN text := "The state is not open. Call Open before Update or Finish."
+  ELSIF status = TooLarge THEN text := "The message or count is over the limit."
+  ELSIF status = Unavailable THEN text := "The system's random source is unavailable."
+  ELSIF status = InvalidKey THEN text := "The key is missing, malformed or unsafe."
+  ELSIF status = NotAuthentic THEN text := "The data or its signature was changed, or the key does not fit."
+  ELSIF status = NoSpace THEN text := "The output array is too small."
+  ELSIF status = NotText THEN text := "The message is genuine but it is not UTF-8 text."
+  ELSIF status = Syntax THEN text := "The text or key is malformed."
+  ELSIF status = Unsupported THEN text := "The text, key or curve is of a kind or version that is not supported."
+  ELSIF status = NoMemory THEN text := "There is not enough memory."
+  ELSIF status = Changed THEN text := "The message changed while it was being signed."
+  ELSE text := "The status is not one of this library." END;
+  RETURN text
+END Describe;
+
+(** Compare secrets such as tags and tokens. The time depends on the lengths and never on the content. Use this in place of = or
+   Bytes.Equal whenever one side is secret. Arrays of different length are not equal. *)
+PROCEDURE Equal*(a, b: ARRAY OF BYTE): BOOLEAN;
+BEGIN RETURN E.Same(a, b) END Equal;
+
+PROCEDURE EqualBytesWork(a, b: BYTES): BOOLEAN;
+VAR i, difference: INTEGER; same: BOOLEAN;
+BEGIN
+  same := LEN(a) = LEN(b);
+  IF same THEN
+    difference := 0;
+    FOR i := 0 TO LEN(a) - 1 DO
+      difference := ORD(BITS(difference) + BITS(a[i]) / BITS(b[i]))
+    END;
+    same := difference = 0
+  END;
+  RETURN same
+END EqualBytesWork;
+
+(** Equal for two BYTES values. Use it in place of = whenever one side is secret. *)
+PROCEDURE EqualBytes*(a, b: BYTES): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(a, b: BYTES): BOOLEAN;
+BEGIN
+  work := EqualBytesWork; IF Scrub.never THEN work := EqualBytes END;
+  same := work(a, b); Scrub.Stack;
+  RETURN same
+END EqualBytes;
+
+(** Zero the whole array, even when nothing reads it again. Use it for each array that held a key, a password or an opened text. Copies
+   elsewhere are not reached, and STRING and BYTES values cannot be wiped. *)
+PROCEDURE Wipe*(VAR data: ARRAY OF BYTE);
+BEGIN SYSTEM.WIPE(data) END Wipe;
+END Crypto.

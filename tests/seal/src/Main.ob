@@ -1,0 +1,6 @@
+MODULE Main;
+IMPORT CheckPoly, CheckSecond, CheckChaCha, CheckXChaCha, CheckAES128, CheckAES256, CheckNonces, CheckBox;
+
+PROCEDURE main(): INTEGER;
+BEGIN CheckPoly.Run; CheckSecond.Run; CheckChaCha.Run; CheckXChaCha.Run; CheckSecond.RunLong; CheckAES128.Run; CheckAES256.Run; CheckNonces.Run; CheckBox.Run; RETURN 0 END main;
+END Main.

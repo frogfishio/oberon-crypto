@@ -1,0 +1,235 @@
+;; Rows for the tests of Crypto.ECDH and of signing with Crypto.ECDSA. Every value comes from OpenSSL.
+;;
+;;   captain build public_curves.capt -o curves.capb
+;;   captain run curves.capb make kind=agree256 seed=test from=0 count=40 work=WORK --allow-write WORK
+;;   captain run curves.capb confirm file=CASES.ob work=WORK --allow-write WORK
+;;
+;; WORK is an empty folder, and both paths are whole. OpenSSL 3.2 or later must be in the search path.
+;; make writes rows into WORK/rows.txt. kind is agree256, agree384 or sign:
+;;   agree  private key, its public key, the peer's public key, the secret
+;;   sign   private key, its public key, SHA-256 digest, r and s side by side, the same in DER
+;; The keys and digests are HKDF of the seed and a number, so the same call gives the same rows. The first
+;; numbers give keys and digests at the edges instead.
+;; A row of three words is a key, a digest and the nonce of RFC 6979 for the order of brainpoolP256r1. Only confirm knows it.
+;; confirm takes the inputs of every row in a file, asks OpenSSL again and compares each word. It also lets
+;; OpenSSL verify the DER signature. The verdict is in WORK/report.txt, and the status is 1 if a word differs.
+;; Signatures are repeatable because OpenSSL is told nonce-type:1, which is RFC 6979.
+module Crypto::Curves.
+
+cat parts: List[Text] -> Text [ ret parts join: "" ].
+row words: List[Text] -> Text [ ret words join: " " ].
+
+fail message: Text -> Err [ ret Err { kind: #CurvesFailed, message: message }. ].
+
+;; The words of a line, whatever white space is between them.
+words line: Text -> List[Text] [
+  out := List empty: Text.
+  ((line replace: "\t" with: " ") splitOn: " ") forEach: [ :w | (w isEmpty) ifFalse: [ out := out push: w ] ].
+  ret out.
+].
+
+at work: Path name: Text -> Path [
+  (Path parse: (cat parts: #( (Text from: work), "/", name ))) ifOk: [ :p | ret p ] ifFail: [ :e | ret work ].
+].
+
+put work: Path name: Text content: Text -> Text [
+  p := at work: work name: name.
+  gone := exec program: "rm"#path args: #( "-f", (Text from: p) ).
+  done := createFileText path: p content: content.
+  ret (Text from: p).
+].
+
+openssl args: List[Text] -> Text [
+  r := exec program: "openssl"#path args: args timeout: 1min.
+  ret (r stdout).
+].
+
+;; "AB:CD" and "ab cd" as "abcd".
+plain text: Text -> Text [
+  digits := ("0123456789abcdef" characters). big := ("0123456789ABCDEF" characters).
+  out := ((text replace: ":" with: "") replace: " " with: "") replace: "\n" with: "". i := 10.
+  [ i < 16 ] whileTrue: [ out := out replace: (big at: i) with: (digits at: i). i := i + 1. ].
+  ret out.
+].
+
+curve d: Text -> Text [ ((d size) = 64) ifTrue: [ ret "prime256v1" ]. ret "secp384r1" ].
+
+;; Files with the private key and with a public key.
+private work: Path d: Text on: Text -> Text [
+  conf := put work: work name: "key.cnf" content: (cat parts: #( "asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\nd=FORMAT:HEX,OCTETSTRING:", d, "\np=EXPLICIT:0,OID:", on, "\n" )).
+  file := Text from: (at work: work name: "key.der").
+  made := openssl args: #( "asn1parse", "-genconf", conf, "-noout", "-out", file ).
+  ret file.
+].
+
+public work: Path d: Text point: Text -> Text [
+  conf := put work: work name: "peer.cnf" content: (cat parts: #( "asn1=SEQUENCE:s\n[s]\na=SEQUENCE:a\nb=FORMAT:HEX,BITSTRING:", point, "\n[a]\no=OID:id-ecPublicKey\nc=OID:", (curve d: d), "\n" )).
+  file := Text from: (at work: work name: "peer.der").
+  made := openssl args: #( "asn1parse", "-genconf", conf, "-noout", "-out", file ).
+  ret file.
+].
+
+;; The point of a private key, as openssl prints it: the indented lines after "pub:".
+point file: Text -> Text [
+  shown := openssl args: #( "pkey", "-inform", "DER", "-in", file, "-noout", "-text" ).
+  tail := (shown splitOn: "pub:") at: 1. out := "".
+  (tail splitOn: "\n") forEach: [ :line | (line startsWith: "    ") ifTrue: [ out := out append: line ] ].
+  ret plain text: out.
+].
+
+;; Text without its first n characters.
+after text: Text drop: i32 -> Text [
+  all := (text characters). out := "". i := drop.
+  [ i < (all count) ] whileTrue: [ out := out append: (all at: i). i := i + 1. ].
+  ret out.
+].
+
+cut text: Text to: i32 -> Text [
+  all := (text characters). out := "". i := 0.
+  [ (i < to) & (i < (all count)) ] whileTrue: [ out := out append: (all at: i). i := i + 1. ].
+  ret out.
+].
+
+;; The bytes of openssl's -hexdump.
+dumped text: Text -> Text [
+  out := "".
+  (text splitOn: "\n") forEach: [ :line |
+    (line contains: " - ") ifTrue: [
+      hex := (cut text: ((line splitOn: " - ") at: 1) to: 48) replace: "-" with: " ".
+      out := out append: (plain text: hex).
+    ].
+  ].
+  ret out.
+].
+
+agree work: Path d: Text peer: Text -> Text [
+  key := private work: work d: d on: (curve d: d). other := public work: work d: d point: peer.
+  secret := dumped text: (openssl args: #( "pkeyutl", "-derive", "-inkey", key, "-keyform", "DER", "-peerkey", other, "-peerform", "DER", "-hexdump" )).
+  ret row words: #( d, (point file: key), peer, secret ).
+].
+
+;; A number that asn1parse prints, as 64 digits.
+long hex: Text -> Text [
+  out := plain text: hex.
+  [ (out size) < 64 ] whileTrue: [ out := "0" append: out ].
+  ret out.
+].
+
+digestFile work: Path digest: Text -> Text [
+  hex := put work: work name: "digest.txt" content: digest. file := Text from: (at work: work name: "digest.bin").
+  ;; xxd does not shorten a file that is there.
+  gone := exec program: "rm"#path args: #( "-f", file ).
+  made := exec program: "xxd"#path args: #( "-r", "-p", hex, file ).
+  ret file.
+].
+
+sign work: Path d: Text digest: Text -> Text [
+  key := private work: work d: d on: (curve d: d). data := digestFile work: work digest: digest.
+  file := Text from: (at work: work name: "signature.der").
+  made := openssl args: #( "pkeyutl", "-sign", "-inkey", key, "-keyform", "DER", "-in", data, "-pkeyopt", "digest:sha256", "-pkeyopt", "nonce-type:1", "-out", file ).
+  dump := exec program: "xxd"#path args: #( "-p", file ). der := plain text: (dump stdout).
+  shown := openssl args: #( "asn1parse", "-inform", "DER", "-in", file ).
+  both := "".
+  (shown splitOn: "\n") forEach: [ :line | (line contains: "INTEGER") ifTrue: [ both := both append: (long hex: ((line splitOn: "INTEGER           :") at: 1)) ] ].
+  ret row words: #( d, (point file: key), digest, both, der ).
+].
+
+;; Does openssl accept this DER signature?
+accepted work: Path d: Text own: Text digest: Text der: Text -> bool [
+  key := public work: work d: d point: own. data := digestFile work: work digest: digest.
+  hex := put work: work name: "given.txt" content: der. file := Text from: (at work: work name: "given.der").
+  ;; xxd does not shorten a file that is there.
+  gone := exec program: "rm"#path args: #( "-f", file ).
+  made := exec program: "xxd"#path args: #( "-r", "-p", hex, file ).
+  r := exec program: "openssl"#path args: #( "pkeyutl", "-verify", "-pubin", "-inkey", key, "-keyform", "DER", "-in", data, "-pkeyopt", "digest:sha256", "-sigfile", file ) checkExit: false.
+  ret (r success).
+].
+
+;; The same row when the nonce k is what OpenSSL uses for this key and digest on brainpoolP256r1, whose order refuses
+;; every third number that RFC 6979 draws. The x coordinate of k times the base point is r then.
+nonce work: Path d: Text digest: Text k: Text -> Text [
+  key := private work: work d: d on: "brainpoolP256r1". data := digestFile work: work digest: digest.
+  file := Text from: (at work: work name: "signature.der").
+  made := openssl args: #( "pkeyutl", "-sign", "-inkey", key, "-keyform", "DER", "-in", data, "-pkeyopt", "digest:sha256", "-pkeyopt", "nonce-type:1", "-out", file ).
+  shown := openssl args: #( "asn1parse", "-inform", "DER", "-in", file ).
+  r := long hex: ((((((shown splitOn: "INTEGER           :") at: 1) splitOn: "\n") at: 0) trimmed)).
+  x := cut text: (after text: (point file: (private work: work d: k on: "brainpoolP256r1")) drop: 2) to: 64.
+  (r = x) ifTrue: [ ret row words: #( d, digest, k ) ].
+  ret row words: #( "r is", r, "but the nonce gives", x ).
+].
+
+int n: i32 -> Text [ ret Text from: n ].
+
+;; Bytes from a seed, a name and a number.
+drawn seed: Text name: Text n: i32 size: i32 -> Text [
+  ret plain text: (openssl args: #( "kdf", "-keylen", (int n: size), "-kdfopt", "digest:SHA256", "-kdfopt", ("key:" append: seed), "-kdfopt", (cat parts: #( "info:", name, (int n: n) )), "HKDF" )).
+].
+
+zeros n: i32 -> Text [ out := "". i := 0. [ i < n ] whileTrue: [ out := out append: "0". i := i + 1. ]. ret out. ].
+
+;; 1, 2, 3, the order less 1 and less 2, a single high bit, and one with long runs of ones.
+edges size: i32 -> List[Text] [
+  (size = 32) ifTrue: [
+    n := "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc6325".
+    ret #( ((zeros n: 63) append: "1"), ((zeros n: 63) append: "2"), ((zeros n: 63) append: "3"), (n append: "50"), (n append: "4f"), ("8" append: (zeros n: 63)), "00000000ffffffffffffffffffffffffffffffffffffffff0000000000000000" ).
+  ].
+  m := "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc529".
+  ret #( ((zeros n: 95) append: "1"), ((zeros n: 95) append: "2"), ((zeros n: 95) append: "3"), (m append: "72"), (m append: "71"), ("8" append: (zeros n: 95)), "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000" ).
+].
+
+;; Digests of 0, 1, the order, one more, one less, and all ones.
+digests upTo: i32 -> List[Text] [
+  n := "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc6325".
+  ret #( (zeros n: 64), ((zeros n: 63) append: "1"), (n append: "51"), (n append: "52"), (n append: "50"), "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" ).
+].
+
+rowOf kind: Text seed: Text n: i32 work: Path -> Text [
+  size := 32. (kind = "agree384") ifTrue: [ size := 48 ].
+  special := edges size: size. d := drawn seed: seed name: "key" n: n size: size.
+  (n < (special count)) ifTrue: [ d := special at: n ].
+  (kind = "sign") ifTrue: [
+    odd := digests upTo: 6. digest := drawn seed: seed name: "digest" n: n size: 32.
+    ;; The rows after the special keys have the special digests.
+    k := n - (special count).
+    ((k < 0) | ((k + 1) > (odd count))) ifFalse: [ digest := odd at: k ].
+    ret sign work: work d: d digest: digest.
+  ].
+  e := drawn seed: seed name: "peer" n: n size: size.
+  peer := point file: (private work: work d: e on: (curve d: e)).
+  ret agree work: work d: d peer: peer.
+].
+
+export make kind: Text seed: Text from: i32 count: i32 work: Path -> Text [
+  out := List empty: Text. n := from.
+  [ n < (from + count) ] whileTrue: [ out := out push: (rowOf kind: kind seed: seed n: n work: work). n := n + 1. ].
+  file := put work: work name: "rows.txt" content: ((out join: "\n") append: "\n").
+  ret file.
+].
+
+isRow words: List[Text] -> bool [
+  ((words count) < 3) ifTrue: [ ret false ].
+  size := ((words at: 0) size).
+  ret ((size = 64) | (size = 96)) & ((((words at: 1) size) = (2 * size + 2)) | ((words count) = 3)).
+].
+
+export confirm file: Path work: Path -> Text [
+  said := List empty: Text. rows := 0. wrong := 0.
+  read := readFileText path: file maxBytes: 16MiB.
+  ((read content) splitOn: "\n") forEach: [ :line |
+    w := words line: ((line replace: "\"" with: " ") replace: ";" with: " ").
+    (isRow words: w) ifTrue: [
+      rows := rows + 1. again := "". right := true.
+      ((w count) = 3) ifTrue: [ again := nonce work: work d: (w at: 0) digest: (w at: 1) k: (w at: 2) ].
+      ((w count) = 4) ifTrue: [ again := agree work: work d: (w at: 0) peer: (w at: 2) ].
+      ((w count) = 5) ifTrue: [
+        again := sign work: work d: (w at: 0) digest: (w at: 2).
+        right := accepted work: work d: (w at: 0) own: (w at: 1) digest: (w at: 2) der: (w at: 4).
+      ].
+      (((w join: " ") = again) & right) ifFalse: [ wrong := wrong + 1. said := said push: (w join: " "). said := said push: ("  OpenSSL: " append: again). ].
+    ].
+  ].
+  said := said push: (cat parts: #( (int n: rows), " rows, ", (int n: wrong), " wrong" )).
+  report := put work: work name: "report.txt" content: ((said join: "\n") append: "\n").
+  ((wrong = 0) & (rows > 0)) ifFalse: [ stopped := exec program: "false"#path args: #() ].
+  ret (said join: "\n").
+].

@@ -1,0 +1,150 @@
+MODULE Crypto.Internal.Boxes;
+
+(* Private to this package. What Crypto.SecretBox and Crypto.PasswordBox write: a head that everybody can read, a random nonce, the
+   XChaCha20-Poly1305 text and the tag. The tag covers the head, then associated as UTF-8. The head of SecretBox is empty, that of
+   PasswordBox has a fixed length, so head and associated cannot be taken for each other.
+   The callers hold the outer procedures that zero the stack, see Crypto.Internal.Scrub. *)
+IMPORT SYSTEM, Bytes, C := Crypto.Core, A := Crypto.Internal.ChaChaPoly, M := Crypto.Internal.Managed, B := Bytes.Managed, R := Crypto.Core.Random;
+
+CONST
+  NonceSize* = 24; TagSize* = A.TagSize; Overhead* = NonceSize + TagSize; (* LIMITS.md#chacha20-poly1305 *)
+  Ok = C.Ok; InvalidKey = C.InvalidKey; NotAuthentic = C.NotAuthentic;
+  Room = 1024; (* LIMITS.md#blocks-for-copying *)
+
+(* The first count bytes of head, which may be 0. *)
+PROCEDURE Start(VAR s: A.State; k: A.Key; nonce, head: ARRAY OF BYTE; count: INTEGER; associated: STRING): INTEGER;
+VAR block: ARRAY Room OF BYTE; part: Bytes.Range; at, status: INTEGER;
+BEGIN
+  status := A.OpenLong(s, k, nonce); at := 0;
+  part.start := 0; part.count := count; IF status = Ok THEN status := A.Associate(s, head, part) END;
+  WHILE (status = Ok) & (at < LEN(associated)) DO
+    M.NextText(associated, at, block, part); status := A.Associate(s, block, part)
+  END;
+  RETURN status
+END Start;
+
+(* Encrypt the piece and put it behind sealed. *)
+PROCEDURE Append(VAR s: A.State; VAR block: ARRAY OF BYTE; part: Bytes.Range; VAR sealed: BYTES): INTEGER;
+VAR piece: BYTES; status: INTEGER;
+BEGIN
+  status := A.Encrypt(s, block, part);
+  IF status = Ok THEN ASSERT(B.Freeze(block, part.count, piece) = B.Ok); sealed := sealed + piece END;
+  RETURN status
+END Append;
+
+PROCEDURE Begin(VAR s: A.State; k: A.Key; head: ARRAY OF BYTE; count: INTEGER; associated: STRING; VAR sealed: BYTES): INTEGER;
+VAR nonce: ARRAY NonceSize OF BYTE; piece: BYTES; status: INTEGER;
+BEGIN
+  IF ~A.Loaded(k) THEN status := InvalidKey ELSE status := R.Fill(nonce) END;
+  IF status = Ok THEN
+    status := Start(s, k, nonce, head, count, associated);
+    ASSERT((B.Freeze(head, count, sealed) = B.Ok) & (B.Freeze(nonce, LEN(nonce), piece) = B.Ok)); sealed := sealed + piece
+  END;
+  RETURN status
+END Begin;
+
+PROCEDURE End(VAR s: A.State; VAR result, sealed: BYTES);
+VAR tag: A.Tag; piece: BYTES;
+BEGIN
+  A.Finish(s, tag); ASSERT(B.Freeze(tag, LEN(tag), piece) = B.Ok); sealed := result + piece
+END End;
+
+(* On failure sealed is unchanged, here and below. *)
+PROCEDURE SealText*(k: A.Key; head: ARRAY OF BYTE; count: INTEGER; text, associated: STRING; VAR sealed: BYTES): INTEGER;
+VAR s: A.State; block: ARRAY Room OF BYTE; part: Bytes.Range; result: BYTES; at, status: INTEGER;
+BEGIN
+  status := Begin(s, k, head, count, associated, result); at := 0;
+  WHILE (status = Ok) & (at < LEN(text)) DO
+    M.NextText(text, at, block, part); status := Append(s, block, part, result)
+  END;
+  IF status = Ok THEN End(s, result, sealed) END;
+  SYSTEM.WIPE(block); A.Wipe(s);
+  RETURN status
+END SealText;
+
+PROCEDURE SealBytes*(k: A.Key; head: ARRAY OF BYTE; count: INTEGER; data: BYTES; associated: STRING; VAR sealed: BYTES): INTEGER;
+VAR s: A.State; block: ARRAY Room OF BYTE; part: Bytes.Range; result: BYTES; at, status: INTEGER;
+BEGIN
+  status := Begin(s, k, head, count, associated, result); at := 0;
+  WHILE (status = Ok) & (at < LEN(data)) DO
+    M.NextBytes(data, at, block, part); status := Append(s, block, part, result)
+  END;
+  IF status = Ok THEN End(s, result, sealed) END;
+  SYSTEM.WIPE(block); A.Wipe(s);
+  RETURN status
+END SealBytes;
+
+(* data has at most Room bytes. It never becomes a BYTES value, which nobody could wipe. *)
+PROCEDURE SealArray*(k: A.Key; head: ARRAY OF BYTE; count: INTEGER; data: ARRAY OF BYTE; associated: STRING; VAR sealed: BYTES): INTEGER;
+VAR s: A.State; block: ARRAY Room OF BYTE; part: Bytes.Range; result: BYTES; i, status: INTEGER;
+BEGIN
+  status := Begin(s, k, head, count, associated, result);
+  IF status = Ok THEN
+    FOR i := 0 TO LEN(data) - 1 DO block[i] := data[i] END; part.start := 0; part.count := LEN(data);
+    status := Append(s, block, part, result)
+  END;
+  IF status = Ok THEN End(s, result, sealed) END;
+  SYSTEM.WIPE(block); A.Wipe(s);
+  RETURN status
+END SealArray;
+
+(* The next piece of sealed before the tag. *)
+PROCEDURE NextPiece(sealed: BYTES; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR source: Bytes.Range;
+BEGIN
+  source.start := at; source.count := LEN(sealed) - TagSize - at;
+  IF source.count > LEN(block) THEN source.count := LEN(block) END;
+  ASSERT(B.CopyFrom(sealed, source, block, 0)); INC(at, source.count);
+  part.start := 0; part.count := source.count
+END NextPiece;
+
+(* Take in everything and compare the tag. After Ok, s decrypts from the start. Nothing is decrypted here. head has room for its count
+   bytes, which stand at the start of sealed. *)
+PROCEDURE Check(VAR s: A.State; k: A.Key; sealed: BYTES; VAR head: ARRAY OF BYTE; count: INTEGER; associated: STRING): INTEGER;
+VAR block: ARRAY Room OF BYTE; nonce: ARRAY NonceSize OF BYTE; tag: A.Tag; part: Bytes.Range; at, last, status: INTEGER;
+BEGIN
+  last := LEN(sealed) - TagSize;
+  IF ~A.Loaded(k) THEN status := InvalidKey
+  ELSIF LEN(sealed) < count + Overhead THEN status := NotAuthentic
+  ELSE
+    part.start := 0; part.count := count; ASSERT(B.CopyFrom(sealed, part, head, 0));
+    part.start := count; part.count := NonceSize; ASSERT(B.CopyFrom(sealed, part, nonce, 0));
+    part.start := last; part.count := TagSize; ASSERT(B.CopyFrom(sealed, part, tag, 0));
+    status := Start(s, k, nonce, head, count, associated); at := count + NonceSize;
+    WHILE (status = Ok) & (at < last) DO NextPiece(sealed, at, block, part); status := A.Add(s, block, part) END;
+    IF (status = Ok) & ~A.Authentic(s, tag, 0) THEN status := NotAuthentic END
+  END;
+  RETURN status
+END Check;
+
+(* count bytes of sealed are its head. NotAuthentic for any wrong key, message, head or associated text. On failure data is unchanged. *)
+PROCEDURE OpenBytes*(k: A.Key; sealed: BYTES; VAR head: ARRAY OF BYTE; count: INTEGER; associated: STRING; VAR data: BYTES): INTEGER;
+VAR s: A.State; block: ARRAY Room OF BYTE; part: Bytes.Range; result, piece: BYTES; at, status: INTEGER;
+BEGIN
+  status := Check(s, k, sealed, head, count, associated);
+  IF status = Ok THEN
+    at := count + NonceSize;
+    WHILE at < LEN(sealed) - TagSize DO
+      NextPiece(sealed, at, block, part); A.Crypt(s, block, part);
+      ASSERT(B.Freeze(block, part.count, piece) = B.Ok); result := result + piece
+    END;
+    data := result
+  END;
+  SYSTEM.WIPE(block); A.Wipe(s);
+  RETURN status
+END OpenBytes;
+
+(* The same for a message of exactly LEN(data) bytes, at most Room, that never becomes a BYTES value. *)
+PROCEDURE OpenArray*(k: A.Key; sealed: BYTES; VAR head: ARRAY OF BYTE; count: INTEGER; associated: STRING; VAR data: ARRAY OF BYTE): INTEGER;
+VAR s: A.State; block: ARRAY Room OF BYTE; part: Bytes.Range; at, i, status: INTEGER;
+BEGIN
+  ASSERT(LEN(sealed) = count + Overhead + LEN(data));
+  status := Check(s, k, sealed, head, count, associated);
+  IF status = Ok THEN
+    at := count + NonceSize; NextPiece(sealed, at, block, part); A.Crypt(s, block, part);
+    FOR i := 0 TO LEN(data) - 1 DO data[i] := block[i] END
+  END;
+  SYSTEM.WIPE(block); A.Wipe(s);
+  RETURN status
+END OpenArray;
+END Crypto.Internal.Boxes.

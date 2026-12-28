@@ -1,0 +1,31 @@
+MODULE Main;
+IMPORT Crypto;
+
+PROCEDURE main(): INTEGER;
+VAR a, b: ARRAY 33 OF BYTE; one: ARRAY 1 OF BYTE; c, d: ARRAY 2 OF BYTE; none: BYTES; i, bit, mask: INTEGER;
+BEGIN
+  FOR i := 0 TO 32 DO a[i] := (i*37 + 11) MOD 256 END; b := a;
+  ASSERT(Crypto.Equal(a, b)); ASSERT(Crypto.Equal(a, a)); ASSERT(Crypto.EqualBytes(BYTES(a), BYTES(b)));
+  FOR i := 0 TO 32 DO
+    mask := 1;
+    FOR bit := 0 TO 7 DO
+      b[i] := ORD(BITS(a[i]) / BITS(mask));
+      ASSERT(~Crypto.Equal(a, b));
+      ASSERT(~Crypto.EqualBytes(BYTES(a), BYTES(b)));
+      mask := mask*2
+    END;
+    b[i] := a[i]
+  END;
+  ASSERT(Crypto.Equal(a, b));
+  (* Two equal differences must not cancel. *)
+  c[0] := 5; c[1] := 5; ASSERT(~Crypto.Equal(c, d));
+  ASSERT(~Crypto.EqualBytes(BYTES(c), BYTES(d)));
+  one[0] := a[0];
+  ASSERT(~Crypto.Equal(a, one)); ASSERT(~Crypto.Equal(one, a));
+  ASSERT(Crypto.Equal(""::bytes, ""::bytes)); ASSERT(~Crypto.Equal(""::bytes, one));
+  ASSERT(Crypto.EqualBytes(none, none)); ASSERT(~Crypto.EqualBytes(none, BYTES(one)));
+  Crypto.Wipe(a);
+  FOR i := 0 TO 32 DO ASSERT(a[i] = 0) END;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,219 @@
+MODULE Crypto.Internal.LatticeKEM;
+
+(* Private to this package. ML-KEM of FIPS 203, for each size. The rank, 2, 3 or 4, follows from the lengths of the keys.
+   The private key is the expanded one of the standard: rank * 384 bytes of the secret, the public key,
+   its hash, and 32 bytes for the answer to a wrong ciphertext.
+   Rank 2, ML-KEM-512, has no module of its own. The tests use it here, because published values exist for it on hand.
+
+   Everything secret that is not a result lies in one record, Work, on the stack of the outermost
+   procedure, which zeroes it. What the procedures it calls leave below is small, and Scrub takes it.
+   Nothing here draws a random number or gives a status. The callers do. *)
+IMPORT SYSTEM, Bytes, C := Crypto.Core, K := Crypto.Internal.Keccak, L := Crypto.Internal.FieldLimbs,
+  P := Crypto.Internal.LatticePoly;
+
+CONST
+  Part = 384; (* 256 numbers of 12 bits LIMITS.md#ml-kem *)
+  Most = 1568; (* the longest ciphertext LIMITS.md#ml-kem *)
+
+TYPE
+  Block* = ARRAY 32 OF BYTE; (* LIMITS.md#ml-kem *)
+  Work = RECORD
+    hash: K.State;
+    sum, left, right: P.Poly;
+    (* The random vector of an encryption, packed. *)
+    vector: ARRAY 4*Part OF BYTE; (* LIMITS.md#ml-kem *)
+    again: ARRAY Most OF BYTE;
+    noise: ARRAY 272 OF BYTE; (* LIMITS.md#ml-kem *)
+    (* Two halves: the shared secret and the coins of an encryption, or the public and the secret seed of a new key. *)
+    seeds: ARRAY 64 OF BYTE; (* LIMITS.md#ml-kem *)
+    message, digest: Block
+  END;
+
+VAR
+  (* All zero, for wiping. *)
+  empty: P.Poly;
+
+PROCEDURE Hash(VAR s: K.State; data: ARRAY OF BYTE; start, count: INTEGER);
+VAR part: Bytes.Range;
+BEGIN part.start := start; part.count := count; ASSERT(K.Update(s, data, part) = C.Ok) END Hash;
+
+PROCEDURE HashByte(VAR s: K.State; value: INTEGER);
+VAR one: ARRAY 1 OF BYTE;
+BEGIN one[0] := value; Hash(s, one, 0, 1) END HashByte;
+
+(* w.seeds := G(first 32 bytes of w.message, extra). *)
+PROCEDURE Spread(VAR w: Work; extra: ARRAY OF BYTE; start, count: INTEGER);
+BEGIN
+  K.Open(w.hash, 64); Hash(w.hash, w.message, 0, 32); Hash(w.hash, extra, start, count);
+  ASSERT(K.Finish(w.hash, 6, w.seeds) = C.Ok)
+END Spread;
+
+(* The polynomial number n that the second half of w.seeds gives. *)
+PROCEDURE Noise(VAR w: Work; n, eta: INTEGER; VAR p: P.Poly);
+BEGIN
+  K.Open(w.hash, 32); Hash(w.hash, w.seeds, 32, 32); HashByte(w.hash, n); K.Start(w.hash);
+  K.Next(w.hash, w.noise, 0);
+  IF eta = 3 THEN K.Next(w.hash, w.noise, 136) END;
+  P.Noise(eta, w.noise, p)
+END Noise;
+
+(* w.left := the polynomial of the public matrix in this row and column. Its seed starts at in key. *)
+PROCEDURE Matrix(VAR w: Work; key: ARRAY OF BYTE; at, row, column: INTEGER);
+BEGIN
+  K.Open(w.hash, 16); Hash(w.hash, key, at, 32); HashByte(w.hash, column); HashByte(w.hash, row);
+  K.Start(w.hash); P.Uniform(w.hash, w.left)
+END Matrix;
+
+PROCEDURE Eta(rank: INTEGER): INTEGER;
+VAR eta: INTEGER;
+BEGIN IF rank = 2 THEN eta := 3 ELSE eta := 2 END; RETURN eta END Eta;
+
+(* The widths of the two parts of a ciphertext. *)
+PROCEDURE Widths(rank: INTEGER; VAR u, v: INTEGER);
+BEGIN IF rank = 4 THEN u := 11; v := 5 ELSE u := 10; v := 4 END END Widths;
+
+(* The hash of the public key that starts at in key. *)
+PROCEDURE Name(VAR hash: K.State; key: ARRAY OF BYTE; at, rank: INTEGER; VAR digest: Block);
+BEGIN
+  K.Open(hash, 32); Hash(hash, key, at, rank*Part + 32); ASSERT(K.Finish(hash, 6, digest) = C.Ok)
+END Name;
+
+(* K-PKE.Encrypt: w.message for the public key that starts at in key, with the coins in w.seeds. *)
+PROCEDURE Encrypt(VAR w: Work; key: ARRAY OF BYTE; at, rank: INTEGER; VAR output: ARRAY OF BYTE);
+VAR i, j, u, v: INTEGER;
+BEGIN
+  Widths(rank, u, v);
+  FOR i := 0 TO rank - 1 DO
+    Noise(w, i, Eta(rank), w.sum); P.Transform(w.sum); P.Pack(12, w.sum, w.vector, i*Part)
+  END;
+  FOR i := 0 TO rank - 1 DO
+    P.Clear(w.sum);
+    FOR j := 0 TO rank - 1 DO
+      Matrix(w, key, at + rank*Part, j, i); P.Unpack(12, w.vector, j*Part, w.right); P.Accumulate(w.left, w.right, w.sum) (* LIMITS.md#ml-kem *)
+    END;
+    P.Return(w.sum); Noise(w, rank + i, 2, w.right); P.Add(w.sum, w.right);
+    P.Compress(u, w.sum); P.Pack(u, w.sum, output, 32*u*i)
+  END;
+  P.Clear(w.sum);
+  FOR j := 0 TO rank - 1 DO
+    P.Unpack(12, key, at + j*Part, w.left); P.Unpack(12, w.vector, j*Part, w.right); P.Accumulate(w.left, w.right, w.sum) (* LIMITS.md#ml-kem *)
+  END;
+  P.Return(w.sum); Noise(w, 2*rank, 2, w.right); P.Add(w.sum, w.right);
+  P.Unpack(1, w.message, 0, w.right); P.Decompress(1, w.right); P.Add(w.sum, w.right);
+  P.Compress(v, w.sum); P.Pack(v, w.sum, output, 32*u*rank)
+END Encrypt;
+
+(* K-PKE.Decrypt: w.message from the ciphertext. *)
+PROCEDURE Decrypt(VAR w: Work; key, ciphertext: ARRAY OF BYTE; rank: INTEGER);
+VAR i, u, v: INTEGER;
+BEGIN
+  Widths(rank, u, v); P.Clear(w.sum);
+  FOR i := 0 TO rank - 1 DO
+    P.Unpack(u, ciphertext, 32*u*i, w.right); P.Decompress(u, w.right); P.Transform(w.right);
+    P.Unpack(12, key, i*Part, w.left); P.Accumulate(w.left, w.right, w.sum) (* LIMITS.md#ml-kem *)
+  END;
+  P.Return(w.sum);
+  P.Unpack(v, ciphertext, 32*u*rank, w.right); P.Decompress(v, w.right); P.SubtractFrom(w.right, w.sum);
+  P.Compress(1, w.sum); P.Pack(1, w.sum, w.message, 0)
+END Decrypt;
+
+(* The FILL after the assignment is a call the compiler cannot see into, so the assignment stays. A FILL of the whole value is slow. *)
+PROCEDURE Blank(VAR p: P.Poly);
+BEGIN p := empty; SYSTEM.FILL(SYSTEM.ADR(p), 0, 1) END Blank;
+
+(* The bytes with SYSTEM.WIPE, which the language promises to keep. For arrays of numbers there is only SYSTEM.FILL.
+   The callers sweep the stack afterwards, because the frame of Clean itself holds registers of theirs with secrets in them. *)
+PROCEDURE Clean(VAR w: Work);
+BEGIN
+  SYSTEM.WIPE(w.vector); SYSTEM.WIPE(w.again); SYSTEM.WIPE(w.noise); SYSTEM.WIPE(w.seeds); SYSTEM.WIPE(w.message); SYSTEM.WIPE(w.digest);
+  K.Wipe(w.hash); Blank(w.sum); Blank(w.left); Blank(w.right)
+END Clean;
+
+(* The expanded private key for a seed of 64 bytes. *)
+PROCEDURE Derive*(seed: ARRAY OF BYTE; VAR key: ARRAY OF BYTE);
+VAR w: Work; one: ARRAY 1 OF BYTE; rank, i, j: INTEGER;
+BEGIN
+  rank := (LEN(key) - 96) DIV (2*Part);
+  FOR i := 0 TO 31 DO w.message[i] := seed[i]; key[2*rank*Part + 64 + i] := seed[32 + i] END; (* LIMITS.md#ml-kem *)
+  one[0] := rank; Spread(w, one, 0, 1);
+  FOR i := 0 TO 31 DO key[2*rank*Part + i] := w.seeds[i] END; (* LIMITS.md#ml-kem *)
+  FOR i := 0 TO rank - 1 DO
+    Noise(w, i, Eta(rank), w.right); P.Transform(w.right); P.Pack(12, w.right, key, i*Part)
+  END;
+  FOR i := 0 TO rank - 1 DO
+    Noise(w, rank + i, Eta(rank), w.sum); P.Transform(w.sum);
+    FOR j := 0 TO rank - 1 DO
+      Matrix(w, key, 2*rank*Part, i, j); P.Unpack(12, key, j*Part, w.right); P.Accumulate(w.left, w.right, w.sum) (* LIMITS.md#ml-kem *)
+    END;
+    P.Pack(12, w.sum, key, (rank + i)*Part)
+  END;
+  Name(w.hash, key, rank*Part, rank, w.digest);
+  FOR i := 0 TO 31 DO key[2*rank*Part + 32 + i] := w.digest[i] END; (* LIMITS.md#ml-kem *)
+  Clean(w)
+END Derive;
+
+(* The secret and the ciphertext that this message gives for a public key. The message must be random and never used twice. *)
+PROCEDURE Seal*(key: ARRAY OF BYTE; message: Block; VAR secret: Block; VAR ciphertext: ARRAY OF BYTE);
+VAR w: Work; rank, i: INTEGER;
+BEGIN
+  rank := LEN(key) DIV Part; w.message := message;
+  Name(w.hash, key, 0, rank, w.digest); Spread(w, w.digest, 0, 32);
+  FOR i := 0 TO 31 DO secret[i] := w.seeds[i] END; (* LIMITS.md#ml-kem *)
+  Encrypt(w, key, 0, rank, ciphertext); Clean(w)
+END Seal;
+
+(* secret := the first half of w.seeds when same is 1, and w.digest when it is 0. In one step, digest / (mask * (digest / seeds)), the
+   compiler sees a choice between two bytes, chooses the address and loads once. The address would then tell whether the
+   ciphertext was good. With the difference stored first there is nothing to choose from. The first of the two tools finds the other form. *)
+PROCEDURE Choose(VAR w: Work; same: INTEGER; VAR secret: Block);
+VAR i, mask: INTEGER;
+BEGIN
+  mask := L.Sub(0, same);
+  FOR i := 0 TO 31 DO w.seeds[i] := L.Xor(w.seeds[i], w.digest[i]) END; (* LIMITS.md#ml-kem *)
+  FOR i := 0 TO 31 DO w.seeds[i] := L.And(w.seeds[i], mask) END; (* LIMITS.md#ml-kem *)
+  FOR i := 0 TO 31 DO secret[i] := L.Xor(w.seeds[i], w.digest[i]) END (* LIMITS.md#ml-kem *)
+END Choose;
+
+(* The secret in a ciphertext. For one that Seal did not make with this public key, it is one that only the owner of the private key can
+   compute, and nothing tells the two cases apart. *)
+PROCEDURE Unseal*(key, ciphertext: ARRAY OF BYTE; VAR secret: Block);
+VAR w: Work; rank, i, all: INTEGER;
+BEGIN
+  rank := (LEN(key) - 96) DIV (2*Part);
+  Decrypt(w, key, ciphertext, rank); Spread(w, key, 2*rank*Part + 32, 32);
+  Encrypt(w, key, rank*Part, rank, w.again);
+  K.Open(w.hash, 32); Hash(w.hash, key, 2*rank*Part + 64, 32); Hash(w.hash, ciphertext, 0, LEN(ciphertext));
+  ASSERT(K.Finish(w.hash, 1FH, w.digest) = C.Ok);
+  all := 0;
+  FOR i := 0 TO LEN(ciphertext) - 1 DO all := L.Or(all, L.Xor(ciphertext[i], w.again[i])) END;
+  Choose(w, L.Zero(all), secret);
+  Clean(w)
+END Unseal;
+
+(* 0 when count polynomials from at on have only numbers below Q, otherwise 1. *)
+PROCEDURE Outside*(data: ARRAY OF BYTE; at, count: INTEGER): INTEGER;
+VAR p: P.Poly; i, all: INTEGER;
+BEGIN
+  all := 0;
+  FOR i := 0 TO count - 1 DO P.Unpack(12, data, at + i*Part, p); all := L.Or(all, P.Outside(p)) END; (* LIMITS.md#ml-kem *)
+  Blank(p);
+  RETURN all
+END Outside;
+
+(* 0 when this can be an expanded private key: its numbers are in range, and what is sealed with the public half opens
+   with the private one. A wrong private half gives another secret and no error, so the secrets are compared. That
+   also checks the stored hash of the public key: Seal computes it, Unseal takes the stored one, and it goes into the secret.
+   public is room for a public key and ciphertext for a ciphertext. The message is fixed, for nothing is kept secret with it. *)
+PROCEDURE Wrong*(key: ARRAY OF BYTE; VAR public, ciphertext: ARRAY OF BYTE): INTEGER;
+VAR message, sealed, opened: Block; rank, i, all: INTEGER;
+BEGIN
+  rank := LEN(public) DIV Part;
+  FOR i := 0 TO LEN(public) - 1 DO public[i] := key[rank*Part + i] END;
+  FOR i := 0 TO 31 DO message[i] := i END; (* LIMITS.md#ml-kem *)
+  Seal(public, message, sealed, ciphertext); Unseal(key, ciphertext, opened);
+  all := Outside(key, 0, 2*rank);
+  FOR i := 0 TO 31 DO all := L.Or(all, L.Xor(sealed[i], opened[i])) END; (* LIMITS.md#ml-kem *)
+  SYSTEM.WIPE(sealed); SYSTEM.WIPE(opened);
+  RETURN all
+END Wrong;
+END Crypto.Internal.LatticeKEM.

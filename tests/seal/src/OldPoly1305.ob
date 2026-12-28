@@ -1,0 +1,117 @@
+MODULE OldPoly1305;
+
+(* The first Poly1305 of this package: byte by byte, with its state in arrays. Kept as a second opinion
+   for the faster one, see CheckSecond.
+   Poly1305 of RFC 8439. A key must serve one message only.
+   Numbers are five limbs of 26 bits. No sum here comes near 2^63: a limb of h stays below 2^28 and
+   a limb of r, or five times one, below 2^29. No branch or index depends on the key or the data. *)
+IMPORT SYSTEM, Bytes;
+
+CONST Limb = 4000000H; Word = 100000000H;
+
+TYPE
+  Limbs = ARRAY 5 OF INTEGER;
+  State* = RECORD
+    used: INTEGER;
+    r, h, g: Limbs;
+    pad: ARRAY 4 OF INTEGER;
+    block: ARRAY 17 OF BYTE
+  END;
+
+PROCEDURE Read(data: ARRAY OF BYTE; at: INTEGER): INTEGER;
+BEGIN RETURN ((data[at + 3]*256 + data[at + 2])*256 + data[at + 1])*256 + data[at] END Read;
+
+(* key has 32 bytes. *)
+PROCEDURE Open*(VAR s: State; key: ARRAY OF BYTE);
+VAR i: INTEGER; bits: ARRAY 4 OF INTEGER;
+BEGIN
+  bits[0] := Read(key, 0) MOD 10000000H;
+  FOR i := 1 TO 3 DO bits[i] := Read(key, 4*i) MOD 10000000H DIV 4*4 END;
+  s.r[0] := bits[0] MOD Limb;
+  s.r[1] := bits[0] DIV Limb + bits[1] MOD 100000H*40H;
+  s.r[2] := bits[1] DIV 100000H + bits[2] MOD 4000H*1000H;
+  s.r[3] := bits[2] DIV 4000H + bits[3] MOD 100H*40000H;
+  s.r[4] := bits[3] DIV 100H;
+  FOR i := 0 TO 4 DO s.h[i] := 0 END;
+  FOR i := 0 TO 3 DO s.pad[i] := Read(key, 16 + 4*i); bits[i] := 0 END;
+  s.used := 0
+END Open;
+
+(* h := (h + block)*r modulo 2^130 - 5, not fully reduced. *)
+PROCEDURE Absorb(VAR s: State);
+VAR t0, t1, t2, t3, t4, a, b, c, d: INTEGER;
+BEGIN
+  a := Read(s.block, 0); b := Read(s.block, 4); c := Read(s.block, 8); d := Read(s.block, 12);
+  s.g[0] := s.h[0] + a MOD Limb;
+  s.g[1] := s.h[1] + (a DIV Limb + b MOD 100000H*40H);
+  s.g[2] := s.h[2] + (b DIV 100000H + c MOD 4000H*1000H);
+  s.g[3] := s.h[3] + (c DIV 4000H + d MOD 100H*40000H);
+  s.g[4] := s.h[4] + (d DIV 100H + s.block[16]*1000000H);
+  t0 := s.g[0]*s.r[0] + 5*(s.g[1]*s.r[4] + s.g[2]*s.r[3] + s.g[3]*s.r[2] + s.g[4]*s.r[1]);
+  t1 := s.g[0]*s.r[1] + s.g[1]*s.r[0] + 5*(s.g[2]*s.r[4] + s.g[3]*s.r[3] + s.g[4]*s.r[2]);
+  t2 := s.g[0]*s.r[2] + s.g[1]*s.r[1] + s.g[2]*s.r[0] + 5*(s.g[3]*s.r[4] + s.g[4]*s.r[3]);
+  t3 := s.g[0]*s.r[3] + s.g[1]*s.r[2] + s.g[2]*s.r[1] + s.g[3]*s.r[0] + 5*(s.g[4]*s.r[4]);
+  t4 := s.g[0]*s.r[4] + s.g[1]*s.r[3] + s.g[2]*s.r[2] + s.g[3]*s.r[1] + s.g[4]*s.r[0];
+  t1 := t1 + t0 DIV Limb; t2 := t2 + t1 DIV Limb; t3 := t3 + t2 DIV Limb; t4 := t4 + t3 DIV Limb;
+  t0 := t0 MOD Limb + 5*(t4 DIV Limb);
+  s.h[0] := t0 MOD Limb; s.h[1] := t1 MOD Limb + t0 DIV Limb;
+  s.h[2] := t2 MOD Limb; s.h[3] := t3 MOD Limb; s.h[4] := t4 MOD Limb;
+  s.used := 0
+END Absorb;
+
+(* The range must be valid. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range);
+VAR i: INTEGER;
+BEGIN
+  FOR i := part.start TO part.start + part.count - 1 DO
+    s.block[s.used] := data[i]; INC(s.used);
+    IF s.used = 16 THEN s.block[16] := 1; Absorb(s) END
+  END
+END Update;
+
+(* Zero bytes up to a multiple of 16. *)
+PROCEDURE Pad*(VAR s: State);
+VAR i: INTEGER;
+BEGIN
+  IF s.used > 0 THEN
+    FOR i := s.used TO 15 DO s.block[i] := 0 END;
+    s.block[16] := 1; Absorb(s)
+  END
+END Pad;
+
+(* tag has 16 bytes. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: ARRAY OF BYTE);
+VAR i, carry, more: INTEGER;
+BEGIN
+  IF s.used > 0 THEN
+    s.block[s.used] := 1; FOR i := s.used + 1 TO 16 DO s.block[i] := 0 END;
+    Absorb(s)
+  END;
+  FOR i := 1 TO 2 DO
+    (* Twice around is enough to bring every limb below 2^26. *)
+    carry := s.h[1] DIV Limb; s.h[1] := s.h[1] MOD Limb;
+    s.h[2] := s.h[2] + carry; carry := s.h[2] DIV Limb; s.h[2] := s.h[2] MOD Limb;
+    s.h[3] := s.h[3] + carry; carry := s.h[3] DIV Limb; s.h[3] := s.h[3] MOD Limb;
+    s.h[4] := s.h[4] + carry; carry := s.h[4] DIV Limb; s.h[4] := s.h[4] MOD Limb;
+    s.h[0] := s.h[0] + 5*carry; carry := s.h[0] DIV Limb; s.h[0] := s.h[0] MOD Limb;
+    s.h[1] := s.h[1] + carry
+  END;
+  (* g is h - (2^130 - 5) modulo 2^130. carry is 1 if h was not below the modulus: then take g. *)
+  carry := 5;
+  FOR i := 0 TO 4 DO
+    carry := s.h[i] + carry; s.g[i] := carry MOD Limb; carry := carry DIV Limb
+  END;
+  FOR i := 0 TO 4 DO s.h[i] := s.h[i]*(1 - carry) + s.g[i]*carry END;
+  s.g[0] := (s.h[0] + s.h[1]*Limb) MOD Word;
+  s.g[1] := (s.h[1] DIV 40H + s.h[2]*100000H) MOD Word;
+  s.g[2] := (s.h[2] DIV 1000H + s.h[3]*4000H) MOD Word;
+  s.g[3] := (s.h[3] DIV 40000H + s.h[4]*100H) MOD Word;
+  more := 0;
+  FOR i := 0 TO 3 DO
+    more := s.g[i] + s.pad[i] + more;
+    tag[4*i] := more MOD 256; tag[4*i + 1] := more DIV 100H MOD 256;
+    tag[4*i + 2] := more DIV 10000H MOD 256; tag[4*i + 3] := more DIV 1000000H MOD 256;
+    more := more DIV Word
+  END
+END Finish;
+END OldPoly1305.

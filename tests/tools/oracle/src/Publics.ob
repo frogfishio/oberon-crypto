@@ -1,0 +1,272 @@
+MODULE Publics;
+
+(* The tables of tests/public-*, row by row against OpenSSL. Where this library refuses more than OpenSSL does,
+   the rows are counted and the count is compared with what the test's own text says. *)
+IMPORT O := OpenSSL, P := PKey, B := Book, H := Hashes;
+
+VAR none: BYTES;
+
+PROCEDURE Stream*(seed, count: INTEGER): BYTES;
+VAR out: BYTES; i: INTEGER;
+BEGIN
+  FOR i := 1 TO count DO seed := (seed*1103515245 + 12345) MOD 80000000H; out := out + H.Same(seed DIV 65536 MOD 256, 1) END;
+  RETURN out
+END Stream;
+
+PROCEDURE Digest(data: BYTES; size: INTEGER): BYTES;
+VAR name: STRING;
+BEGIN
+  IF size = 32 THEN name := "sha256" ELSIF size = 48 THEN name := "sha384" ELSE name := "sha512" END;
+  RETURN O.Digest(name, data, 0)
+END Digest;
+
+(* ---- numbers: every operation on every pair of edges and on 100 seeded pairs, then powers of the edges *)
+PROCEDURE Field(title: STRING; seed: INTEGER; prime: BOOLEAN);
+VAR edges: ARRAY 20 OF P.Number; m, one, two, wide, r, x: P.Number; all, more: BYTES; want: STRING; size, i, k: INTEGER;
+
+  PROCEDURE Put(a: P.Number);
+  BEGIN all := all + P.Low(a, size); P.Drop(a) END Put;
+
+  PROCEDURE Flag(is: BOOLEAN);
+  BEGIN IF is THEN all := all + H.Same(1, 1) ELSE all := all + H.Same(0, 1) END END Flag;
+
+  PROCEDURE Pair(x, y: P.Number);
+  VAR a, b, zero: P.Number; text: BYTES;
+  BEGIN
+    a := P.Do("%", x, NIL, m); b := P.Do("%", y, NIL, m); zero := P.From(H.Same(0, 1));
+    Flag(P.Less(x, m)); Flag(P.Less(y, m)); text := P.Low(a, size); Flag(text = P.Low(b, size)); Flag(text = H.Same(0, size));
+    all := all + text; Put(P.Do("+", a, b, m)); Put(P.Do("-", a, b, m)); Put(P.Do("*", a, b, m)); Put(P.Do("-", zero, a, m)); Put(P.Do("*", a, wide, m));
+    all := all + P.Bytes(a, size); P.Drop(a); P.Drop(b); P.Drop(zero)
+  END Pair;
+
+BEGIN
+  B.Table(title + "m"); more := B.Data(B.Row(), 0); size := LEN(more); m := P.From(more);
+  B.Table(title); want := B.Row(); FOR i := 0 TO 19 DO edges[i] := P.From(B.Data(B.Row(), 0)) END; ASSERT(B.Row() = "");
+  wide := P.From(H.Same(1, 1) + H.Same(0, size)); r := P.Do("%", wide, NIL, m); P.Drop(wide); wide := r;
+  FOR i := 0 TO 19 DO FOR k := 0 TO 19 DO Pair(edges[i], edges[k]) END END;
+  more := Stream(seed, 100*2*size);
+  FOR i := 0 TO 99 DO
+    x := P.From(O.Cut(more, 2*size*i, size)); r := P.From(O.Cut(more, 2*size*i + size, size)); Pair(x, r); P.Drop(x); P.Drop(r)
+  END;
+  IF prime THEN
+    two := P.From(H.Same(2, 1)); one := P.Do("-", two, two, m); r := P.Do("-", one, two, m); P.Drop(one); one := P.From(B.Unhex("0123456789abcdef00ff"));
+    FOR i := 0 TO 19 DO Put(P.Do("^", edges[i], r, m)); Put(P.Do("^", edges[i], one, m)) END; P.Drop(one); P.Drop(two); P.Drop(r)
+  END;
+  FOR i := 0 TO 19 DO P.Drop(edges[i]) END; P.Drop(m); P.Drop(wide);
+  B.Check(B.Hex(O.Digest("sha256", all, 0)) = want, title)
+END Field;
+
+PROCEDURE Fields;
+BEGIN
+  B.Open("public-field/src/Cases.ob"); Field("p25519", 957, TRUE); Field("l25519", 997, TRUE); Field("p256", 959, TRUE); Field("n256", 377, TRUE);
+  Field("p384", 331, TRUE); Field("n384", 655, TRUE); Field("ones8", 943, FALSE); Field("ones12", 827, FALSE); Field("three", 11, FALSE); Field("top", 977, FALSE);
+  Field("gap", 333, FALSE); B.Close
+END Fields;
+
+(* ---- X25519. OpenSSL refuses a result of zeros, too. *)
+PROCEDURE X25519(k, u: BYTES): BYTES;
+VAR own, peer: P.Key; out: BYTES;
+BEGIN
+  own := P.Raw("X25519", k, TRUE); peer := P.Raw("X25519", u, FALSE); out := P.Agree(own, peer); P.Free(own); P.Free(peer);
+  RETURN out
+END X25519;
+
+PROCEDURE Agreements;
+VAR line: STRING; k, u, old: BYTES; i: INTEGER;
+
+  PROCEDURE All(title: STRING);
+  BEGIN
+    B.Table(title); line := B.Row();
+    WHILE line # "" DO B.Check(X25519(B.Data(line, 0), B.Data(line, 1)) = B.Data(line, 2), line); line := B.Row() END
+  END All;
+
+BEGIN
+  B.Open("public-x25519/src/Cases.ob"); All("published"); All("more"); B.Table("rounds");
+  k := H.Same(9, 1) + H.Same(0, 31); u := k;
+  FOR i := 1 TO 100 DO old := k; k := X25519(k, u); u := old; IF (i = 1) OR (i = 100) THEN B.Check(B.Data(B.Row(), 0) = k, "rounds") END END;
+  ASSERT(B.Row() = ""); B.Close
+END Agreements;
+
+(* ---- Ed25519 *)
+PROCEDURE Signed(public, message, signature: BYTES): BOOLEAN;
+VAR key: P.Key; ok: BOOLEAN;
+BEGIN key := P.Raw("ED25519", public, FALSE); ok := (key # NIL) & P.Verify(key, message, signature); IF key # NIL THEN P.Free(key) END; RETURN ok END Signed;
+
+(* Is y the coordinate of a point: (y^2 - 1) / (d y^2 + 1) is a square. The sign bit does not matter. *)
+PROCEDURE OnEdwards*(public: BYTES): BOOLEAN;
+VAR p, d, one, y, yy, up, down, r: P.Number; big: BYTES; i, top: INTEGER; ok: BOOLEAN;
+BEGIN
+  FOR i := 31 TO 0 BY -1 DO top := public[i]; IF i = 31 THEN top := top MOD 128 END; big := big + H.Same(top, 1) END;
+  p := P.From(B.Unhex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed"));
+  d := P.From(B.Unhex("52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3")); one := P.From(H.Same(1, 1)); y := P.From(big);
+  yy := P.Do("*", y, y, p); up := P.Do("-", yy, one, p); r := P.Do("*", d, yy, p); down := P.Do("+", r, one, p); P.Drop(r);
+  (* up/down and up*down are squares together. *)
+  r := P.Do("*", up, down, p); ok := P.IsSquare(r, p);
+  P.Drop(p); P.Drop(d); P.Drop(one); P.Drop(y); P.Drop(yy); P.Drop(up); P.Drop(down); P.Drop(r);
+  RETURN ok
+END OnEdwards;
+
+PROCEDURE Length(i: INTEGER): INTEGER;
+CONST All = "0 1 31 32 33 47 48 63 64 79 80 95 96 111 112 127 128 129 175 176 239 240 255 256 300 1023 1024 1025 2048 3000 ";
+VAR at: INTEGER;
+BEGIN at := 0; RETURN B.Number(B.Word(All, i), at) END Length;
+
+PROCEDURE Edwards;
+VAR line, change: STRING; key: P.Key; all, public, message, signature, seed, flipped: BYTES; at, i, k, size, accepted, theirs, bit: INTEGER;
+    ok: BOOLEAN;
+BEGIN
+  B.Open("public-ed25519/src/Cases.ob"); B.Table("published"); line := B.Row();
+  WHILE line # "" DO
+    key := P.Raw("ED25519", B.Data(line, 0), TRUE); B.Check((P.PublicOf(key) = B.Data(line, 1)) & (P.Sign(key, B.Data(line, 2)) = B.Data(line, 3)), line); P.Free(key);
+    line := B.Row()
+  END;
+  B.Table("theirs"); line := B.Row(); WHILE line # "" DO B.Check(Signed(B.Data(line, 0), B.Data(line, 1), B.Data(line, 2)), line); line := B.Row() END;
+  B.Table("rules"); line := B.Row(); accepted := 0; theirs := 0;
+  WHILE line # "" DO
+    ok := Signed(B.Data(line, 1), B.Data(line, 2), B.Data(line, 3)); IF ok THEN INC(theirs) END;
+    IF B.Word(line, 0) = "00" THEN INC(accepted); B.Check(ok, line) END; line := B.Row()
+  END;
+  B.Check((accepted > 0) & (theirs = B.Count("OpenSSL: ok.")), "the count that OpenSSL accepts, " + B.Num(theirs)); B.Close;
+
+  B.Open("public-ed25519-lengths/src/Cases.ob"); B.Table("seeded"); at := 0;
+  FOR i := 0 TO 29 DO
+    IF i = 0 THEN seed := H.Same(1, 1) + H.Same(0, 31) ELSIF i = 1 THEN seed := H.Same(255, 32) ELSE seed := Stream(898 + i, 32) END;
+    key := P.Raw("ED25519", seed, TRUE); size := Length(i); all := all + P.PublicOf(key) + P.Sign(key, Stream(i, size)); P.Free(key)
+  END;
+  B.Check(B.Data(B.Row(), 0) = O.Digest("sha256", all, 0), "seeded"); ASSERT(B.Row() = ""); B.Close;
+
+  B.Open("public-ed25519-bits/src/Cases.ob"); B.Table("test3"); line := B.Row(); public := B.Data(line, 0); message := B.Data(line, 1); signature := B.Data(line, 2);
+  B.Check(Signed(public, message, signature), line); ASSERT(B.Row() = ""); change := B.Quoted(B.Next("change* = "), 1); ASSERT(LEN(change) = 256);
+  FOR i := 0 TO 255 DO
+    k := i DIV 8; bit := LSL(1, i MOD 8); flipped := O.Cut(public, 0, k) + H.Same(ORD(BITS(public[k]) / BITS(bit)), 1) + O.Cut(public, k + 1, 31 - k);
+    B.Check(~Signed(flipped, message, signature) & (OnEdwards(flipped) = (change[i] = "S")), "bit " + B.Num(i))
+  END;
+  B.Close
+END Edwards;
+
+(* ---- ECDSA *)
+PROCEDURE Tagged*(tag: INTEGER; content: BYTES): BYTES;
+VAR size: BYTES;
+BEGIN
+  size := H.Same(LEN(content) MOD 256, 1);
+  IF LEN(content) > 255 THEN size := H.Same(82H, 1) + H.Same(LEN(content) DIV 256, 1) + size ELSIF LEN(content) > 127 THEN size := H.Same(81H, 1) + size END;
+  RETURN H.Same(tag, 1) + size + content
+END Tagged;
+
+(* The number without zeros in front, and one before a top bit that is set. *)
+PROCEDURE Sequence*(content: BYTES): BYTES;
+BEGIN RETURN Tagged(30H, content) END Sequence;
+
+PROCEDURE Natural*(data: BYTES): BYTES;
+VAR at: INTEGER; content: BYTES;
+BEGIN
+  at := 0; WHILE (at < LEN(data) - 1) & (data[at] = 0) DO INC(at) END; content := O.Cut(data, at, LEN(data) - at);
+  IF (LEN(content) = 0) OR (content[0] >= 128) THEN content := H.Same(0, 1) + content END;
+  RETURN Tagged(2, content)
+END Natural;
+
+PROCEDURE CurveKey(point: BYTES): P.Key;
+VAR name: STRING;
+BEGIN
+  IF LEN(point) <= 65 THEN name := "301306072a8648ce3d020106082a8648ce3d030107" ELSE name := "301006072a8648ce3d020106052b81040022" END;
+  RETURN P.Read(Sequence(B.Unhex(name) + Tagged(3, H.Same(0, 1) + point)), FALSE)
+END CurveKey;
+
+(* size is the bytes of a coordinate. A signature side by side must have twice as many. *)
+PROCEDURE ECDSA(point, digest, signature: BYTES; fixed: BOOLEAN): BOOLEAN;
+VAR key: P.Key; size: INTEGER; ok: BOOLEAN;
+BEGIN
+  size := LEN(point) DIV 2; key := CurveKey(point); ok := key # NIL;
+  IF ok & fixed THEN
+    ok := LEN(signature) = 2*size;
+    IF ok THEN signature := Sequence(Natural(O.Cut(signature, 0, size)) + Natural(O.Cut(signature, size, size))) END
+  END;
+  ok := ok & P.VerifyDigest(key, 0, digest, signature); IF key # NIL THEN P.Free(key) END;
+  RETURN ok
+END ECDSA;
+
+(* Public key, message or none for "sample", the signature in DER and side by side. *)
+PROCEDURE CurveRows(file, title: STRING; message, fixed: BOOLEAN);
+VAR line: STRING; point, digest: BYTES; at: INTEGER;
+BEGIN
+  B.Open(file); B.Table(title); line := B.Row();
+  WHILE line # "" DO
+    point := B.Data(line, 0); at := 1; IF message THEN digest := B.Data(line, 1); at := 2 ELSE digest := H.A("sample") END;
+    digest := Digest(digest, LEN(point) DIV 2); B.Check(ECDSA(point, digest, B.Data(line, at), FALSE), line);
+    IF fixed THEN B.Check(ECDSA(point, digest, B.Data(line, at + 1), TRUE), line) END; line := B.Row()
+  END
+END CurveRows;
+
+PROCEDURE CurveRules(file: STRING);
+VAR line: STRING; accepted: INTEGER;
+BEGIN
+  B.Open(file); B.Table("rules"); line := B.Row(); accepted := 0;
+  WHILE line # "" DO
+    IF B.Word(line, 0) = "00" THEN INC(accepted) END;
+    B.Check(ECDSA(B.Data(line, 2), B.Data(line, 3), B.Data(line, 4), B.Word(line, 1) = "02") = (B.Word(line, 0) = "00"), line); line := B.Row()
+  END;
+  B.Check(accepted > 20, "accepted rows"); B.Close
+END CurveRules;
+
+PROCEDURE Curves;
+VAR line: STRING; point: BYTES; key: P.Key;
+BEGIN
+  CurveRows("public-ecdsa/src/Cases.ob", "published", FALSE, FALSE);
+  B.Table("refused"); line := B.Row();
+  WHILE line # "" DO
+    (* OpenSSL also reads the other two forms, which start with 2, 3, 6 or 7, and the point at infinity, which is one byte 0. *)
+    point := B.Data(line, 0); key := NIL; IF LEN(point) > 0 THEN key := CurveKey(point) END;
+    IF key # NIL THEN B.Check((point[0] # 4) & ((point[0] # 0) OR (LEN(point) = 1)), line); P.Free(key) END; line := B.Row()
+  END;
+  B.Table("accepted"); line := B.Row(); WHILE line # "" DO key := CurveKey(B.Data(line, 0)); B.Check(key # NIL, line); P.Free(key); line := B.Row() END;
+  CurveRows("public-ecdsa/src/Cases.ob", "theirs", TRUE, TRUE);
+  CurveRows("public-ecdsa-theirs384/src/Cases.ob", "theirs", TRUE, TRUE); B.Close; CurveRules("public-ecdsa-rules256/src/Cases.ob"); CurveRules("public-ecdsa-rules384/src/Cases.ob");
+  CurveRows("public-ecdsa-bits256/src/Cases.ob", "table", FALSE, TRUE); B.Close; CurveRows("public-ecdsa-bits384/src/Cases.ob", "table", FALSE, TRUE); B.Close;
+  CurveRows("public-easy/src/Cases.ob", "p256", FALSE, TRUE); CurveRows("public-easy/src/Cases.ob", "p384", FALSE, TRUE)
+END Curves;
+
+(* ---- RSA. Schemes 1 to 3 are PKCS #1 v1.5 with SHA-256, SHA-384 and SHA-512, 4 to 6 the same for PSS. *)
+PROCEDURE RSAKey(line: STRING): P.Key;
+BEGIN RETURN P.Read(Sequence(B.Unhex("300d06092a864886f70d0101010500") + Tagged(3, H.Same(0, 1) + Sequence(Natural(B.Data(line, 0)) + Natural(B.Data(line, 1))))), FALSE) END RSAKey;
+
+PROCEDURE RSA(key: P.Key; scheme: INTEGER; digest, signature: BYTES): BOOLEAN;
+VAR padding: INTEGER;
+BEGIN IF scheme > 3 THEN padding := P.PSS ELSE padding := P.PKCS1 END; RETURN P.VerifyDigest(key, padding, digest, signature) END RSA;
+
+PROCEDURE Sample(scheme: INTEGER): BYTES;
+BEGIN RETURN Digest(H.A("sample"), 32 + (scheme - 1) MOD 3 * 16) END Sample;
+
+(* The rule of docs/PUBLIC-KEY.md: 2048 to 8192 bits, odd, an odd exponent from 65537 to 2^32 - 1, no zeros in front. *)
+PROCEDURE Usable*(n, e: BYTES): BOOLEAN;
+VAR value, i, bits, top: INTEGER;
+BEGIN
+  value := 0; FOR i := 0 TO LEN(e) - 1 DO IF value < 100000000H THEN value := value*256 + e[i] END END;
+  bits := 8*LEN(n); IF LEN(n) > 0 THEN top := n[0]; IF top = 0 THEN bits := 0 END; WHILE (bits > 0) & (top < 128) DO DEC(bits); top := 2*top END END;
+  RETURN (bits >= 2048) & (bits <= 8192) & ODD(n[LEN(n) - 1]) & (LEN(e) > 0) & (e[0] > 0) & ODD(value) & (value >= 65537) & (value < 100000000H)
+END Usable;
+
+PROCEDURE Moduli;
+VAR keys: ARRAY 7 OF P.Key; line: STRING; digest: BYTES; count, i, z, more: INTEGER; ok: BOOLEAN;
+BEGIN
+  B.Open("public-rsa/src/Cases.ob"); B.Table("keys"); count := 0; line := B.Row();
+  WHILE line # "" DO B.Check(Usable(B.Data(line, 0), B.Data(line, 1)), line); keys[count] := RSAKey(line); INC(count); line := B.Row() END; ASSERT(count = 7);
+  B.Table("good"); line := B.Row();
+  WHILE line # "" DO i := B.Data(line, 0)[0]; z := B.Data(line, 1)[0]; B.Check(RSA(keys[i], z, Sample(z), B.Data(line, 2)), line); line := B.Row() END;
+  B.Table("rules"); line := B.Row(); more := 0;
+  WHILE line # "" DO
+    ok := RSA(keys[B.Data(line, 1)[0]], B.Data(line, 2)[0], B.Data(line, 3), B.Data(line, 4));
+    IF B.Word(line, 0) = "00" THEN B.Check(ok, line) ELSIF ok THEN INC(more) END; line := B.Row()
+  END;
+  B.Say("public-rsa: OpenSSL accepts " + B.Num(more) + " signatures that this library refuses");
+  B.Table("refused"); line := B.Row(); WHILE line # "" DO B.Check(~Usable(B.Data(line, 0), B.Data(line, 1)), line); line := B.Row() END;
+  B.Table("accepted"); line := B.Row(); WHILE line # "" DO B.Check(Usable(B.Data(line, 0), B.Data(line, 1)), line); line := B.Row() END; B.Close;
+  FOR i := 0 TO 6 DO P.Free(keys[i]) END;
+  B.Open("public-rsa-bits/src/Cases.ob"); B.Table("table"); keys[0] := RSAKey(B.Row()); digest := Sample(1);
+  B.Check(RSA(keys[0], 1, digest, B.Data(B.Row(), 0)) & RSA(keys[0], 4, digest, B.Data(B.Row(), 0)), "table"); ASSERT(B.Row() = ""); P.Free(keys[0]); B.Close;
+  B.Open("public-rsa-easy/src/Cases.ob"); B.Table("table"); keys[0] := RSAKey(B.Row());
+  FOR i := 1 TO 6 DO B.Check(RSA(keys[0], i, Sample(i), B.Data(B.Row(), 0)), "scheme " + B.Num(i)) END; ASSERT(B.Row() = ""); P.Free(keys[0]); B.Close
+END Moduli;
+
+PROCEDURE Run*;
+BEGIN Fields; Agreements; Edwards; Curves; Moduli END Run;
+END Publics.

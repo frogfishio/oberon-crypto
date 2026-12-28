@@ -1,0 +1,12 @@
+MODULE Crypto.Internal.Entropy;
+
+(* Private to this package. The operating system's random source and nothing else.
+   Only programs that import a Random module link it. *)
+CONST Most* = 256; (* getentropy refuses more in one call. LIMITS.md#getentropy *)
+
+EXTERN "C" PROCEDURE getentropy(VAR data: ARRAY OF BYTE): INT32;
+
+(* Fill the whole block of at most Most bytes. After FALSE its content is undefined. *)
+PROCEDURE Fetch*(VAR block: ARRAY OF BYTE): BOOLEAN;
+BEGIN RETURN getentropy(block) = 0 END Fetch;
+END Crypto.Internal.Entropy.

@@ -1,0 +1,88 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE CheckBox;
+IMPORT Bytes, B := Crypto.Core.SecretBox, X := Crypto.ExplicitNonce.XChaCha20Poly1305, T := Common;
+
+VAR key: B.Key; ad: ARRAY 12 OF BYTE;
+
+(* A message made elsewhere, and every one-bit change of it. *)
+PROCEDURE Foreign;
+VAR sealed: ARRAY 60 OF BYTE; data, same: ARRAY 20 OF BYTE; large, other: ARRAY 30 OF BYTE; i: INTEGER; part: Bytes.Range;
+BEGIN
+  T.Put("ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529de806e9400c8b282377552af69b6df124ab52a7499d9c9b7a83296a4e7b04909b9aeac212"::bytes, sealed);
+  FOR i := 0 TO 19 DO data[i] := 85 END; same := data;
+  FOR i := 0 TO 8*LEN(sealed) - 1 DO
+    T.Flip(sealed, i); ASSERT(B.Open(key, sealed, ad, data) = B.NotAuthentic); T.Flip(sealed, i);
+    ASSERT(Bytes.Equal(data, same))
+  END;
+  FOR i := 0 TO 95 DO T.Flip(ad, i); ASSERT(B.Open(key, sealed, ad, data) = B.NotAuthentic); T.Flip(ad, i) END;
+  (* Cut at either end. *)
+  FOR i := 0 TO LEN(sealed) - 1 DO
+    part.start := 0; part.count := i; ASSERT(B.OpenRange(key, sealed, part, ad, data) = B.NotAuthentic);
+    part.start := LEN(sealed) - i; ASSERT(B.OpenRange(key, sealed, part, ad, data) = B.NotAuthentic)
+  END;
+  ASSERT(B.Open(key, sealed, ""::bytes, data) = B.NotAuthentic); ASSERT(Bytes.Equal(data, same));
+  ASSERT(B.NewKey(key) = B.Ok); ASSERT(B.Open(key, sealed, ad, data) = B.NotAuthentic);
+  part.start := 40; part.count := 32; ASSERT(B.LoadKeyRange(key, T.data, part) = B.Ok);
+  ASSERT(B.Open(key, sealed, ad, data) = B.Ok); FOR i := 0 TO 19 DO ASSERT(data[i] = T.data[i]) END;
+  large := other; ASSERT(B.Open(key, sealed, ad, large) = B.Ok);
+  FOR i := 0 TO 19 DO ASSERT(large[i] = T.data[i]) END; FOR i := 20 TO 29 DO ASSERT(large[i] = 0) END
+END Foreign;
+
+PROCEDURE Same(a, b: ARRAY OF BYTE; part: Bytes.Range): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := TRUE; FOR i := part.start TO part.start + part.count - 1 DO IF a[i] # b[i] THEN same := FALSE END END;
+  RETURN same
+END Same;
+
+PROCEDURE Trips;
+VAR sealed, second: ARRAY 400 OF BYTE; data: ARRAY 400 OF BYTE; part, all, some: Bytes.Range; n, i: INTEGER; x: X.Key; s: X.State;
+    nonce: X.Nonce; tag: X.Tag;
+BEGIN
+  some.start := 40; some.count := 32; ASSERT(X.LoadKeyRange(x, T.data, some) = X.Ok);
+  FOR n := 0 TO 200 DO
+    part.start := n; part.count := n; ASSERT(B.SealRange(key, T.data, part, ad, sealed) = B.Ok);
+    FOR i := n + B.Overhead TO 399 DO ASSERT(sealed[i] = second[i]) END;
+    all.start := 0; all.count := n + B.Overhead; ASSERT(B.OpenRange(key, sealed, all, ad, data) = B.Ok);
+    FOR i := 0 TO n - 1 DO ASSERT(data[i] = T.data[n + i]) END;
+    (* The same message again has another nonce, another text and another tag. *)
+    FOR i := 0 TO 399 DO second[i] := 0 END; ASSERT(B.SealRange(key, T.data, part, ad, second) = B.Ok);
+    some.start := 0; some.count := 24; ASSERT(~Same(sealed, second, some));
+    some.start := 24 + n; some.count := 16; ASSERT(~Same(sealed, second, some));
+    (* The format is the plain one. *)
+    FOR i := 0 TO 23 DO nonce[i] := second[i] END; FOR i := 0 TO 15 DO tag[i] := second[24 + n + i] END;
+    ASSERT(X.Open(s, x, nonce) = X.Ok); ASSERT(X.Associate(s, ad) = X.Ok);
+    part.start := 24; ASSERT(X.Decrypt(s, second, part, tag) = X.Ok);
+    FOR i := 0 TO n - 1 DO ASSERT(second[24 + i] = T.data[n + i]) END;
+    FOR i := 0 TO 399 DO sealed[i] := 0; second[i] := 0 END
+  END
+END Trips;
+
+PROCEDURE Refusals;
+VAR none, k: B.Key; sealed: ARRAY 60 OF BYTE; small: ARRAY 59 OF BYTE; data: ARRAY 20 OF BYTE; few: ARRAY 19 OF BYTE; part: Bytes.Range;
+    a, b: ARRAY 32 OF BYTE; i: INTEGER; bad: ARRAY 31 OF BYTE;
+BEGIN
+  ASSERT(B.Seal(none, data, ad, sealed) = B.InvalidKey); ASSERT(B.Open(none, sealed, ad, data) = B.InvalidKey);
+  ASSERT(B.SaveKey(none, a) = B.InvalidKey);
+  ASSERT(B.Seal(key, data, ad, small) = B.NoSpace); ASSERT(B.Seal(key, data, ad, sealed) = B.Ok);
+  ASSERT(B.Open(key, sealed, ad, few) = B.NoSpace);
+  part.start := 1; part.count := 20; ASSERT(B.SealRange(key, data, part, ad, sealed) = B.InvalidRange);
+  part.start := 20; part.count := 41; ASSERT(B.OpenRange(key, sealed, part, ad, data) = B.InvalidRange);
+  part.count := -1; ASSERT(B.OpenRange(key, sealed, part, ad, data) = B.InvalidRange);
+  FOR i := 0 TO 58 DO ASSERT(small[i] = 0) END; FOR i := 0 TO 18 DO ASSERT(few[i] = 0) END;
+  ASSERT(B.LoadKey(k, a) = B.InvalidKey); ASSERT(B.LoadKey(k, bad) = B.InvalidKey);
+  ASSERT(B.NewKey(k) = B.Ok); ASSERT(B.SaveKey(k, bad) = B.InvalidRange); ASSERT(B.SaveKey(k, a) = B.Ok);
+  ASSERT(B.Seal(k, data, ad, sealed) = B.Ok); ASSERT(B.LoadKey(none, a) = B.Ok); ASSERT(B.Open(none, sealed, ad, data) = B.Ok);
+  ASSERT(B.NewKey(k) = B.Ok); ASSERT(B.SaveKey(k, b) = B.Ok); ASSERT(~Bytes.Equal(a, b));
+  B.WipeKey(k); ASSERT(B.Seal(k, data, ad, sealed) = B.InvalidKey);
+  ASSERT(B.SaveKey(key, a) = B.Ok); FOR i := 0 TO 31 DO ASSERT(a[i] = T.data[40 + i]) END
+END Refusals;
+
+PROCEDURE Run*;
+VAR part: Bytes.Range; i: INTEGER;
+BEGIN
+  part.start := 40; part.count := 32; ASSERT(B.LoadKeyRange(key, T.data, part) = B.Ok);
+  FOR i := 0 TO 11 DO ad[i] := T.data[200 + i] END;
+  Foreign; Trips; Refusals
+END Run;
+END CheckBox.

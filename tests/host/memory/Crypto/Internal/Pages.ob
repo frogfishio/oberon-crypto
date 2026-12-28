@@ -1,0 +1,44 @@
+MODULE Crypto.Internal.Pages;
+
+(* The stand-in for tests, which runs out of memory when told to. It replaces the real module in a
+   private copy. *)
+CONST
+  Words* = 8192; MaxPages = 4096;
+  (* The most memory of one call, in KiB. *)
+  MaxKiB* = 262144;
+
+TYPE
+  Page* = POINTER TO RECORD word*: ARRAY Words OF INTEGER END;
+  Space* = RECORD count: INTEGER; page*: ARRAY MaxPages OF Page END;
+
+(* left counts the pages that nobody has given back. *)
+VAR calls*, left*, failAt: INTEGER;
+
+(* Refuse page number fail, counted from 1. Zero never refuses. *)
+PROCEDURE Script*(fail: INTEGER);
+BEGIN calls := 0; failAt := fail END Script;
+
+(* Zero and free every page. The system must not find secrets in memory it gives out again. *)
+PROCEDURE Release*(VAR s: Space);
+VAR i, j: INTEGER; p: Page;
+BEGIN
+  FOR i := 0 TO s.count - 1 DO
+    p := s.page[i]; FOR j := 0 TO Words - 1 DO p.word[j] := 0 END;
+    s.page[i] := NIL; FREE(p); DEC(left)
+  END;
+  s.count := 0
+END Release;
+
+(* kib is 1 through MaxKiB. On failure nothing stays allocated. *)
+PROCEDURE Allocate*(VAR s: Space; kib: INTEGER): BOOLEAN;
+VAR p: Page; ok: BOOLEAN;
+BEGIN
+  s.count := 0; ok := TRUE;
+  WHILE ok & (64*s.count < kib) DO
+    INC(calls); IF calls = failAt THEN p := NIL ELSE NEW(p) END; ok := p # NIL;
+    IF ok THEN s.page[s.count] := p; INC(s.count); INC(left) END
+  END;
+  IF ~ok THEN Release(s) END;
+  RETURN ok
+END Allocate;
+END Crypto.Internal.Pages.

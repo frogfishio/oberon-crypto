@@ -1,0 +1,109 @@
+MODULE Main;
+(* Key files that OpenSSL writes, and spoiled ones of every kind. *)
+IMPORT Bytes, K := Crypto.Core.Keys, Ed := Crypto.Core.Ed25519, X := Crypto.Core.X25519, KEM := Crypto.Core.MLKEM768, EC := Crypto.Core.ECDSA, R := Crypto.Core.RSA, Reader, T := Vectors, Cases;
+
+PROCEDURE Good;
+VAR kind: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; file: ARRAY 3200 OF BYTE; part: Bytes.Range; at, form, rows: INTEGER;
+BEGIN
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.public, at, kind, part.count) DO
+    T.Take(Cases.public, at, op);
+    FOR form := 1 TO 2 DO
+      ASSERT(T.Next(Cases.public, at, file, part.count));
+      ASSERT(K.KindOf(file, part) = 256*kind[0] + kind[1]); ASSERT(Reader.Read(op[0], file, part) = K.Ok); INC(rows)
+    END
+  END;
+  ASSERT(rows = 14)
+END Good;
+
+(* Reading gives the key and writing gives the file again. *)
+PROCEDURE Both;
+VAR seed, raw: ARRAY 32 OF BYTE; kind: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; der, der2: ARRAY K.Ed25519PublicDER OF BYTE; pem, pem2: ARRAY K.Ed25519PublicPEM OF BYTE;
+    der3, der4: ARRAY K.Ed25519PrivateDER OF BYTE; pem3, pem4: ARRAY K.Ed25519PrivatePEM OF BYTE; bad: ARRAY 45 OF BYTE; a, none: Ed.PrivateKey; b, void: X.PrivateKey; p, q: Ed.PublicKey; x, y: X.PublicKey;
+    at, secret, i: INTEGER; part: Bytes.Range;
+BEGIN
+  at := 0; secret := 0; T.Take(Cases.private, secret, seed);
+  T.Take(Cases.public, at, kind); T.Take(Cases.public, at, op); T.Take(Cases.public, at, der); T.Take(Cases.public, at, pem);
+  T.Take(Cases.private, secret, der3); T.Take(Cases.private, secret, pem3);
+  part.count := LEN(der3); ASSERT(K.ReadEd25519Private(der3, part, a) = K.Ok);
+  ASSERT(Ed.ExportPrivate(a, raw) = K.Ok); ASSERT(T.Same(raw, seed)); Ed.Wipe(a);
+  part.count := LEN(pem3); ASSERT(K.ReadEd25519Private(pem3, part, a) = K.Ok); ASSERT(Ed.ExportPrivate(a, raw) = K.Ok); ASSERT(T.Same(raw, seed));
+  ASSERT(K.WriteEd25519Private(a, der4) = K.Ok); ASSERT(T.Same(der4, der3)); ASSERT(K.WriteEd25519Private(a, pem4) = K.Ok); ASSERT(T.Same(pem4, pem3));
+  ASSERT(Ed.PublicOf(a, p) = K.Ok); ASSERT(K.WriteEd25519(p, der2) = K.Ok); ASSERT(T.Same(der2, der)); ASSERT(K.WriteEd25519(p, pem2) = K.Ok); ASSERT(T.Same(pem2, pem));
+  ASSERT(K.WriteEd25519(p, bad) = K.InvalidRange); ASSERT(K.WriteEd25519Private(a, bad) = K.InvalidRange); ASSERT(K.WriteEd25519Private(a, der2) = K.InvalidRange);
+  ASSERT(K.WriteEd25519(q, der2) = K.InvalidKey); ASSERT(K.WriteEd25519Private(none, der4) = K.InvalidKey); ASSERT(T.Same(der2, der) & T.Same(der4, der3));
+  T.Take(Cases.public, at, kind); T.Take(Cases.public, at, op); T.Take(Cases.public, at, der); T.Take(Cases.public, at, pem);
+  T.Take(Cases.private, secret, der3); T.Take(Cases.private, secret, pem3);
+  part.count := LEN(der3); ASSERT(K.ReadX25519Private(der3, part, b) = K.Ok);
+  ASSERT(X.ExportPrivate(b, raw) = K.Ok); ASSERT(T.Same(raw, seed)); X.Wipe(b);
+  part.count := LEN(pem3); ASSERT(K.ReadX25519Private(pem3, part, b) = K.Ok); ASSERT(X.ExportPrivate(b, raw) = K.Ok); ASSERT(T.Same(raw, seed));
+  ASSERT(K.WriteX25519Private(b, der4) = K.Ok); ASSERT(T.Same(der4, der3)); ASSERT(K.WriteX25519Private(b, pem4) = K.Ok); ASSERT(T.Same(pem4, pem3));
+  ASSERT(X.PublicOf(b, x) = K.Ok); ASSERT(K.WriteX25519(x, der2) = K.Ok); ASSERT(T.Same(der2, der)); ASSERT(K.WriteX25519(x, pem2) = K.Ok); ASSERT(T.Same(pem2, pem));
+  ASSERT(K.WriteX25519(x, bad) = K.InvalidRange); ASSERT(K.WriteX25519Private(b, bad) = K.InvalidRange);
+  ASSERT(K.WriteX25519(y, der2) = K.InvalidKey); ASSERT(K.WriteX25519Private(void, der4) = K.InvalidKey); ASSERT(T.Same(der2, der) & T.Same(der4, der3));
+  (* Every base64 character is written and read: 64 seeds of one repeated byte, but for the last. *)
+  FOR i := 0 TO 255 BY 4 DO
+    FOR at := 0 TO 31 DO seed[at] := i END; seed[31] := i + 1;
+    ASSERT(X.ImportPrivate(seed, b) = K.Ok); ASSERT(K.WriteX25519Private(b, pem4) = K.Ok);
+    part.count := LEN(pem4); ASSERT(K.ReadX25519Private(pem4, part, b) = K.Ok); ASSERT(X.ExportPrivate(b, raw) = K.Ok); ASSERT(T.Same(raw, seed))
+  END
+END Both;
+
+PROCEDURE Rules;
+VAR op, code: ARRAY 1 OF BYTE; file: ARRAY 3200 OF BYTE; part: Bytes.Range; at, count, i, accepted: INTEGER;
+BEGIN
+  at := 0; accepted := 0;
+  WHILE T.Next(Cases.rules, at, op, i) DO
+    T.Take(Cases.rules, at, code); ASSERT(T.Next(Cases.rules, at, file, part.count)); part.start := 0;
+    ASSERT(Reader.Read(op[0], file, part) = code[0]); IF code[0] = 0 THEN INC(accepted) END;
+    (* The same at the very end of an array, where reading too far would trap. *)
+    count := part.count; part.start := LEN(file) - count;
+    FOR i := count - 1 TO 0 BY -1 DO file[part.start + i] := file[i] END;
+    ASSERT(Reader.Read(op[0], file, part) = code[0])
+  END;
+  ASSERT(accepted > 40)
+END Rules;
+
+(* A range outside the array, and a key that is left alone when a file is refused. *)
+PROCEDURE Refusals;
+VAR file: ARRAY 100 OF BYTE; part: Bytes.Range; ed, ed2: Ed.PublicKey; x: X.PublicKey; ec: EC.PublicKey; rsa: R.PublicKey; a: Ed.PrivateKey; b: X.PrivateKey;
+    kind: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; der, der2: ARRAY K.Ed25519PublicDER OF BYTE; i, at: INTEGER;
+BEGIN
+  FOR i := 1 TO 6 DO
+    part.start := 90; part.count := 11; ASSERT(Reader.Read(i, file, part) = K.InvalidRange); part.start := -1; part.count := 5; ASSERT(Reader.Read(i, file, part) = K.InvalidRange);
+    part.start := 0; part.count := -1; ASSERT(Reader.Read(i, file, part) = K.InvalidRange)
+  END;
+  ASSERT(K.KindOf(file, part) = K.Unknown); part.count := 100; ASSERT(K.KindOf(file, part) = K.Unknown);
+  at := 0; T.Take(Cases.public, at, kind); T.Take(Cases.public, at, op); T.Take(Cases.public, at, der);
+  part.count := LEN(der); ASSERT(K.ReadEd25519(der, part, ed) = K.Ok);
+  der2 := der; FOR i := 12 TO 43 DO der2[i] := 0 END; ASSERT(K.ReadEd25519(der2, part, ed) = K.InvalidKey);
+  ASSERT(K.WriteEd25519(ed, der2) = K.Ok); ASSERT(T.Same(der, der2));
+  ASSERT(K.ReadX25519(der, part, x) = K.Unsupported); ASSERT(K.WriteX25519(x, der2) = K.InvalidKey);
+  ASSERT(K.ReadECDSA(der, part, ec) = K.Unsupported); ASSERT(EC.CurveOf(ec) = 0); ASSERT(K.ReadRSA(der, part, rsa) = K.Unsupported); ASSERT(R.BitsOf(rsa) = 0);
+  ASSERT(K.ReadEd25519Private(der, part, a) = K.Unsupported); ASSERT(Ed.PublicOf(a, ed2) = K.InvalidKey);
+  ASSERT(K.ReadX25519Private(der, part, b) = K.Unsupported); ASSERT(X.PublicOf(b, x) = K.InvalidKey)
+END Refusals;
+
+(* A private key of all zero is an array that nobody filled. It is refused, also out of a proper file, and the old key stays. *)
+PROCEDURE Blank;
+VAR ed: Ed.PrivateKey; x: X.PrivateKey; kem: KEM.PrivateKey; none, old, now: ARRAY 32 OF BYTE; seed, was, is: ARRAY 64 OF BYTE; file: ARRAY 48 OF BYTE; part: Bytes.Range; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO old[i] := 0 END; old[31] := 1; FOR i := 0 TO 63 DO was[i] := 0 END; was[63] := 128; (* one bit is enough *)
+  ASSERT((Ed.ImportPrivate(old, ed) = Ed.Ok) & (X.ImportPrivate(old, x) = X.Ok) & (KEM.ImportPrivate(was, kem) = KEM.Ok));
+  ASSERT(Ed.ImportPrivate(none, ed) = Ed.InvalidKey); (* a zero key of Ed25519 *)
+  ASSERT(X.ImportPrivate(none, x) = X.InvalidKey); (* a zero key of X25519 *)
+  ASSERT(KEM.ImportPrivate(seed, kem) = KEM.InvalidKey); (* a zero key of ML-KEM *)
+  part.start := 0; part.count := 48; ASSERT(K.WriteEd25519Private(ed, file) = K.Ok); FOR i := 16 TO 47 DO file[i] := 0 END;
+  ASSERT(K.ReadEd25519Private(file, part, ed) = K.InvalidKey); (* a zero key in a file of Ed25519 *)
+  ASSERT(K.WriteX25519Private(x, file) = K.Ok); FOR i := 16 TO 47 DO file[i] := 0 END;
+  ASSERT(K.ReadX25519Private(file, part, x) = K.InvalidKey); (* a zero key in a file of X25519 *)
+  ASSERT((Ed.ExportPrivate(ed, now) = Ed.Ok) & T.Same(now, old)); ASSERT((X.ExportPrivate(x, now) = X.Ok) & T.Same(now, old));
+  ASSERT((KEM.ExportPrivate(kem, is) = KEM.Ok) & T.Same(is, was))
+END Blank;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Good; Both; Rules; Refusals; Blank;
+  RETURN 0
+END main;
+END Main.

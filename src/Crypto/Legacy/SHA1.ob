@@ -1,0 +1,98 @@
+(** SHA-1 of FIPS 180-4. It is broken: anyone can make two messages with one digest.
+   It exists only for protocols that demand it, such as the WebSocket handshake.
+   Never use it for security. Crypto.Core.Legacy.SHA1 is the same without STRING and BYTES. *)
+MODULE Crypto.Legacy.SHA1;
+IMPORT Bytes, Core := Crypto.Core.Legacy.SHA1, M := Crypto.Internal.Managed;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = Core.Size;
+  (** The longest message, in bytes. *)
+  MaxBytes* = Core.MaxBytes;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = Core.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = Core.TooLarge;
+
+TYPE
+  (** A digest of SHA-1. It proves nothing: anyone can make two messages with the same one. *)
+  Digest* = Core.Digest;
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = Core.State;
+
+(** Begin a new message. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+BEGIN Core.Open(s) END Open;
+
+(** Add the UTF-8 bytes of text to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On
+   failure the state is unchanged. *)
+PROCEDURE UpdateText*(VAR s: State; text: STRING): INTEGER;
+VAR next: State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  next := s; at := 0;
+  REPEAT
+    M.NextText(text, at, block, part); status := Core.UpdateRange(next, block, part)
+  UNTIL (status # Ok) OR (at = LEN(text));
+  IF status = Ok THEN s := next END;
+  RETURN status
+END UpdateText;
+
+(** Add data to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure the state is
+   unchanged. *)
+PROCEDURE UpdateBytes*(VAR s: State; data: BYTES): INTEGER;
+VAR next: State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  next := s; at := 0;
+  REPEAT
+    M.NextBytes(data, at, block, part); status := Core.UpdateRange(next, block, part)
+  UNTIL (status # Ok) OR (at = LEN(data));
+  IF status = Ok THEN s := next END;
+  RETURN status
+END UpdateBytes;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.Update(s, data) END Update;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN Core.UpdateRange(s, data, part) END UpdateRange;
+
+(** Give the digest of the message and close the state. Closed when the state is not open, and digest is then unchanged. After a message
+   that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+BEGIN RETURN Core.Finish(s, digest) END Finish;
+
+(** The digest of the UTF-8 bytes of text. It cannot fail. *)
+PROCEDURE HashText*(text: STRING; VAR digest: Digest);
+VAR s: State;
+BEGIN
+  Open(s); ASSERT(UpdateText(s, text) = Ok); ASSERT(Finish(s, digest) = Ok)
+END HashText;
+
+(** The digest of data. It cannot fail. *)
+PROCEDURE HashBytes*(data: BYTES; VAR digest: Digest);
+VAR s: State;
+BEGIN
+  Open(s); ASSERT(UpdateBytes(s, data) = Ok); ASSERT(Finish(s, digest) = Ok)
+END HashBytes;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+BEGIN Core.Hash(data, digest) END Hash;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+BEGIN RETURN Core.HashRange(data, part, digest) END HashRange;
+
+(** The digest as text: lowercase hexadecimal, two digits a byte. *)
+PROCEDURE Hex*(digest: Digest): STRING;
+BEGIN RETURN M.Hex(digest) END Hex;
+END Crypto.Legacy.SHA1.

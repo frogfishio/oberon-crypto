@@ -1,0 +1,135 @@
+(* Messages made elsewhere: OpenSSL, through tests/tools/oracle. *)
+MODULE Main;
+IMPORT Bytes, M := Bytes.Managed, P := Crypto.PasswordBox, B := Crypto.SecretBox, F := Crypto.SealedFile, A := Crypto.Argon2id;
+
+VAR small: P.Cost;
+
+(* What the simple calls accept, with associated text. *)
+PROCEDURE OpenBytes(password: STRING; sealed: BYTES; associated: STRING; VAR data: BYTES): INTEGER;
+VAR most: P.Cost;
+BEGIN P.Limits(most); RETURN P.OpenBytesWith(password, sealed, associated, most, data) END OpenBytes;
+
+PROCEDURE OpenText(password: STRING; sealed: BYTES; associated: STRING; VAR text: STRING): INTEGER;
+VAR most: P.Cost;
+BEGIN P.Limits(most); RETURN P.OpenTextWith(password, sealed, associated, most, text) END OpenText;
+
+PROCEDURE OpenKey(password: STRING; sealed: BYTES; associated: STRING; VAR key: F.Key): INTEGER;
+VAR most: P.Cost;
+BEGIN P.Limits(most); RETURN P.OpenKeyWith(password, sealed, associated, most, key) END OpenKey;
+
+PROCEDURE FromHex(hex: STRING): BYTES;
+VAR data: ARRAY 1024 OF BYTE; value: BYTES; i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := ORD(hex[i]); IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + d ELSE data[i DIV 2] := d*16 END
+  END;
+  ASSERT(M.Freeze(data, LEN(hex) DIV 2, value) = M.Ok);
+  RETURN value
+END FromHex;
+
+(* The first count bytes of sealed, with the byte at changed to value. *)
+PROCEDURE Changed(sealed: BYTES; count, at, value: INTEGER): BYTES;
+VAR data: ARRAY 1024 OF BYTE; part: Bytes.Range; result: BYTES;
+BEGIN
+  part.start := 0; part.count := count; ASSERT(M.CopyFrom(sealed, part, data, 0));
+  IF at >= 0 THEN data[at] := value END;
+  ASSERT(M.Freeze(data, count, result) = M.Ok);
+  RETURN result
+END Changed;
+
+PROCEDURE Part(value: BYTES; start, count: INTEGER): BYTES;
+VAR data: ARRAY 64 OF BYTE; part: Bytes.Range; result: BYTES;
+BEGIN
+  part.start := start; part.count := count; ASSERT(M.CopyFrom(value, part, data, 0)); ASSERT(M.Freeze(data, count, result) = M.Ok);
+  RETURN result
+END Part;
+
+PROCEDURE Foreign;
+VAR text: STRING; data: BYTES; key: B.Key; secret: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  text := "before";
+  ASSERT(OpenText("open sesame", FromHex("010000004000000002019c52469571368f57f6391d16fa8874f5172071e0cbe01fe556f38e4a646b4b60b112bf572c64487f5bcf15ad1934aa7fff56e17020fb8fb1580590c509dc53cdaa3b489952d3529def5c70cb3e63308f31c8d63adb5c82785579933195"), "to: ann", text) = P.Ok); ASSERT(text = "hello");
+  ASSERT(OpenText("open sesame", FromHex("010000006400000001039c52469571368f57f6391d16fa8874f530e7a14def29c739f98c82c195c1368a04d595b79e77116d443bc90c6c17888eff56e17020fb8fb1580590c509dc53cdaa3b489952d3529d04ec3019e447ac5c7cb5f51c51ec9420"), "", text) = P.Ok); ASSERT(text = "");
+  ASSERT(OpenBytes("p\u{E9}\u{1F600}", FromHex("010000004000000001019c52469571368f57f6391d16fa8874f51ef6c4b2427e09cdc9196a17ab4fcbbe0cd59b9f3ae1830cf9eb38f66930fe29ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529dd80f9e5fcc09ab1d9626fcd4c8db2c64551545"), "\u{20AC}", data) = P.Ok); ASSERT(data = FromHex("6162ff"));
+  text := "before"; ASSERT(OpenText("p\u{E9}\u{1F600}", FromHex("010000004000000001019c52469571368f57f6391d16fa8874f51ef6c4b2427e09cdc9196a17ab4fcbbe0cd59b9f3ae1830cf9eb38f66930fe29ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529dd80f9e5fcc09ab1d9626fcd4c8db2c64551545"), "\u{20AC}", text) = P.NotText); ASSERT(text = "before");
+  (* The same with the default cost, and a key: the bytes 0 to 31. *)
+  ASSERT(OpenKey("open sesame", FromHex("010001000000000003049c52469571368f57f6391d16fa8874f56e2f23adf9155d3f6f4099cc138659c544fcb370c51c5c3ece0997bbc2764e0dff56e17020fb8fb1580590c509dc53cdaa3b489952d3529d595cbef0c770cc50bfba35205aa2a3cd90002990d96d389d2029146ab440ca24868cd53cb347d6ac9f9c853d6dd039a7"), "archive", key) = P.Ok);
+  ASSERT(B.SaveKey(key, secret) = B.Ok); FOR i := 0 TO 31 DO ASSERT(secret[i] = i) END;
+  (* The key and the tag are right, and only the check value is not. *)
+  ASSERT(OpenBytes("open sesame", FromHex("010000004000000002019c52469571368f57f6391d16fa8874f5ab338d7e5e8f3ee66874a63ab1c39311a864c7dbcae060e1f3bf090067a2e325ff56e17020fb8fb1580590c509dc53cdaa3b489952d3529def5c70cb3ed4525f8f6e2c9c31d4bdda78e6788a59"), "", data) = P.NotAuthentic)   (* fault password-box-check *)
+END Foreign;
+
+PROCEDURE Statuses;
+VAR sealed, other, data: BYTES; i, status, wrong, refused, cut: INTEGER; most: P.Cost; text: STRING;
+BEGIN
+  ASSERT(P.SealBytesWith("open sesame", BYTES("hello"::bytes), "note", small, sealed) = P.Ok); ASSERT(LEN(sealed) = 5 + P.Overhead);
+  ASSERT(P.SealBytesWith("open sesame", BYTES("hello"::bytes), "note", small, other) = P.Ok);
+  (* Another salt each time, so another key, check value and nonce. *)
+  ASSERT(Part(sealed, 10, 16) # Part(other, 10, 16)); ASSERT(Part(sealed, 26, 32) # Part(other, 26, 32)); ASSERT(Part(sealed, 58, 24) # Part(other, 58, 24));
+  data := BYTES("before"::bytes);
+  ASSERT(OpenBytes("Open sesame", sealed, "note", data) = P.NotAuthentic); ASSERT(OpenBytes("open sesame", sealed, "", data) = P.NotAuthentic);
+  ASSERT(OpenBytes("", sealed, "note", data) = P.InvalidKey);
+  (* The first byte gives another version, the next nine another cost. Everything behind is refused with one answer. *)
+  wrong := 0; refused := 0;
+  FOR i := 0 TO LEN(sealed) - 1 DO
+    status := OpenBytes("open sesame", Changed(sealed, LEN(sealed), i, (sealed[i] + 1) MOD 256), "note", data);
+    IF i = 0 THEN ASSERT(status = P.Unsupported)
+    ELSIF i < 10 THEN ASSERT((status = P.NotAuthentic) OR (status = P.TooLarge) OR (status = P.Syntax)); INC(refused)
+    ELSE ASSERT(status = P.NotAuthentic); INC(wrong) END
+  END;
+  ASSERT((wrong = LEN(sealed) - 10) & (refused = 9));
+  (* Every length. An empty message still has its Overhead bytes. *)
+  FOR cut := 0 TO LEN(sealed) - 1 DO
+    status := OpenBytes("open sesame", Changed(sealed, cut, -1, 0), "note", data);
+    IF cut < P.Overhead THEN ASSERT(status = P.Syntax) ELSE ASSERT(status = P.NotAuthentic) END
+  END;
+  ASSERT(OpenBytes("open sesame", sealed + BYTES("0"::bytes), "note", data) = P.NotAuthentic);
+  ASSERT(data = BYTES("before"::bytes));
+  (* The version alone decides, whatever the length. *)
+  ASSERT(OpenBytes("open sesame", FromHex("02"), "", data) = P.Unsupported);
+  (* A cost that no Argon2id has. *)
+  ASSERT(OpenBytes("open sesame", Changed(sealed, LEN(sealed), 9, 0), "note", data) = P.Syntax);
+  ASSERT(OpenBytes("open sesame", Changed(sealed, LEN(sealed), 8, 0), "note", data) = P.Syntax);
+  (* More than most: passes, lanes and memory, each just over and just within. *)
+  most := small; ASSERT(P.OpenBytesWith("open sesame", sealed, "note", most, data) = P.Ok); ASSERT(data = BYTES("hello"::bytes));
+  most := small; DEC(most.passes); ASSERT(P.OpenBytesWith("open sesame", sealed, "note", most, data) = P.TooLarge);   (* fault password-box-work *)
+  most := small; DEC(most.lanes); ASSERT(P.OpenBytesWith("open sesame", sealed, "note", most, data) = P.TooLarge);   (* fault password-box-lanes *)
+  most := small; DEC(most.memory); most.passes := 1000; ASSERT(P.OpenBytesWith("open sesame", sealed, "note", most, data) = P.TooLarge);   (* fault password-box-memory *)
+  (* Numbers that no caller should give end in an answer, not in an overflow. *)
+  most.memory := 7FFFFFFFFFFFFFFFH; most.passes := 7FFFFFFFFFFFFFFFH; most.lanes := 7FFFFFFFFFFFFFFFH; ASSERT(P.OpenBytesWith("open sesame", sealed, "note", most, data) = P.Ok);
+  most.memory := -7FFFFFFFFFFFFFFFH; most.passes := -7FFFFFFFFFFFFFFFH; ASSERT(P.OpenBytesWith("open sesame", sealed, "note", most, data) = P.TooLarge);
+  other := sealed; text := "before";
+  ASSERT(P.SealText("", "hello", other) = P.InvalidKey);
+  most := small; most.lanes := 0; ASSERT(P.SealBytesWith("open sesame", data, "", most, other) = P.InvalidRange);
+  most := small; most.memory := A.MaxMemory + 1; ASSERT(P.SealBytesWith("open sesame", data, "", most, other) = P.TooLarge); ASSERT(other = sealed);
+  ASSERT(OpenText("open sesame", sealed, "note", text) = P.Ok); ASSERT(text = "hello")
+END Statuses;
+
+(* The calls without a cost: 64 MiB, 3 passes, 4 lanes stand in front. *)
+PROCEDURE Usual;
+VAR sealed, piece, file, data: BYTES; text: STRING; key, again: F.Key; s: F.State; most: P.Cost;
+BEGIN
+  ASSERT(P.SealText("correct horse battery", "gr\u{FC}n", sealed) = P.Ok);
+  ASSERT(Part(sealed, 0, 10) = FromHex("01000100000000000304"));   (* fault password-box-default *)
+  ASSERT(P.OpenText("correct horse battery", sealed, text) = P.Ok); ASSERT(text = "gr\u{FC}n");
+  (* A file: the locked key in front, then what SealedFile gives. *)
+  ASSERT(F.NewKey(key) = F.Ok); ASSERT(P.SealKey("correct horse battery", key, sealed) = P.Ok); ASSERT((LEN(sealed) = P.KeyBytes) & (P.KeyBytes = 130));
+  ASSERT(F.StartSealing(s, key, file) = F.Ok); ASSERT(F.Add(s, BYTES("the file"::bytes), piece) = F.Ok); file := file + piece; ASSERT(F.Finish(s, piece) = F.Ok); file := file + piece;
+  ASSERT(P.OpenKey("correct horse battery", sealed, again) = P.Ok);
+  ASSERT(F.StartOpening(s, again) = F.Ok); ASSERT(F.Add(s, file, piece) = F.Ok); data := piece; ASSERT(F.Finish(s, piece) = F.Ok); ASSERT(data + piece = BYTES("the file"::bytes));
+  (* Not a key: another length. On failure the old key stays. *)
+  ASSERT(P.OpenKey("correct horse battery", sealed + BYTES("0"::bytes), again) = P.Syntax);   (* fault password-box-length *)
+  ASSERT(P.OpenKey("correct horse", sealed, again) = P.NotAuthentic); ASSERT(OpenKey("correct horse battery", sealed, "file", again) = P.NotAuthentic);
+  ASSERT(F.StartOpening(s, again) = F.Ok); ASSERT(F.Add(s, file, piece) = F.Ok);
+  F.WipeKey(key); ASSERT(P.SealKey("correct horse battery", key, sealed) = P.InvalidKey);
+  P.Limits(most); ASSERT((most.memory = 262144) & (most.passes = 3) & (most.lanes = 64))
+END Usual;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  small.memory := 64; small.passes := 2; small.lanes := 1;
+  Foreign; Statuses; Usual;
+  RETURN 0
+END main;
+END Main.

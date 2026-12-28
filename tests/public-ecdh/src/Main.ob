@@ -1,0 +1,164 @@
+MODULE Main;
+(* The heap-free core of ECDH on P-256 and P-384 against RFC 5903, OpenSSL and hostile points. *)
+IMPORT SYSTEM, X := Crypto.Core.ECDH, T := Vectors, Cases;
+
+(* One row, through the interface. The arrays have the lengths of one curve. *)
+PROCEDURE Row(k, own, other, want: ARRAY OF BYTE; VAR point, back, secret: ARRAY OF BYTE);
+VAR key: X.PrivateKey; public, peer: X.PublicKey;
+BEGIN
+  ASSERT(X.ImportPrivate(k, key) = X.Ok); ASSERT(X.ExportPrivate(key, back) = X.Ok); ASSERT(T.Same(back, k));
+  ASSERT(X.PublicOf(key, public) = X.Ok); ASSERT(X.CurveOf(public) = 8*LEN(k)); ASSERT(X.SizeOf(public) = LEN(own));
+  ASSERT(X.ExportPublic(public, point) = X.Ok); ASSERT(T.Same(point, own));
+  ASSERT(X.ImportPublic(other, peer) = X.Ok); ASSERT(X.ExportPublic(peer, point) = X.Ok); ASSERT(T.Same(point, other));
+  ASSERT(X.Agree(key, peer, secret) = X.Ok); ASSERT(T.Same(secret, want))
+END Row;
+
+(* TRUE while there is a row. The first word is as long as a private key on its curve. *)
+PROCEDURE Take(table: ARRAY OF BYTE; VAR at: INTEGER): BOOLEAN;
+VAR first, k, want, back, secret: ARRAY 48 OF BYTE; own, other, point: ARRAY 97 OF BYTE;
+    k2, want2, back2, secret2: ARRAY 32 OF BYTE; own2, other2, point2: ARRAY 65 OF BYTE; count, start: INTEGER; more: BOOLEAN;
+BEGIN
+  start := at; more := T.Next(table, at, first, count);
+  IF more THEN
+    at := start;
+    IF count = 32 THEN
+      T.Take(table, at, k2); T.Take(table, at, own2); T.Take(table, at, other2); T.Take(table, at, want2);
+      Row(k2, own2, other2, want2, point2, back2, secret2)
+    ELSE
+      T.Take(table, at, k); T.Take(table, at, own); T.Take(table, at, other); T.Take(table, at, want);
+      Row(k, own, other, want, point, back, secret)
+    END
+  END;
+  RETURN more
+END Take;
+
+PROCEDURE Table(table: ARRAY OF BYTE; rows: INTEGER);
+VAR at, n: INTEGER;
+BEGIN
+  at := 0; n := 0;
+  WHILE Take(table, at) DO INC(n) END;
+  ASSERT(n = rows)
+END Table;
+
+(* The first size bytes of data as a public key. *)
+PROCEDURE Import(data: ARRAY OF BYTE; size: INTEGER; VAR key: X.PublicKey): INTEGER;
+VAR status: INTEGER;
+
+  PROCEDURE Try(VAR exact: ARRAY OF BYTE);
+  VAR i: INTEGER;
+  BEGIN
+    FOR i := 0 TO LEN(exact) - 1 DO exact[i] := data[i] END; status := X.ImportPublic(exact, key)
+  END Try;
+
+  PROCEDURE Sizes;
+  VAR a: ARRAY 1 OF BYTE; b: ARRAY 33 OF BYTE; c: ARRAY 49 OF BYTE; d: ARRAY 64 OF BYTE; e: ARRAY 65 OF BYTE;
+      f: ARRAY 66 OF BYTE; g: ARRAY 96 OF BYTE; h: ARRAY 97 OF BYTE; i: ARRAY 98 OF BYTE;
+  BEGIN
+    IF size = 0 THEN status := X.ImportPublic(""::bytes, key)
+    ELSIF size = 1 THEN Try(a) ELSIF size = 33 THEN Try(b) ELSIF size = 49 THEN Try(c)
+    ELSIF size = 64 THEN Try(d) ELSIF size = 65 THEN Try(e) ELSIF size = 66 THEN Try(f)
+    ELSIF size = 96 THEN Try(g) ELSIF size = 97 THEN Try(h) ELSE ASSERT(size = 98); Try(i) END
+  END Sizes;
+
+BEGIN Sizes; RETURN status END Import;
+
+(* No hostile point becomes a key, and the old key stays. *)
+PROCEDURE Hostile;
+VAR data: ARRAY 98 OF BYTE; point, back: ARRAY 97 OF BYTE; key: X.PublicKey; at, size, rows: INTEGER;
+BEGIN
+  at := 0; T.Take("04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"::bytes, at, point);
+  ASSERT(X.ImportPublic(point, key) = X.Ok); at := 0; rows := 0;
+  WHILE T.Next(Cases.refused, at, data, size) DO
+    ASSERT(Import(data, size, key) = X.InvalidKey); INC(rows)
+  END;
+  ASSERT(rows = 42); ASSERT(X.ExportPublic(key, back) = X.Ok); ASSERT(T.Same(back, point))
+END Hostile;
+
+(* The point with x = 0 is on the curve. With the private key 1 the secret would be all zeros. *)
+PROCEDURE Zero(VAR k, k2, secret, want, point: ARRAY OF BYTE; VAR at: INTEGER);
+VAR key: X.PrivateKey; peer: X.PublicKey; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(k) - 1 DO k[i] := 0; k2[i] := 0; secret[i] := 85; want[i] := 85 END;
+  k[LEN(k) - 1] := 1; k2[LEN(k) - 1] := 2; T.Take(Cases.zero, at, point);
+  ASSERT(X.ImportPrivate(k, key) = X.Ok); ASSERT(X.ImportPublic(point, peer) = X.Ok);
+  ASSERT(X.Agree(key, peer, secret) = X.InvalidKey); ASSERT(T.Same(secret, want));
+  ASSERT(X.ImportPrivate(k2, key) = X.Ok); ASSERT(X.Agree(key, peer, secret) = X.Ok); ASSERT(~T.Same(secret, want))
+END Zero;
+
+PROCEDURE Zeros;
+VAR k, k2, s, w: ARRAY 32 OF BYTE; p: ARRAY 65 OF BYTE; kk, kk2, ss, ww: ARRAY 48 OF BYTE; pp: ARRAY 97 OF BYTE; at: INTEGER;
+BEGIN at := 0; Zero(k, k2, s, w, p, at); Zero(kk, kk2, ss, ww, pp, at) END Zeros;
+
+(* 0, the group order and what lies above are no private keys, and the old key stays. *)
+PROCEDURE Scalars(order: ARRAY OF BYTE; VAR k, good, back: ARRAY OF BYTE);
+VAR key: X.PrivateKey; at, i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(k) - 1 DO k[i] := 0; good[i] := i + 1 END;
+  ASSERT(X.ImportPrivate(good, key) = X.Ok);
+  ASSERT(X.ImportPrivate(k, key) = X.InvalidKey);   (* 0 *)
+  at := 0; T.Take(order, at, k); ASSERT(X.ImportPrivate(k, key) = X.InvalidKey);
+  k[LEN(k) - 1] := k[LEN(k) - 1] + 1; ASSERT(X.ImportPrivate(k, key) = X.InvalidKey);
+  k[LEN(k) - 1] := k[LEN(k) - 1] - 2;
+  ASSERT(X.ExportPrivate(key, back) = X.Ok); ASSERT(T.Same(back, good));
+  ASSERT(X.ImportPrivate(k, key) = X.Ok);
+  FOR i := 0 TO LEN(k) - 1 DO k[i] := 255 END; ASSERT(X.ImportPrivate(k, key) = X.InvalidKey)
+END Scalars;
+
+(* Every byte of a wiped key, also those no interface shows. *)
+PROCEDURE Gone(VAR key: X.PrivateKey);
+VAR i: INTEGER; b: BYTE;
+BEGIN
+  FOR i := 0 TO SYSTEM.SIZE(X.PrivateKey) - 1 DO
+    SYSTEM.GET(SYSTEM.OFFSET(SYSTEM.ADR(key), i), b); ASSERT(b = 0)
+  END
+END Gone;
+
+PROCEDURE Refusals;
+VAR a, empty: X.PrivateKey; p, q, none: X.PublicKey; short: X.Secret256; long: X.Secret384; odd: ARRAY 33 OF BYTE;
+    point: ARRAY 65 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO short[i] := 85 END; FOR i := 0 TO 47 DO long[i] := 85 END;
+  ASSERT(X.Generate(X.P256, a) = X.Ok); ASSERT(X.PublicOf(a, p) = X.Ok);
+  ASSERT(X.Generate(0, a) = X.InvalidRange); ASSERT(X.Generate(521, a) = X.InvalidRange);
+  (* A key that was never set. *)
+  ASSERT(X.PublicOf(empty, q) = X.InvalidKey); ASSERT(X.CurveOf(q) = 0); ASSERT(X.SizeOf(none) = 0);
+  ASSERT(X.Agree(empty, p, short) = X.InvalidKey); ASSERT(X.Agree(a, none, short) = X.InvalidKey); ASSERT(X.Agree(empty, none, short) = X.InvalidKey);
+  ASSERT(X.ExportPrivate(empty, short) = X.InvalidKey); ASSERT(X.ExportPublic(none, point) = X.InvalidKey);
+  (* Wrong lengths. *)
+  ASSERT(X.ImportPrivate(odd, a) = X.InvalidKey); ASSERT(X.ImportPrivate(""::bytes, a) = X.InvalidKey);
+  ASSERT(X.ExportPrivate(a, long) = X.InvalidRange); ASSERT(X.ExportPublic(p, odd) = X.InvalidRange);
+  ASSERT(X.Agree(a, p, long) = X.InvalidRange); ASSERT(X.Agree(a, p, odd) = X.InvalidRange);
+  (* The two keys on different curves. *)
+  ASSERT(X.Generate(X.P384, empty) = X.Ok); ASSERT(X.PublicOf(empty, q) = X.Ok);
+  ASSERT(X.Agree(a, q, short) = X.InvalidKey); ASSERT(X.Agree(empty, p, long) = X.InvalidKey);
+  FOR i := 0 TO 31 DO ASSERT(short[i] = 85) END; FOR i := 0 TO 47 DO ASSERT(long[i] = 85) END;
+  (* A key on one curve may be replaced by one on the other. *)
+  FOR i := 0 TO 31 DO short[i] := 7 END; ASSERT(X.ImportPrivate(short, empty) = X.Ok);
+  X.Wipe(a); Gone(a); X.Wipe(empty); Gone(empty);
+  ASSERT(X.Agree(a, p, short) = X.InvalidKey)
+END Refusals;
+
+PROCEDURE Generated(curve: INTEGER; VAR s, t, x, y: ARRAY OF BYTE);
+VAR a, b: X.PrivateKey; p, q: X.PublicKey;
+BEGIN
+  ASSERT(X.Generate(curve, a) = X.Ok); ASSERT(X.Generate(curve, b) = X.Ok);
+  ASSERT(X.ExportPrivate(a, x) = X.Ok); ASSERT(X.ExportPrivate(b, y) = X.Ok); ASSERT(~T.Same(x, y));
+  ASSERT(X.ImportPrivate(x, a) = X.Ok);
+  ASSERT(X.PublicOf(a, p) = X.Ok); ASSERT(X.PublicOf(b, q) = X.Ok);
+  ASSERT(X.Agree(a, q, s) = X.Ok); ASSERT(X.Agree(b, p, t) = X.Ok); ASSERT(T.Same(s, t))
+END Generated;
+
+PROCEDURE Pairs;
+VAR s, t, x, y: ARRAY 32 OF BYTE; ss, tt, xx, yy: ARRAY 48 OF BYTE;
+BEGIN
+  Generated(X.P256, s, t, x, y); Generated(X.P384, ss, tt, xx, yy);
+  Scalars("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"::bytes, s, t, x);
+  Scalars("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"::bytes, ss, tt, xx)
+END Pairs;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Table(Cases.published, 4); Table(Cases.more, 40); Hostile; Zeros; Pairs; Refusals;
+  RETURN 0
+END main;
+END Main.

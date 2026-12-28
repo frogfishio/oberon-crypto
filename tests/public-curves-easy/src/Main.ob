@@ -1,0 +1,54 @@
+MODULE Main;
+(* Signing with Crypto.ECDSA and key agreement with Crypto.ECDH, the STRING and BYTES layer. *)
+IMPORT S := Crypto.ECDSA, H := Crypto.ECDH, SHA256 := Crypto.SHA256, T := Vectors;
+
+PROCEDURE Signing;
+VAR key, new, none: S.PrivateKey; public, other: S.PublicKey; d, back: ARRAY 32 OF BYTE; digest: SHA256.Digest; want: ARRAY 64 OF BYTE;
+    word: ARRAY 6 OF BYTE; der, fixed, again, sample, raw: BYTES; at: INTEGER;
+BEGIN
+  (* RFC 6979, A.2.5, "sample" with SHA-256. *)
+  at := 0; T.Take("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"::bytes, at, d);
+  at := 0; T.Take("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"::bytes, at, want);
+  word := "sample"::bytes; sample := BYTES(word);
+  ASSERT(S.ImportPrivate(d, key) = S.Ok); ASSERT(S.PublicOf(key, public) = S.Ok);
+  ASSERT(S.SignText(key, "sample", S.Fixed, fixed) = S.Ok); ASSERT(fixed = BYTES(want));
+  ASSERT(S.SignBytes(key, sample, S.Fixed, again) = S.Ok); ASSERT(again = fixed);
+  ASSERT(S.Sign(key, word, S.Fixed, again) = S.Ok); ASSERT(again = fixed);
+  SHA256.HashText("sample", digest); ASSERT(S.SignDigest(key, digest, S.Fixed, again) = S.Ok); ASSERT(again = fixed);
+  ASSERT(S.SignText(key, "sample", S.DER, der) = S.Ok); ASSERT(LEN(der) = 72);
+  ASSERT(S.VerifyText(public, "sample", der, S.DER) = S.Ok); ASSERT(S.VerifyText(public, "sample", fixed, S.Fixed) = S.Ok);
+  ASSERT(S.VerifyText(public, "Sample", der, S.DER) = S.NotAuthentic);
+  (* A refusal leaves the old signature. *)
+  ASSERT(S.SignText(none, "sample", S.DER, der) = S.InvalidKey); ASSERT(S.SignText(key, "sample", 0, der) = S.InvalidRange);
+  ASSERT(S.SignDigest(key, word, S.DER, der) = S.InvalidRange); ASSERT(LEN(der) = 72);
+  (* A new key, and one that went through its bytes. *)
+  ASSERT((S.Generate(S.P384, new) = S.Unsupported) & (S.Generate(0, new) = S.InvalidRange));
+  ASSERT(S.Generate(S.P256, new) = S.Ok); ASSERT(S.PublicOf(new, other) = S.Ok); ASSERT(S.SignText(new, "", S.DER, again) = S.Ok);
+  ASSERT(S.VerifyText(other, "", again, S.DER) = S.Ok); ASSERT(S.VerifyText(public, "", again, S.DER) = S.NotAuthentic);
+  ASSERT(S.ExportPrivate(key, back) = S.Ok); ASSERT(T.Same(back, d)); ASSERT(S.ExportPublic(other, raw) = S.Ok); ASSERT(LEN(raw) = 65);
+  S.Wipe(key); ASSERT(S.SignText(key, "sample", S.DER, der) = S.InvalidKey); ASSERT(S.PublicOf(key, public) = S.InvalidKey)
+END Signing;
+
+PROCEDURE Agreement(curve, size: INTEGER; VAR s, t, data: ARRAY OF BYTE);
+VAR a, b, c: H.PrivateKey; p, q, r: H.PublicKey; raw, back, none: BYTES; i: INTEGER;
+BEGIN
+  ASSERT(H.Generate(curve, a) = H.Ok); ASSERT(H.Generate(curve, b) = H.Ok);
+  ASSERT(H.PublicOf(a, p) = H.Ok); ASSERT(H.PublicOf(b, q) = H.Ok); ASSERT(H.CurveOf(p) = curve);
+  (* What goes over the line. *)
+  ASSERT(H.ExportPublic(p, raw) = H.Ok); ASSERT(LEN(raw) = size); ASSERT(H.ImportPublic(raw, r) = H.Ok);
+  ASSERT(H.ExportPublic(r, back) = H.Ok); ASSERT(back = raw);
+  ASSERT(H.Agree(a, q, s) = H.Ok); ASSERT(H.Agree(b, r, t) = H.Ok); ASSERT(T.Same(s, t));
+  ASSERT(H.ImportPublic(raw + raw, r) = H.InvalidKey); ASSERT(H.ImportPublic(none, r) = H.InvalidKey);
+  ASSERT(H.ExportPublic(r, back) = H.Ok); ASSERT(back = raw);
+  ASSERT(H.ExportPrivate(b, data) = H.Ok); H.Wipe(b); ASSERT(H.Agree(b, p, t) = H.InvalidKey);
+  ASSERT(H.ImportPrivate(data, c) = H.Ok); H.WipeSecret(t); FOR i := 0 TO LEN(t) - 1 DO ASSERT(t[i] = 0) END;
+  ASSERT(H.Agree(c, p, t) = H.Ok); ASSERT(T.Same(s, t))
+END Agreement;
+
+PROCEDURE main(): INTEGER;
+VAR s, t, k: H.Secret256; ss, tt, kk: H.Secret384;
+BEGIN
+  Signing; Agreement(H.P256, 65, s, t, k); Agreement(H.P384, 97, ss, tt, kk);
+  RETURN 0
+END main;
+END Main.

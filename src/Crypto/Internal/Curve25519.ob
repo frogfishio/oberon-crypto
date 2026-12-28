@@ -1,0 +1,54 @@
+MODULE Crypto.Internal.Curve25519;
+
+(* Private to this package. The field of 2^255 - 19 and the Montgomery ladder of RFC 7748.
+   The ladder takes the same steps and memory accesses for every scalar and every u. *)
+IMPORT F := Crypto.Internal.FieldPrime, L := Crypto.Internal.FieldLimbs;
+
+CONST Size* = 32; (* LIMITS.md#x25519-and-ed25519 *)
+
+(* Written once by the module body. *)
+VAR p*: F.Field; a24: F.Element;
+
+(* r := value, for a public value from 0 through 2^31 - 1. *)
+PROCEDURE Small*(value: INTEGER; VAR r: F.Element);
+VAR data: ARRAY Size OF BYTE; i, ignored: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO data[i] := ASR(value, 8*i) MOD 256 END; (* LIMITS.md#x25519-and-ed25519 *)
+  ignored := F.Load(p, data, 0, TRUE, r)
+END Small;
+
+(* result := the X25519 function of RFC 7748, section 5. The scalar is clamped here, the top bit of
+   u is ignored and a u of p or more is reduced, as the RFC demands. *)
+PROCEDURE Ladder*(scalar, u: ARRAY OF BYTE; VAR result: ARRAY OF BYTE);
+VAR k: ARRAY Size OF BYTE; x1, x2, z2, x3, z3, a, aa, b, bb, e, c, d, da, cb: F.Element;
+    i, bit, swap, ignored: INTEGER;
+BEGIN
+  FOR i := 0 TO Size - 1 DO k[i] := u[i] END;
+  k[31] := L.And(k[31], 127);
+  ignored := F.Load(p, k, 0, TRUE, x1);
+  FOR i := 0 TO Size - 1 DO k[i] := scalar[i] END;
+  k[0] := L.And(k[0], 248); k[31] := L.Or(L.And(k[31], 127), 64);
+  x2 := p.one; x3 := x1; z3 := p.one; swap := 0;
+  FOR i := 254 TO 0 BY -1 DO
+    bit := L.And(ASR(k[i DIV 8], i MOD 8), 1);
+    swap := L.Xor(swap, bit);
+    F.Swap(p, swap, x2, x3); F.Swap(p, swap, z2, z3); swap := bit;
+    F.Add(p, x2, z2, a); F.Square(p, a, aa);
+    F.Sub(p, x2, z2, b); F.Square(p, b, bb);
+    F.Sub(p, aa, bb, e);
+    F.Add(p, x3, z3, c); F.Sub(p, x3, z3, d);
+    F.Mul(p, d, a, da); F.Mul(p, c, b, cb);
+    F.Add(p, da, cb, x3); F.Square(p, x3, x3);
+    F.Sub(p, da, cb, z3); F.Square(p, z3, z3); F.Mul(p, x1, z3, z3);
+    F.Mul(p, aa, bb, x2);
+    F.Mul(p, a24, e, z2); F.Add(p, aa, z2, z2); F.Mul(p, e, z2, z2)
+  END;
+  F.Swap(p, swap, x2, x3); F.Swap(p, swap, z2, z3);
+  F.Invert(p, z2, z2); F.Mul(p, x2, z2, x2);
+  F.Store(p, x2, TRUE, result, 0)
+END Ladder;
+
+BEGIN
+  F.Open(p, "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed"::bytes);
+  Small(121665, a24)
+END Crypto.Internal.Curve25519.

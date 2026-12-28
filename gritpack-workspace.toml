@@ -1,0 +1,229 @@
+schema = 2
+
+[resolution]
+workspace = "prefer-compatible"
+
+[[members]]
+path = "."
+adapter = "native"
+role = "publishable"
+
+[[members]]
+path = "examples"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/constant-time"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/equal"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/file-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/file"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/mac-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/mac"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/modes-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/modes"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/overlap"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/password-box"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/password"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-constant-time"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-curves-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdh"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdsa-bits256"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdsa-bits384"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdsa-rules256"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdsa-rules384"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdsa-theirs384"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ecdsa"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ed25519-bits"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ed25519-lengths"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-ed25519"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-field"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-hybrid-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-hybrid"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-keys-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-keys-hostile"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-keys"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-mlkem-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-mlkem"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-rsa-bits"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-rsa-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-rsa"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-sign"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/public-x25519"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/random"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/seal-easy"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/seal"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/stack"
+adapter = "native"
+role = "tooling"

@@ -1,0 +1,177 @@
+(** scrypt of RFC 7914, to read old data. For anything new use Crypto.Password or Crypto.Argon2id.
+   scrypt reads memory at places that depend on the password. That is its design, and it means that a
+   program sharing the processor's cache might learn something. *)
+MODULE Crypto.Scrypt;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, H := Crypto.HMAC256, P := Crypto.Internal.Pages, W := Crypto.Internal.Words,
+  M := Crypto.Internal.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The largest block, called r in the RFC. *)
+  MaxBlock* = 32; (* LIMITS.md#work-for-passwords *)
+  (* The limits: KiB of memory, and KiB for all lanes together. *)
+  (** The most memory of one call, in KiB. A cost that asks for more is TooLarge. *)
+  MaxMemory* = P.MaxKiB;
+  (** The most memory for all lanes together, in KiB, so that a cost from outside cannot keep the program busy for long. *)
+  MaxWork* = 1048576; (* LIMITS.md#work-for-passwords *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The system does not give the memory that this cost asks for. *)
+  NoMemory* = C.NoMemory;
+  Room = 32*MaxBlock; Low = 100000000H; (* LIMITS.md#work-for-passwords *)
+
+TYPE
+  (** N, a power of two, r and p of the RFC: n, block and lanes. It takes n*block/8 KiB. *)
+  Cost* = RECORD n*, block*, lanes*: INTEGER END;
+  Mixed = ARRAY Room OF INTEGER;
+  Words = ARRAY 16 OF INTEGER; (* LIMITS.md#scrypt *)
+  Work = RECORD x, y: Mixed; v, t: Words; space: P.Space END;
+
+(** Whether this cost is allowed: Ok, InvalidRange when it is impossible, or TooLarge when it is over the limits. Nothing is allocated
+   before this test. *)
+PROCEDURE Check*(cost: Cost): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (cost.n < 2) OR (BITS(cost.n) * BITS(cost.n - 1) # {}) OR (cost.block < 1) OR (cost.lanes < 1) THEN status := InvalidRange (* LIMITS.md#scrypt *)
+  ELSIF (cost.block > MaxBlock) OR (cost.n > 8*MaxMemory DIV cost.block) (* LIMITS.md#work-for-passwords *)
+    OR (cost.lanes > 8*MaxWork DIV (cost.n*cost.block)) THEN status := TooLarge (* LIMITS.md#work-for-passwords *)
+  ELSE status := Ok END;
+  RETURN status
+END Check;
+
+PROCEDURE Quarter(VAR v: Words; a, b, c, d: INTEGER);
+BEGIN
+  v[b] := W.Xor(v[b], SYSTEM.ROR32(SYSTEM.ADD32(v[a], v[d]), 25)); v[c] := W.Xor(v[c], SYSTEM.ROR32(SYSTEM.ADD32(v[b], v[a]), 23));
+  v[d] := W.Xor(v[d], SYSTEM.ROR32(SYSTEM.ADD32(v[c], v[b]), 19)); v[a] := W.Xor(v[a], SYSTEM.ROR32(SYSTEM.ADD32(v[d], v[c]), 14))
+END Quarter;
+
+(* Salsa20/8 of w.v in place. *)
+PROCEDURE Salsa(VAR w: Work);
+VAR i: INTEGER;
+BEGIN
+  w.t := w.v;
+  FOR i := 1 TO 4 DO (* LIMITS.md#scrypt *)
+    Quarter(w.v, 0, 4, 8, 12); Quarter(w.v, 5, 9, 13, 1); Quarter(w.v, 10, 14, 2, 6); Quarter(w.v, 15, 3, 7, 11);
+    Quarter(w.v, 0, 1, 2, 3); Quarter(w.v, 5, 6, 7, 4); Quarter(w.v, 10, 11, 8, 9); Quarter(w.v, 15, 12, 13, 14)
+  END;
+  FOR i := 0 TO 15 DO w.v[i] := SYSTEM.ADD32(w.v[i], w.t[i]) END (* LIMITS.md#scrypt *)
+END Salsa;
+
+(* The block mix of 2r pieces of 16 words. *)
+PROCEDURE Mix(VAR w: Work; block: INTEGER);
+VAR i, j, to: INTEGER;
+BEGIN
+  FOR j := 0 TO 15 DO w.v[j] := w.x[32*block - 16 + j] END; (* LIMITS.md#scrypt *)
+  FOR i := 0 TO 2*block - 1 DO (* LIMITS.md#scrypt *)
+    FOR j := 0 TO 15 DO w.v[j] := W.Xor(w.v[j], w.x[16*i + j]) END; (* LIMITS.md#scrypt *)
+    Salsa(w);
+    to := 16*(i DIV 2 + i MOD 2*block);
+    FOR j := 0 TO 15 DO w.y[to + j] := w.v[j] END (* LIMITS.md#scrypt *)
+  END;
+  FOR i := 0 TO 32*block - 1 DO w.x[i] := w.y[i] END (* LIMITS.md#scrypt *)
+END Mix;
+
+(* Two 32-bit words share one word of memory. *)
+PROCEDURE Fill(VAR w: Work; cost: Cost);
+VAR i, j, at, size, word: INTEGER;
+BEGIN
+  size := 16*cost.block;
+  FOR i := 0 TO cost.n - 1 DO
+    FOR j := 0 TO size - 1 DO
+      at := i*size + j;
+      w.space.page[at DIV P.Words].word[at MOD P.Words] := ORD(BITS(w.x[2*j]) + BITS(LSL(w.x[2*j + 1], 32)))
+    END;
+    Mix(w, cost.block)
+  END;
+  FOR i := 0 TO cost.n - 1 DO
+    at := w.x[32*cost.block - 16] MOD cost.n*size;
+    FOR j := 0 TO size - 1 DO
+      word := w.space.page[(at + j) DIV P.Words].word[(at + j) MOD P.Words];
+      w.x[2*j] := W.Xor(w.x[2*j], W.And(word, Low - 1)); w.x[2*j + 1] := W.Xor(w.x[2*j + 1], W.Shift64(word, 32))
+    END;
+    Mix(w, cost.block)
+  END
+END Fill;
+
+(* One block of PBKDF2 with a single round. s has taken in the salt. *)
+PROCEDURE Block(VAR s: H.State; number: INTEGER; VAR tag: H.Tag);
+VAR data: ARRAY 4 OF BYTE; i: INTEGER; (* LIMITS.md#scrypt *)
+BEGIN
+  FOR i := 0 TO 3 DO data[i] := ASR(number, 24 - 8*i) MOD 256 END; (* LIMITS.md#scrypt *)
+  ASSERT((H.Update(s, data) = H.Ok) & (H.Finish(s, tag) = H.Ok))
+END Block;
+
+PROCEDURE Run(k: H.Key; salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR w: Work; first, second, fork: H.State; tag: H.Tag; piece: ARRAY 4 OF BYTE; lane, i, j, status: INTEGER; (* LIMITS.md#scrypt *)
+BEGIN
+  IF P.Allocate(w.space, (cost.n*cost.block + 7) DIV 8) THEN
+    ASSERT((H.Open(first, k) = H.Ok) & (H.Update(first, salt) = H.Ok) & (H.Open(second, k) = H.Ok));
+    FOR lane := 0 TO cost.lanes - 1 DO
+      FOR i := 0 TO 32*cost.block - 1 DO (* LIMITS.md#scrypt *)
+        IF i MOD 8 = 0 THEN fork := first; Block(fork, 4*cost.block*lane + i DIV 8 + 1, tag) END;
+        j := 4*(i MOD 8); w.x[i] := ((tag[j + 3]*256 + tag[j + 2])*256 + tag[j + 1])*256 + tag[j]
+      END;
+      Fill(w, cost);
+      FOR i := 0 TO 32*cost.block - 1 DO (* LIMITS.md#scrypt *)
+        FOR j := 0 TO 3 DO piece[j] := ASR(w.x[i], 8*j) MOD 256 END; ASSERT(H.Update(second, piece) = H.Ok) (* LIMITS.md#scrypt *)
+      END
+    END;
+    FOR i := 0 TO LEN(output) - 1 DO
+      IF i MOD H.Size = 0 THEN fork := second; Block(fork, i DIV H.Size + 1, tag) END;
+      output[i] := tag[i MOD H.Size]
+    END;
+    P.Release(w.space); H.Wipe(first); H.Wipe(second); H.Wipe(fork); SYSTEM.WIPE(tag); SYSTEM.WIPE(piece);
+    SYSTEM.FILL(SYSTEM.ADR(w.x), 0, SYSTEM.SIZE(Mixed)); SYSTEM.FILL(SYSTEM.ADR(w.y), 0, SYSTEM.SIZE(Mixed));
+    SYSTEM.FILL(SYSTEM.ADR(w.v), 0, SYSTEM.SIZE(Words)); SYSTEM.FILL(SYSTEM.ADR(w.t), 0, SYSTEM.SIZE(Words));
+    status := Ok
+  ELSE status := NoMemory END;
+  RETURN status
+END Run;
+
+PROCEDURE DeriveWork(password: STRING; salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H.Key; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  status := Check(cost);
+  IF status = Ok THEN
+    at := 0; M.NextText(password, at, block, part);
+    IF at = LEN(password) THEN status := H.LoadShortKey(k, block, part) ELSE status := H.LoadKeyText(k, password) END;
+    SYSTEM.WIPE(block)
+  END;
+  IF status = Ok THEN status := Run(k, salt, cost, output); H.WipeKey(k) END;
+  RETURN status
+END DeriveWork;
+
+(** Fill output from the UTF-8 bytes of password. InvalidKey for an empty password, InvalidRange or TooLarge for a cost that Check
+   refuses, NoMemory when the system does not give the memory. On failure output is unchanged. *)
+PROCEDURE Derive*(password: STRING; salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password: STRING; salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := DeriveWork; IF Scrub.never THEN work := Derive END;
+  status := work(password, salt, cost, output); Scrub.Deep;
+  RETURN status
+END Derive;
+
+PROCEDURE DeriveArrayWork(password, salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR k: H.Key; part: Bytes.Range; status: INTEGER;
+BEGIN
+  status := Check(cost); part.start := 0; part.count := LEN(password);
+  IF status = Ok THEN status := H.LoadShortKey(k, password, part) END;
+  IF status = Ok THEN status := Run(k, salt, cost, output); H.WipeKey(k) END;
+  RETURN status
+END DeriveArrayWork;
+
+(** Derive with the password in an array, which you can wipe. output may be the same array as password or salt. KEEP THE ORDER: with
+   these two exchanged the result is Ok and another key. *)
+PROCEDURE DeriveArray*(password, salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(password, salt: ARRAY OF BYTE; cost: Cost; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := DeriveArrayWork; IF Scrub.never THEN work := DeriveArray END;
+  status := work(password, salt, cost, output); Scrub.Deep;
+  RETURN status
+END DeriveArray;
+END Crypto.Scrypt.

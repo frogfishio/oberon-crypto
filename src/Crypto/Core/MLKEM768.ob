@@ -1,0 +1,233 @@
+(** Key encapsulation of FIPS 203 with ML-KEM-768. The heap-free core of Crypto.MLKEM768.
+   One side sends its public key, the other encapsulates with it and sends back the ciphertext, and both have a secret.
+   No branch, address or division depends on a private key, a secret or a message.
+   The README tells under "How it is checked" what this does not promise. *)
+MODULE Crypto.Core.MLKEM768;
+IMPORT SYSTEM, C := Crypto.Core, I := Crypto.Internal.Input, Random := Crypto.Core.Random, Scrub := Crypto.Internal.Scrub, K := Crypto.Internal.LatticeKEM;
+
+CONST
+  Rank = 3;
+  (** The bytes of an exported public key. *)
+  PublicSize* = 384*Rank + 32; (* LIMITS.md#ml-kem *)
+  (** The bytes of a private key as a seed, the form to store. *)
+  SeedSize* = 64; (* LIMITS.md#ml-kem *)
+  (** The bytes of an expanded private key. *)
+  ExpandedSize* = 768*Rank + 96; (* LIMITS.md#ml-kem *)
+  (** The bytes of a ciphertext. *)
+  CiphertextSize* = 1088; (* LIMITS.md#ml-kem *)
+  (** The bytes of the secret. *)
+  SecretSize* = 32; (* LIMITS.md#ml-kem *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** It is proper, but of a kind or version that this library does not have. *)
+  Unsupported* = C.Unsupported;
+  (* How a private key was made. 0 is not set. *)
+  Seeded = 1; Bare = 2;
+
+TYPE
+  (** The key that opens. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as well. *)
+  PrivateKey* = RECORD seed: ARRAY SeedSize OF BYTE; expanded: ARRAY ExpandedSize OF BYTE; made: BYTE END;
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = RECORD data: ARRAY PublicSize OF BYTE; set: BYTE END;
+  (** What both sides then share. Make keys from it, for example with Crypto.HKDF, then zero it with Crypto.Core.Wipe.Array. *)
+  Secret* = K.Block;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN SYSTEM.WIPE(key.seed); SYSTEM.WIPE(key.expanded); key.made := 0 END Wipe;
+
+PROCEDURE ImportPrivateWork(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF (LEN(data) # SeedSize) OR I.Blank(data) THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO SeedSize - 1 DO key.seed[i] := data[i] END;
+    K.Derive(key.seed, key.expanded); key.made := Seeded; status := Ok
+  END;
+  RETURN status
+END ImportPrivateWork;
+
+(** Take the seed of SeedSize bytes, called d and z in the standard. InvalidKey for any other length, and for all zero, which is an array
+   that nobody filled. On failure key is unchanged. Wipe your array after the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := ImportPrivateWork; IF Scrub.never THEN work := ImportPrivate END;
+  status := work(data, key); Scrub.Deep;
+  RETURN status
+END ImportPrivate;
+
+PROCEDURE ExportPrivateWork(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF (key.made # Seeded) & (key.made # Bare) THEN status := InvalidKey
+  ELSIF key.made = Bare THEN status := Unsupported
+  ELSIF LEN(data) # SeedSize THEN status := InvalidRange
+  ELSE FOR i := 0 TO SeedSize - 1 DO data[i] := key.seed[i] END; status := Ok END;
+  RETURN status
+END ExportPrivateWork;
+
+(** Write the seed. data must have SeedSize elements, otherwise InvalidRange. InvalidKey when the key is not set, Unsupported for a key
+   that came in expanded, whose seed is not known. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := ExportPrivateWork; IF Scrub.never THEN work := ExportPrivate END;
+  status := work(key, data); Scrub.Stack;
+  RETURN status
+END ExportPrivate;
+
+PROCEDURE ImportExpandedWork(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR public: ARRAY PublicSize OF BYTE; ciphertext: ARRAY CiphertextSize OF BYTE; i, status: INTEGER;
+BEGIN
+  IF LEN(data) # ExpandedSize THEN status := InvalidKey
+  ELSIF K.Wrong(data, public, ciphertext) # 0 THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO ExpandedSize - 1 DO key.expanded[i] := data[i] END;
+    SYSTEM.WIPE(key.seed); key.made := Bare; status := Ok
+  END;
+  SYSTEM.WIPE(public); SYSTEM.WIPE(ciphertext);
+  RETURN status
+END ImportExpandedWork;
+
+(** Take the expanded private key of the standard, dk. Prefer the seed: it is shorter, and it cannot be inconsistent. InvalidKey for a
+   wrong length, numbers out of range, a wrong hash, or halves that do not belong together. On failure key is unchanged. *)
+PROCEDURE ImportExpanded*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := ImportExpandedWork; IF Scrub.never THEN work := ImportExpanded END;
+  status := work(data, key); Scrub.Deep;
+  RETURN status
+END ImportExpanded;
+
+PROCEDURE ExportExpandedWork(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF (key.made # Seeded) & (key.made # Bare) THEN status := InvalidKey
+  ELSIF LEN(data) # ExpandedSize THEN status := InvalidRange
+  ELSE FOR i := 0 TO ExpandedSize - 1 DO data[i] := key.expanded[i] END; status := Ok END;
+  RETURN status
+END ExportExpandedWork;
+
+(** Write the expanded private key of the standard, dk. data must have ExpandedSize elements, otherwise InvalidRange. InvalidKey when the
+   key is not set. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportExpanded*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := ExportExpandedWork; IF Scrub.never THEN work := ExportExpanded END;
+  status := work(key, data); Scrub.Stack;
+  RETURN status
+END ExportExpanded;
+
+PROCEDURE GenerateWork(VAR key: PrivateKey): INTEGER;
+VAR seed: ARRAY SeedSize OF BYTE; status: INTEGER;
+BEGIN
+  status := Random.Fill(seed);
+  IF status = Ok THEN status := ImportPrivate(seed, key) END;
+  SYSTEM.WIPE(seed);
+  RETURN status
+END GenerateWork;
+
+(** Make a new key from the operating system's random source. Unavailable when it gives nothing, and key is then unchanged. *)
+PROCEDURE Generate*(VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := GenerateWork; IF Scrub.never THEN work := Generate END;
+  status := work(key); Scrub.Deep;
+  RETURN status
+END Generate;
+
+PROCEDURE PublicOfWork(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF (key.made # Seeded) & (key.made # Bare) THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO PublicSize - 1 DO public.data[i] := key.expanded[384*Rank + i] END;
+    public.set := 1; status := Ok
+  END;
+  RETURN status
+END PublicOfWork;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN
+  work := PublicOfWork; IF Scrub.never THEN work := PublicOf END;
+  status := work(key, public); Scrub.Stack;
+  RETURN status
+END PublicOf;
+
+(** Take the bytes that a peer sent. InvalidKey for a wrong length or a number that is not below 3329. On failure key is unchanged. *)
+PROCEDURE ImportPublic*(data: ARRAY OF BYTE; VAR key: PublicKey): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF LEN(data) # PublicSize THEN status := InvalidKey
+  ELSIF K.Outside(data, 0, Rank) # 0 THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO PublicSize - 1 DO key.data[i] := data[i] END;
+    key.set := 1; status := Ok
+  END;
+  RETURN status
+END ImportPublic;
+
+(** Write the public key. data must have PublicSize elements, otherwise InvalidRange. InvalidKey when the key is not set. On failure data
+   is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF key.set # 1 THEN status := InvalidKey
+  ELSIF LEN(data) # PublicSize THEN status := InvalidRange
+  ELSE FOR i := 0 TO PublicSize - 1 DO data[i] := key.data[i] END; status := Ok END;
+  RETURN status
+END ExportPublic;
+
+PROCEDURE EncapsulateWork(peer: PublicKey; VAR secret: Secret; VAR ciphertext: ARRAY OF BYTE): INTEGER;
+VAR message: K.Block; status: INTEGER;
+BEGIN
+  IF peer.set # 1 THEN status := InvalidKey
+  ELSIF LEN(ciphertext) # CiphertextSize THEN status := InvalidRange
+  ELSE
+    status := Random.Fill(message);
+    IF status = Ok THEN K.Seal(peer.data, message, secret, ciphertext) END;
+    SYSTEM.WIPE(message)
+  END;
+  RETURN status
+END EncapsulateWork;
+
+(** Make a new secret, and the ciphertext that carries it to the owner of the public key. ciphertext must have CiphertextSize elements,
+   otherwise InvalidRange. InvalidKey when peer is not set, Unavailable without random bytes. On failure nothing changes. It does not
+   tell who the peer is: his public key has to come from a source you trust, or be signed. *)
+PROCEDURE Encapsulate*(peer: PublicKey; VAR secret: Secret; VAR ciphertext: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(peer: PublicKey; VAR secret: Secret; VAR ciphertext: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := EncapsulateWork; IF Scrub.never THEN work := Encapsulate END;
+  status := work(peer, secret, ciphertext); Scrub.Deep;
+  RETURN status
+END Encapsulate;
+
+PROCEDURE DecapsulateWork(key: PrivateKey; ciphertext: ARRAY OF BYTE; VAR secret: Secret): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (key.made # Seeded) & (key.made # Bare) THEN status := InvalidKey
+  ELSIF LEN(ciphertext) # CiphertextSize THEN status := InvalidRange
+  ELSE K.Unseal(key.expanded, ciphertext, secret); status := Ok END;
+  RETURN status
+END DecapsulateWork;
+
+(** The secret that the ciphertext carries. OK DOES NOT MEAN THAT BOTH SIDES AGREE: a damaged or foreign ciphertext gives Ok and a secret
+   that nobody else has. Only the next message, encrypted or authenticated with a key made from the secret, proves that both have the
+   same. InvalidRange when the ciphertext has a wrong length, InvalidKey when the key is not set. On failure secret is unchanged. *)
+PROCEDURE Decapsulate*(key: PrivateKey; ciphertext: ARRAY OF BYTE; VAR secret: Secret): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; ciphertext: ARRAY OF BYTE; VAR secret: Secret): INTEGER;
+BEGIN
+  work := DecapsulateWork; IF Scrub.never THEN work := Decapsulate END;
+  status := work(key, ciphertext, secret); Scrub.Deep;
+  RETURN status
+END Decapsulate;
+END Crypto.Core.MLKEM768.

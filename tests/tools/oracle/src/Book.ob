@@ -1,0 +1,187 @@
+MODULE Book;
+
+(* A test's source, and which of its hexadecimal constants a second program has made again. *)
+IMPORT B := Bytes.Managed, Text, IO, IO.Console, IO.Files;
+
+CONST
+  Least = 32;   (* digits, from which on a constant must be accounted for *)
+  Mark3 = "\"\"\"";
+
+VAR name: STRING; source: ARRAY 700000 OF BYTE; known: ARRAY 700000 OF BOOLEAN; size, cursor, first: INTEGER; missing*, files*, made*: INTEGER;
+
+PROCEDURE Say*(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Say;
+
+PROCEDURE Num*(value: INTEGER): STRING;
+VAR out: STRING;
+BEGIN
+  out := ""; REPEAT out := STR(CHR(48 + value MOD 10)) + out; value := value DIV 10 UNTIL value = 0;
+  RETURN out
+END Num;
+
+PROCEDURE Hex*(data: BYTES): STRING;
+CONST Digits = "0123456789abcdef";
+VAR out: STRING; i: INTEGER;
+BEGIN
+  out := ""; FOR i := 0 TO LEN(data) - 1 DO out := out + (STR(Digits[data[i] DIV 16]) + STR(Digits[data[i] MOD 16])) END;
+  RETURN out
+END Hex;
+
+PROCEDURE IsHex(c: INTEGER): BOOLEAN;
+BEGIN RETURN (c >= 48) & (c <= 57) OR (c >= 97) & (c <= 102) END IsHex;
+
+PROCEDURE Open*(path: STRING);
+VAR data: BYTES; report: Files.Report; i: INTEGER;
+BEGIN
+  ASSERT(Files.ReadAll(path, LEN(source), data, report) = IO.Ok); IF name # path THEN INC(files) END; name := path; size := LEN(data); cursor := 0;
+  FOR i := 0 TO size - 1 DO source[i] := data[i]; known[i] := FALSE END;
+  cursor := 0
+END Open;
+
+(* Every place where this value stands as a whole constant is accounted for. *)
+PROCEDURE Mark*(hex: STRING): BOOLEAN;
+VAR at, i, count: INTEGER; found, same: BOOLEAN;
+BEGIN
+  found := FALSE; count := LEN(hex);
+  FOR at := 1 TO size - count - 1 DO
+    IF (source[at] = ORD(hex[0])) & ~IsHex(source[at-1]) & ~IsHex(source[at + count]) THEN
+      same := TRUE; i := 0;
+      WHILE same & (i < count) DO same := source[at + i] = ORD(hex[i]); INC(i) END;
+      IF same THEN found := TRUE; FOR i := at TO at + count - 1 DO known[i] := TRUE END END
+    END
+  END;
+  RETURN found
+END Mark;
+
+
+(* The characters of text from start up to stop, which is not among them. *)
+PROCEDURE Part*(text: STRING; start, stop: INTEGER): STRING;
+VAR part: STRING;
+BEGIN ASSERT(Text.Substr(text, start, stop - start, part)); RETURN part END Part;
+
+PROCEDURE StartsWith(line, word: STRING): BOOLEAN;
+BEGIN RETURN Text.StartsWith(line, word) END StartsWith;
+
+(* The next line that starts with this word, without the spaces before it. It is "" at the end of the file. *)
+PROCEDURE Next*(word: STRING): STRING;
+VAR line: STRING; piece: ARRAY 8192 OF BYTE; value: BYTES; count, errorAt: INTEGER; read: BOOLEAN;
+BEGIN
+  line := ""; read := FALSE;
+  WHILE (cursor < size) & ~(read & StartsWith(line, word)) DO
+    WHILE (cursor < size) & (source[cursor] <= 32) DO INC(cursor) END; count := 0; first := cursor;
+    WHILE (cursor < size) & (source[cursor] # 10) DO
+      IF count < LEN(piece) THEN piece[count] := source[cursor]; INC(count) END; INC(cursor)
+    END;
+    ASSERT(B.Freeze(piece, count, value) = B.Ok); ASSERT(Text.Decode(value, line, errorAt) = 0); read := TRUE
+  END;
+  IF ~StartsWith(line, word) THEN line := "" END;
+  RETURN line
+END Next;
+
+(* What stands between this many quotation marks and the next one: 1 is the first text of the line. *)
+PROCEDURE Quoted*(line: STRING; mark: INTEGER): STRING;
+VAR at, start: INTEGER;
+BEGIN
+  at := 0; WHILE mark > 0 DO IF line[at] = "\"" THEN DEC(mark) END; INC(at) END;
+  start := at; WHILE line[at] # "\"" DO INC(at) END;
+  RETURN Part(line, start, at)
+END Quoted;
+
+(* The next number of the line from at, which moves behind it. *)
+PROCEDURE Number*(line: STRING; VAR at: INTEGER): INTEGER;
+VAR value: INTEGER;
+BEGIN
+  WHILE (line[at] < "0") OR (line[at] > "9") DO INC(at) END; value := 0;
+  WHILE (at < LEN(line)) & (line[at] >= "0") & (line[at] <= "9") DO value := value*10 + (ORD(line[at]) - 48); INC(at) END;
+  RETURN value
+END Number;
+
+PROCEDURE Unhex*(hex: STRING): BYTES;
+VAR out: BYTES; one: ARRAY 1 OF BYTE; i, d, value: INTEGER;
+BEGIN
+  value := 0;
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := ORD(hex[i]); IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END; ASSERT((d >= 0) & (d < 16)); value := value*16 + d;
+    IF ODD(i) THEN one[0] := value; out := out + BYTES(one); value := 0 END
+  END;
+  RETURN out
+END Unhex;
+
+(* This value must be in the file. *)
+PROCEDURE Want*(value: BYTES);
+BEGIN
+  INC(made);
+  IF ~Mark(Hex(value)) THEN INC(missing); Say(name + ": not there: " + Hex(value)) END
+END Want;
+
+(* The rows of a table of the public-key tests. Each one read counts as accounted for: who reads it checks it. *)
+PROCEDURE Table*(title: STRING);
+VAR line: STRING;
+BEGIN cursor := 0; line := Next(title + "* = " + Mark3); ASSERT(line # "") END Table;
+
+PROCEDURE Row*(): STRING;
+VAR line: STRING; i: INTEGER;
+BEGIN
+  line := Next(""); INC(made); FOR i := first TO cursor - 1 DO known[i] := TRUE END;
+  IF StartsWith(line, Mark3) THEN line := ""; DEC(made) END;
+  RETURN line
+END Row;
+
+(* Word number n of a row, from 0. *)
+PROCEDURE Word*(line: STRING; n: INTEGER): STRING;
+VAR at, start: INTEGER;
+BEGIN
+  at := 0;
+  WHILE n > 0 DO WHILE line[at] # " " DO INC(at) END; INC(at); DEC(n) END;
+  start := at; WHILE (at < LEN(line)) & (line[at] # " ") DO INC(at) END;
+  RETURN Part(line, start, at)
+END Word;
+
+(* The bytes of that word. "-" is none. *)
+PROCEDURE Data*(line: STRING; n: INTEGER): BYTES;
+VAR word: STRING;
+BEGIN word := Word(line, n); IF word = "-" THEN word := "" END; RETURN Unhex(word) END Data;
+
+(* How often the text stands in the file. *)
+PROCEDURE Count*(word: STRING): INTEGER;
+VAR at, i, count: INTEGER;
+BEGIN
+  count := 0;
+  FOR at := 0 TO size - LEN(word) DO
+    i := 0; WHILE (i < LEN(word)) & (source[at + i] = ORD(word[i])) DO INC(i) END; IF i = LEN(word) THEN INC(count) END
+  END;
+  RETURN count
+END Count;
+
+PROCEDURE Check*(good: BOOLEAN; what: STRING);
+BEGIN IF ~good THEN INC(missing); Say(name + ": wrong: " + what) END END Check;
+
+(* The same for a text that is not hexadecimal. *)
+PROCEDURE WantText*(value: STRING);
+BEGIN
+  INC(made); IF ~Mark(value) THEN INC(missing); Say(name + ": not there: " + value) END
+END WantText;
+
+PROCEDURE Rewind*;
+BEGIN cursor := 0 END Rewind;
+
+(* An input of the test, which nobody has to compute. *)
+PROCEDURE Input*(value: BYTES);
+BEGIN ASSERT(Mark(Hex(value))) END Input;
+
+(* Every other long constant is one that nobody has made. *)
+PROCEDURE Close*;
+VAR at, stop: INTEGER; unknown: BOOLEAN; line: STRING;
+BEGIN
+  at := 0;
+  WHILE at < size DO
+    stop := at; unknown := FALSE;
+    WHILE (stop < size) & IsHex(source[stop]) DO unknown := unknown OR ~known[stop]; INC(stop) END;
+    IF unknown & (stop - at >= Least) THEN
+      line := ""; WHILE at < stop DO line := line + STR(CHR(source[at])); INC(at) END;
+      INC(missing); Say(name + ": nobody made: " + line)
+    END;
+    at := stop + 1
+  END
+END Close;
+END Book.

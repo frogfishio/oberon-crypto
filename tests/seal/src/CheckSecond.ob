@@ -1,0 +1,71 @@
+(* The stream and the MAC against the first, plainer modules, which stand beside this one: every length up to 200 with
+   every cut in two pieces, then random lengths up to 5000 in random pieces at random places in an array.
+   tests/tools/cuts does more of this, against OpenSSL. *)
+MODULE CheckSecond;
+IMPORT Bytes, C := Crypto.Internal.ChaCha, P := Crypto.Internal.Poly1305, C1 := OldChaCha, P1 := OldPoly1305;
+
+CONST Most = 5000; Room = Most + 40;
+
+TYPE Tag = ARRAY 16 OF BYTE;
+
+VAR seed: INTEGER; key: ARRAY 32 OF BYTE; nonce: ARRAY 12 OF BYTE; long: ARRAY 24 OF BYTE; plain, sealed, data: ARRAY Room OF BYTE;
+
+PROCEDURE Below(n: INTEGER): INTEGER;
+BEGIN
+  seed := (seed*1103515245 + 12345) MOD 80000000H;
+  RETURN seed DIV 1000H MOD n
+END Below;
+
+PROCEDURE Draw(VAR a: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(a) - 1 DO a[i] := Below(256) END END Draw;
+
+(* What the old modules give for the count bytes of plain from at onwards. *)
+PROCEDURE Expect(at, count: INTEGER; VAR tag: Tag);
+VAR s: C1.State; m: P1.State; part: Bytes.Range;
+BEGIN
+  part.start := at; part.count := count; sealed := plain;
+  C1.Open(s, key, nonce); C1.Xor(s, sealed, part); P1.Open(m, key); P1.Update(m, plain, part); P1.Finish(m, tag)
+END Expect;
+
+(* The new modules give the same, in the pieces that end at cut and with sizes below most. *)
+PROCEDURE Compare(at, count, cut, most: INTEGER; want: Tag);
+VAR s: C.State; m: P.State; part: Bytes.Range; tag: Tag; stop: INTEGER;
+BEGIN
+  stop := at + count; part.start := at; part.count := cut; data := plain;
+  C.Open(s, key, nonce); P.Open(m, key);
+  C.Xor(s, data, part); P.Update(m, plain, part); INC(part.start, cut);
+  WHILE part.start < stop DO
+    part.count := stop - part.start; IF part.count > most THEN part.count := Below(most) END;
+    C.Xor(s, data, part); P.Update(m, plain, part); INC(part.start, part.count)
+  END;
+  P.Finish(m, tag);
+  ASSERT(Bytes.Equal(data, sealed));   (* fault second-stream *)
+  ASSERT(Bytes.Equal(tag, want))   (* fault second-mac *)
+END Compare;
+
+PROCEDURE Run*;
+VAR n, i, at, count, cut: INTEGER; tag: Tag;
+BEGIN
+  seed := 20261227; Draw(plain);
+  FOR n := 0 TO 200 DO
+    Draw(key); Draw(nonce); at := n MOD 3; Expect(at, n, tag);
+    FOR i := 0 TO n DO Compare(at, n, i, Most + 1, tag) END
+  END;
+  FOR n := 1 TO 60 DO
+    Draw(key); Draw(nonce); at := Below(Room - Most); count := Below(Most + 1); Expect(at, count, tag);
+    cut := Below(count + 1); Compare(at, count, cut, 70, tag); Compare(at, count, 0, 700, tag); Compare(at, count, 0, Most + 1, tag)
+  END;
+END Run;
+
+(* The key step for the long nonce, and that Take drops the rest of a block. After the known answers of CheckXChaCha, so that these
+   show by themselves that they notice a wrong step. *)
+PROCEDURE RunLong*;
+VAR n, i: INTEGER; s: C.State; s1: C1.State; first, second: ARRAY 64 OF BYTE;
+BEGIN
+  FOR n := 1 TO 40 DO
+    Draw(key); Draw(long); C.OpenLong(s, key, long); C1.OpenLong(s1, key, long);
+    FOR i := 1 TO 2 DO C.Take(s, first); C1.Take(s1, second); ASSERT(Bytes.Equal(first, second)) END
+  END
+END RunLong;
+END CheckSecond.

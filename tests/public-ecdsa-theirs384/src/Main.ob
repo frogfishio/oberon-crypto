@@ -1,0 +1,21 @@
+MODULE Main;
+(* Signatures on P-384 that OpenSSL and CryptoKit made, in both formats. *)
+IMPORT Bytes, E := Crypto.Core.ECDSA, SHA384 := Crypto.Core.SHA384, T := Vectors, Cases;
+
+PROCEDURE main(): INTEGER;
+VAR point: ARRAY 97 OF BYTE; signature: ARRAY 104 OF BYTE; message: ARRAY 200 OF BYTE; digest: SHA384.Digest; key: E.PublicKey;
+    part, whole: Bytes.Range; at, format, rows: INTEGER;
+BEGIN
+  at := 0; rows := 0;
+  WHILE T.Next(Cases.theirs, at, point, part.count) DO
+    ASSERT(part.count = 97); ASSERT(E.ImportPublic(point, key) = E.Ok);
+    ASSERT(T.Next(Cases.theirs, at, message, part.count)); ASSERT(SHA384.HashRange(message, part, digest) = SHA384.Ok);
+    FOR format := E.DER TO E.Fixed DO
+      ASSERT(T.Next(Cases.theirs, at, signature, whole.count)); ASSERT(E.VerifyRange(key, digest, signature, whole, format) = E.Ok)
+    END;
+    INC(rows)
+  END;
+  ASSERT(rows = 24);
+  RETURN 0
+END main;
+END Main.

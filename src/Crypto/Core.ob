@@ -1,0 +1,32 @@
+(** The statuses shared by every algorithm. Heap-free programs import this module,
+   others can use the same names from Crypto or from the algorithm itself. *)
+MODULE Crypto.Core;
+CONST
+  (** The operation succeeded. It is the only status that means so. *)
+  Ok* = 0;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = 1;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = 2;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = 3;
+  (** The system gives no random bytes. Nothing was made. Never go on with a value of your own. *)
+  Unavailable* = 4;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = 5;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = 6;
+  (** The array for the result is too small. *)
+  NoSpace* = 7;
+  (** The message is genuine, but it is not UTF-8 text. *)
+  NotText* = 8;
+  (** A stored text, file or key is malformed. *)
+  Syntax* = 9;
+  (** A text, file, key or curve is proper, but of a kind or version that this library does not have. *)
+  Unsupported* = 10;
+  (** The system does not give the memory that this cost asks for. *)
+  NoMemory* = 11;
+  (** The message changed while it was being signed. No signature was made. *)
+  Changed* = 12;
+
+END Crypto.Core.

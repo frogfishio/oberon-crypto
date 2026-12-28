@@ -1,0 +1,18 @@
+MODULE Main;
+IMPORT Crypto, Crypto.Password, IO, IO.Console;
+
+PROCEDURE main(): INTEGER;
+VAR stored: STRING; status: INTEGER;
+BEGIN
+  (* When the user chooses a password, store this text. It holds a fresh salt and the cost. *)
+  status := Password.HashPassword("correct horse battery", stored);
+  IF status = Password.Ok THEN
+    ASSERT(Console.PrintLine(stored) = IO.Ok);
+    (* At the next login. Only Ok lets the user in. *)
+    status := Password.CheckPassword("correct horse battery", stored);
+    ASSERT(Console.PrintLine("The right password: " + Crypto.Describe(status)) = IO.Ok);
+    ASSERT(Console.PrintLine("Another password: " + Crypto.Describe(Password.CheckPassword("Correct horse battery", stored))) = IO.Ok)
+  ELSE ASSERT(Console.PrintLine(Crypto.Describe(status)) = IO.Ok) END;
+  RETURN status
+END main;
+END Main.

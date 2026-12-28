@@ -1,0 +1,136 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. The Rust crate age gave the same payloads. *)
+MODULE Main;
+IMPORT SYSTEM, Bytes, F := Crypto.Core.SealedFile, B := Crypto.Core.SecretBox, K := Crypto.HKDF,
+  X := Crypto.ExplicitNonce.ChaCha20Poly1305, D := Crypto.Core.SHA256, T := Common;
+
+TYPE File = ARRAY 200000 OF BYTE; Chunk = ARRAY F.ChunkSize + F.TagSize OF BYTE;
+
+VAR key: F.Key; header: F.Header; chunk, other: Chunk; file: File; size: INTEGER;
+
+(* Seal the first count bytes of the data into file, with the header the generator used. Drawing is random,
+   so open a sealing state and put the chunks under the known header with the plain cipher. *)
+PROCEDURE Make(count: INTEGER);
+VAR s: X.State; k: X.Key; nonce: X.Nonce; tag: X.Tag; secret: ARRAY 32 OF BYTE; part: Bytes.Range; at, n, number, i: INTEGER; last: BOOLEAN;
+BEGIN
+  part.start := 40; part.count := 32; ASSERT(B.LoadKeyRange(key, T.data, part) = B.Ok);
+  FOR i := 0 TO 15 DO header[i] := T.data[80 + i]; file[i] := header[i] END;
+  ASSERT(K.SHA256(key.bytes, header, "payload"::bytes, secret) = K.Ok); ASSERT(X.LoadKey(k, secret) = X.Ok);
+  size := 16; at := 0; number := 0;
+  REPEAT
+    n := count - at; IF n > F.ChunkSize THEN n := F.ChunkSize END; last := at + n = count;
+    FOR i := 0 TO 11 DO nonce[i] := 0 END; nonce[10] := number; IF last THEN nonce[11] := 1 END;
+    FOR i := 0 TO n - 1 DO file[size + i] := T.data[at + i] END;
+    part.start := size; part.count := n; ASSERT(X.Open(s, k, nonce) = X.Ok); ASSERT(X.Encrypt(s, file, part, tag) = X.Ok);
+    FOR i := 0 TO 15 DO file[size + n + i] := tag[i] END;
+    INC(size, n + 16); INC(at, n); INC(number)
+  UNTIL last
+END Make;
+
+(* Open the file as it is now. Give Ok and compare the text, or the first failure. *)
+PROCEDURE OpenAll(): INTEGER;
+VAR s: F.State; h: F.Header; at, n, i, text, status: INTEGER; last: BOOLEAN;
+BEGIN
+  FOR i := 0 TO 15 DO h[i] := file[i] END;
+  status := F.StartOpening(s, key, h); at := 16; text := 0; last := FALSE;
+  WHILE (status = F.Ok) & ~last DO
+    n := size - at; IF n > LEN(chunk) THEN n := LEN(chunk) END; last := at + n = size;
+    FOR i := 0 TO n - 1 DO chunk[i] := file[at + i] END;
+    status := F.OpenChunk(s, chunk, n, last);
+    IF status = F.Ok THEN
+      FOR i := 0 TO n - 17 DO ASSERT(chunk[i] = T.data[text + i]) END; INC(text, n - 16)
+    ELSE
+      FOR i := 0 TO n - 1 DO ASSERT(chunk[i] = file[at + i]) END;
+      ASSERT(F.OpenChunk(s, chunk, n, last) = F.Closed)
+    END;
+    INC(at, n)
+  END;
+  IF status = F.Ok THEN ASSERT(F.OpenChunk(s, chunk, 16, TRUE) = F.Closed) END;
+  RETURN status
+END OpenAll;
+
+PROCEDURE Try(count: INTEGER; hex: ARRAY OF BYTE);
+VAR s: F.State; h: F.Header; digest: D.Digest; part: Bytes.Range; at, n, i: INTEGER; last: BOOLEAN;
+BEGIN
+  Make(count); part.start := 0; part.count := size;
+  ASSERT(D.HashRange(file, part, digest) = D.Ok); ASSERT(T.Same(digest, hex)); ASSERT(OpenAll() = F.Ok);
+  (* Now sealed by the module itself, under a header it drew. *)
+  ASSERT(F.StartSealing(s, key, h) = F.Ok); ASSERT(~Bytes.Equal(h, header));
+  FOR i := 0 TO 15 DO file[i] := h[i] END; size := 16; at := 0;
+  REPEAT
+    n := count - at; IF n > F.ChunkSize THEN n := F.ChunkSize END; last := at + n = count;
+    FOR i := 0 TO n - 1 DO chunk[i] := T.data[at + i] END;
+    ASSERT(F.SealChunk(s, chunk, n, last) = F.Ok);
+    FOR i := 0 TO n + 15 DO file[size + i] := chunk[i] END; INC(size, n + 16); INC(at, n)
+  UNTIL last;
+  ASSERT(F.SealChunk(s, chunk, 0, TRUE) = F.Closed); ASSERT(OpenAll() = F.Ok)
+END Try;
+
+PROCEDURE Bad;
+BEGIN ASSERT(OpenAll() = F.NotAuthentic) END Bad;
+
+PROCEDURE Flip(at, bit: INTEGER);
+BEGIN file[at] := ORD(BITS(file[at]) / {bit}); Bad; file[at] := ORD(BITS(file[at]) / {bit}) END Flip;
+
+(* Exchange two stretches of the file. *)
+PROCEDURE Swap(a, b, count: INTEGER);
+VAR i, t: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO t := file[a + i]; file[a + i] := file[b + i]; file[b + i] := t END END Swap;
+
+PROCEDURE Damage;
+VAR i, whole: INTEGER;
+BEGIN
+  (* A short file: every bit, every cut, one to forty bytes more. *)
+  Make(20); whole := size;
+  FOR i := 0 TO 8*size - 1 DO Flip(i DIV 8, i MOD 8) END;
+  FOR i := 16 TO whole - 1 DO size := i; Bad END;
+  FOR i := 1 TO 40 DO size := whole + i; Bad END;
+  size := whole; ASSERT(OpenAll() = F.Ok);
+  (* Three chunks and some, then three exactly. *)
+  Make(2*F.ChunkSize + 777); whole := size;
+  Flip(16, 0); Flip(16 + LEN(chunk) - 1, 7); Flip(16 + LEN(chunk), 3); Flip(16 + 2*LEN(chunk), 1); Flip(size - 1, 5); Flip(3, 2);
+  Swap(16, 16 + LEN(chunk), LEN(chunk)); Bad; Swap(16, 16 + LEN(chunk), LEN(chunk));
+  size := 16 + LEN(chunk); Bad; size := 16 + 2*LEN(chunk); Bad; size := 16 + 2*LEN(chunk) + 100; Bad; size := 16; Bad;
+  (* The first chunk left out, then the last one. *)
+  size := whole; Swap(16, 16 + LEN(chunk), LEN(chunk)); size := 16 + LEN(chunk); Bad; size := whole; Swap(16, 16 + LEN(chunk), LEN(chunk));
+  ASSERT(OpenAll() = F.Ok);
+  Make(2*F.ChunkSize); whole := size;
+  size := whole - LEN(chunk); Bad;
+  (* An empty chunk or a copy of the last one behind the end. *)
+  size := whole + 16; Bad;
+  FOR i := 0 TO 999 DO file[whole + i] := file[whole - 1000 + i] END; size := whole + 1000; Bad;
+  size := whole; ASSERT(OpenAll() = F.Ok)
+END Damage;
+
+PROCEDURE Refusals;
+VAR s: F.State; none, k: F.Key; h: F.Header; small: ARRAY 20 OF BYTE; left: ARRAY SYSTEM.SIZE(F.State) OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO h[i] := 85 END;
+  ASSERT(F.StartSealing(s, none, h) = F.InvalidKey); ASSERT(h[0] = 85); ASSERT(F.StartOpening(s, none, h) = F.InvalidKey);
+  ASSERT(F.SealChunk(s, chunk, 0, TRUE) = F.Closed); ASSERT(F.OpenChunk(s, chunk, 16, TRUE) = F.Closed);
+  ASSERT(F.StartSealing(s, key, h) = F.Ok); ASSERT(F.OpenChunk(s, chunk, 16, TRUE) = F.Closed); other := chunk;
+  ASSERT(F.SealChunk(s, chunk, F.ChunkSize - 1, FALSE) = F.InvalidRange); ASSERT(F.SealChunk(s, chunk, 0, FALSE) = F.InvalidRange);
+  ASSERT(F.SealChunk(s, chunk, F.ChunkSize + 1, TRUE) = F.InvalidRange); ASSERT(F.SealChunk(s, chunk, -1, TRUE) = F.InvalidRange);
+  ASSERT(F.SealChunk(s, small, 5, TRUE) = F.NoSpace); ASSERT(Bytes.Equal(chunk, other));
+  ASSERT(F.SealChunk(s, chunk, F.ChunkSize, FALSE) = F.Ok); ASSERT(F.SealChunk(s, chunk, 0, TRUE) = F.InvalidRange);
+  ASSERT(F.SealChunk(s, small, 4, TRUE) = F.Ok);
+  SYSTEM.COPY(SYSTEM.ADR(left), SYSTEM.ADR(s), LEN(left)); FOR i := 0 TO LEN(left) - 1 DO ASSERT(left[i] = 0) END;
+  ASSERT(F.StartOpening(s, key, h) = F.Ok); ASSERT(F.OpenChunk(s, small, 21, TRUE) = F.InvalidRange);
+  ASSERT(F.OpenChunk(s, small, 15, TRUE) = F.NotAuthentic); ASSERT(F.OpenChunk(s, small, 20, TRUE) = F.Closed);
+  Make(20); ASSERT(B.NewKey(k) = B.Ok); none := key; key := k; Bad; key := none; ASSERT(OpenAll() = F.Ok)
+END Refusals;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Try(0, "623e354f93b391fd346aec71ce5cc073821db243ea384302fc8d3ced56004ca6"::bytes);
+  Try(1, "02773f43c0b99ccfb3730070bb0530ea5fd5485489f50e02a14ea727b286a69a"::bytes);
+  Try(16, "85991f98512883ac44caba0e9b0ad0da4a36b2850801e13fd2cc12a88f720dd6"::bytes);
+  Try(1000, "974622e327429ce2a140887f7785493cdae227fa5e3c40a37148ba15750d88ad"::bytes);
+  Try(65535, "c580d14840b4eeefb81a6694beac786d6617d73c4df71e431387b1559d647600"::bytes);
+  Try(65536, "acbd095865e77144951d20cc9acc46fdf61be7820a33784492b52ac03bf063a5"::bytes);
+  Try(65537, "3299502b66e3df99be875f6dfd9d732828ff4c71d858c3d2e753995d750622b7"::bytes);
+  Try(131072, "511338ec5fd27ac779ff3c3bfb76bbb47fc3cac556cc4276d87b4deb53f3c398"::bytes);
+  Try(131849, "d45879658708024741e16fb7fabda91436c4a1d0241dac21710b470dff05fbfa"::bytes);
+  Damage; Refusals;
+  RETURN 0
+END main;
+END Main.

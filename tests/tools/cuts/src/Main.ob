@@ -1,0 +1,139 @@
+MODULE Main;
+
+(* ChaCha20 and Poly1305 of this library against OpenSSL: random lengths up to 5000, each with every cut in two pieces
+   and with random pieces, and the hard cases of Poly1305 (see Hard).
+   It also writes those hard cases, for the table in tests/seal/src/CheckPoly.ob.
+   Built and linked as the program in tests/tools/oracle, beside copies of this library and of the standard library,
+   but without LLVM. On Linux x86-64: oberon build . -O --crt -l c -l crypto -o cuts
+   It traps at the first difference and ends with status 0 if there is none. *)
+IMPORT C, Bytes, X := Crypto.Internal.ChaCha, P := Crypto.Internal.Poly1305, IO, IO.Console, Text;
+
+CONST Most = 5000; Rounds = 300; Limb = 4000000H;
+
+TYPE
+  Data = ARRAY Most OF BYTE; Key = ARRAY 32 OF BYTE; Tag = ARRAY 16 OF BYTE;
+  Number = ARRAY 17 OF BYTE;   (* 136 bits, low byte first *)
+
+VAR seed, checks, cases: INTEGER; key: Key; nonce, tag: Tag; plain, sealed, data: Data; stream, mac, room: C.Pointer; prime: Number;
+
+EXTERN "C" PROCEDURE cipherKind(context: C.Pointer; name: CSTRING; properties: C.Pointer): C.Pointer ["EVP_CIPHER_fetch"];
+EXTERN "C" PROCEDURE cipherNew(): C.Pointer ["EVP_CIPHER_CTX_new"];
+EXTERN "C" PROCEDURE cipherFree(ctx: C.Pointer) ["EVP_CIPHER_CTX_free"];
+EXTERN "C" PROCEDURE cipherKey(ctx, kind, engine: C.Pointer; VAR key: Key; VAR nonce: Tag; encrypt: INTEGER): INT32 ["EVP_CipherInit_ex"];
+EXTERN "C" PROCEDURE cipherUpdate(ctx: C.Pointer; VAR out: Data; VAR count: INT32; VAR data: Data; size: INTEGER): INT32 ["EVP_CipherUpdate"];
+EXTERN "C" PROCEDURE macKind(context: C.Pointer; name: CSTRING; properties: C.Pointer): C.Pointer ["EVP_MAC_fetch"];
+EXTERN "C" PROCEDURE macNew(mac: C.Pointer): C.Pointer ["EVP_MAC_CTX_new"];
+EXTERN "C" PROCEDURE macFree(ctx: C.Pointer) ["EVP_MAC_CTX_free"];
+EXTERN "C" PROCEDURE macInit(ctx: C.Pointer; VAR key: Key; size: INTEGER; params: C.Pointer): INT32 ["EVP_MAC_init"];
+EXTERN "C" PROCEDURE macUpdate(ctx: C.Pointer; VAR data: Data; size: INTEGER): INT32 ["EVP_MAC_update"];
+EXTERN "C" PROCEDURE macFinal(ctx: C.Pointer; VAR out: Tag; VAR count: INTEGER; most: INTEGER): INT32 ["EVP_MAC_final"];
+EXTERN "C" PROCEDURE bigFrom(VAR data: Number; size: INTEGER; into: C.Pointer): C.Pointer ["BN_lebin2bn"];
+EXTERN "C" PROCEDURE bigTo(big: C.Pointer; VAR data: Number; size: INTEGER): INT32 ["BN_bn2lebinpad"];
+EXTERN "C" PROCEDURE bigFree(big: C.Pointer) ["BN_free"];
+EXTERN "C" PROCEDURE bigRoom(): C.Pointer ["BN_CTX_new"];
+EXTERN "C" PROCEDURE bigNew(): C.Pointer ["BN_new"];
+EXTERN "C" PROCEDURE bigInverse(into, a, modulus, room: C.Pointer): C.Pointer ["BN_mod_inverse"];
+EXTERN "C" PROCEDURE bigTimes(into, a, b, modulus, room: C.Pointer): INT32 ["BN_mod_mul"];
+
+PROCEDURE Below(n: INTEGER): INTEGER;
+BEGIN
+  seed := (seed*1103515245 + 12345) MOD 80000000H;
+  RETURN seed DIV 1000H MOD n
+END Below;
+
+PROCEDURE Draw(VAR a: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(a) - 1 DO a[i] := Below(256) END END Draw;
+
+PROCEDURE Say(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Say;
+
+(* What OpenSSL gives for the first count bytes of plain. The first four bytes of its nonce are the block number, zero here. *)
+PROCEDURE Expect(count: INTEGER);
+VAR size: INT32; long: INTEGER;
+BEGIN
+  ASSERT(cipherKey(stream, NIL, NIL, key, nonce, 1) = 1);
+  IF count > 0 THEN ASSERT(cipherUpdate(stream, sealed, size, plain, count) = 1); ASSERT(size = count) END;
+  ASSERT(macInit(mac, key, 32, NIL) = 1); ASSERT(macUpdate(mac, plain, count) = 1); ASSERT(macFinal(mac, tag, long, 16) = 1); ASSERT(long = 16)
+END Expect;
+
+(* The library does the same with a first piece that ends at cut and then pieces of less than most. *)
+PROCEDURE Compare(count, cut, most: INTEGER);
+VAR s: X.State; m: P.State; part: Bytes.Range; mine: Tag; short: ARRAY 12 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 11 DO short[i] := nonce[4 + i] END;
+  part.start := 0; part.count := cut; data := plain; X.Open(s, key, short); P.Open(m, key); X.Xor(s, data, part); P.Update(m, plain, part);
+  part.start := cut;
+  WHILE part.start < count DO
+    part.count := count - part.start; IF part.count >= most THEN part.count := Below(most) END;
+    X.Xor(s, data, part); P.Update(m, plain, part); INC(part.start, part.count)
+  END;
+  P.Finish(m, mine); ASSERT(Bytes.Equal(mine, tag));
+  FOR i := 0 TO count - 1 DO ASSERT(data[i] = sealed[i]) END; FOR i := count TO Most - 1 DO ASSERT(data[i] = plain[i]) END;
+  INC(checks)
+END Compare;
+
+PROCEDURE Lengths;
+VAR n, count, cut: INTEGER;
+BEGIN
+  FOR n := 1 TO Rounds DO
+    count := Below(Most + 1); IF n <= 80 THEN count := n - 1 ELSIF n = 81 THEN count := Most END;
+    Draw(key); Draw(nonce); FOR cut := 0 TO 3 DO nonce[cut] := 0 END; Draw(plain); Expect(count);
+    FOR cut := 0 TO count DO Compare(count, cut, Most + 1) END;
+    FOR cut := 1 TO 20 DO Compare(count, Below(count + 1), 2 + Below(200)) END
+  END
+END Lengths;
+
+(* A message of one block after which the sum is target or target plus the modulus, five limbs of 26 bits.
+   The block is target/r. It serves if it has bit 128, the mark of a whole block, and none above. So r is drawn until it does. *)
+PROCEDURE Aim(t0, t1, t2, t3, t4: INTEGER);
+VAR r, m, t: Number; a, b, p, x: C.Pointer; i, j, bits: INTEGER; hex: STRING; limbs: ARRAY 5 OF INTEGER;
+
+  PROCEDURE Hex(value: INTEGER);
+  CONST Digits = "0123456789abcdef";
+  BEGIN hex := hex + (STR(Digits[value DIV 16]) + STR(Digits[value MOD 16])) END Hex;
+
+BEGIN
+  limbs[0] := t0; limbs[1] := t1; limbs[2] := t2; limbs[3] := t3; limbs[4] := t4;
+  FOR i := 0 TO 16 DO t[i] := 0 END;
+  FOR i := 0 TO 4 DO FOR j := 0 TO 25 DO bits := 26*i + j; IF j IN BITS(limbs[i]) THEN t[bits DIV 8] := ORD(BITS(t[bits DIV 8]) + {bits MOD 8}) END END END;
+  p := bigFrom(prime, 17, NIL); a := bigFrom(t, 17, NIL); x := bigNew();
+  REPEAT
+    Draw(key); r[16] := 0;
+    FOR i := 0 TO 15 DO r[i] := key[i]; IF i MOD 4 = 3 THEN r[i] := r[i] MOD 16 ELSIF (i MOD 4 = 0) & (i > 0) THEN r[i] := r[i] DIV 4*4 END; key[i] := r[i] END;
+    b := bigFrom(r, 17, NIL); ASSERT(bigInverse(x, b, p, room) # NIL); ASSERT(bigTimes(x, x, a, p, room) = 1); ASSERT(bigTo(x, m, 17) = 17); bigFree(b)
+  UNTIL m[16] = 1;
+  bigFree(a); bigFree(p); bigFree(x);
+  FOR i := 0 TO 15 DO plain[i] := m[i] END;
+  Expect(16); Compare(16, 5, 100);
+  hex := "    10"; FOR i := 0 TO 31 DO Hex(key[i]) END; FOR i := 0 TO 15 DO Hex(m[i]) END; Say(hex); INC(cases)
+END Aim;
+
+(* Before the last reduction the second limb can be full and more, and nothing else can. Then its carry goes to the third.
+   With full limbs above, it runs to the top, comes back times five to the first, and from there to the second.
+   Aim sees to it that the sum is just so: a small target is reached as the target plus the modulus.
+   The others stop the carry at each limb on its way, or end around the modulus. No block gives the modulus itself. *)
+PROCEDURE Hard;
+CONST Full = Limb - 1;
+VAR n, j: INTEGER;
+BEGIN
+  FOR n := 0 TO 3 DO FOR j := 0 TO 5 DO Aim(j, 1 + n, 0, 0, 0) END; Aim(Full, n, 0, 0, 0) END;
+  FOR n := 0 TO 2 DO
+    Aim(Below(Limb), n, 0, 0, Below(Limb)); Aim(Below(Limb), n, 0, Below(Limb), Below(Limb)); Aim(Below(Limb), n, Below(Limb), Below(Limb), Below(Limb));
+    Aim(Below(Limb), n, 0, 0, 1); Aim(Below(Limb), n, 0, 1, 0); Aim(Below(Limb), n, 1, 0, 0)
+  END;
+  FOR j := 0 TO 6 DO IF j # 4 THEN Aim(Full - j, Full, Full, Full, Full) END END;
+  Aim(Full, Full, Full, Full, 0); Aim(Full, Full, Full, 0, Full); Aim(Full, Full, 0, Full, Full); Aim(Full, 0, Full, Full, Full); Aim(0, Full, Full, Full, Full)
+END Hard;
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  seed := 5; room := bigRoom(); mac := macNew(macKind(NIL, "POLY1305", NIL)); ASSERT(mac # NIL); stream := cipherNew();
+  ASSERT(cipherKey(stream, cipherKind(NIL, "ChaCha20", NIL), NIL, key, nonce, 1) = 1);
+  FOR i := 1 TO 15 DO prime[i] := 255 END; prime[0] := 251; prime[16] := 3;
+  Hard; Lengths; macFree(mac); cipherFree(stream);
+  Say(Text.FromInt(cases) + (" hard cases, " + (Text.FromInt(checks) + " comparisons, no difference")));
+  RETURN 0
+END main;
+END Main.

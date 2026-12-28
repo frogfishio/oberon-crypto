@@ -1,0 +1,37 @@
+MODULE Main;
+(* Agree on a key with ML-KEM-768, and learn from the first message that both sides have the same one. *)
+IMPORT Crypto, Crypto.MLKEM768, Crypto.HKDF, Crypto.SecretBox, IO, IO.Console;
+
+(* Both sides make their key from the secret in the same way. The name keeps it apart from keys for other uses. *)
+PROCEDURE KeyFrom(VAR secret: MLKEM768.Secret; VAR key: SecretBox.Key): INTEGER;
+VAR bytes: ARRAY SecretBox.KeySize OF BYTE; status: INTEGER;
+BEGIN
+  status := HKDF.SHA256(secret, ""::bytes, "example, message key"::bytes, bytes);
+  IF status = Crypto.Ok THEN status := SecretBox.LoadKey(key, bytes) END;
+  Crypto.Wipe(bytes); MLKEM768.WipeSecret(secret);
+  RETURN status
+END KeyFrom;
+
+PROCEDURE main(): INTEGER;
+VAR private: MLKEM768.PrivateKey; public, peer: MLKEM768.PublicKey; secret: MLKEM768.Secret; key: SecretBox.Key;
+    offer, ciphertext, sealed: BYTES; text: STRING; status: INTEGER;
+BEGIN
+  (* Bob sends his public key. *)
+  status := MLKEM768.Generate(private);
+  IF status = Crypto.Ok THEN status := MLKEM768.PublicOf(private, public) END;
+  IF status = Crypto.Ok THEN status := MLKEM768.ExportPublic(public, offer) END;
+  (* Ada makes a secret for it, and sends the ciphertext together with a sealed message. *)
+  IF status = Crypto.Ok THEN status := MLKEM768.ImportPublic(offer, peer) END;
+  IF status = Crypto.Ok THEN status := MLKEM768.Encapsulate(peer, secret, ciphertext) END;
+  IF status = Crypto.Ok THEN status := KeyFrom(secret, key) END;
+  IF status = Crypto.Ok THEN status := SecretBox.SealText(key, "Meet at noon.", sealed) END;
+  (* Bob. Decapsulate says Ok for a damaged ciphertext, too. Only OpenText proves that both have the same key. *)
+  IF status = Crypto.Ok THEN status := MLKEM768.Decapsulate(private, ciphertext, secret) END;
+  IF status = Crypto.Ok THEN status := KeyFrom(secret, key) END;
+  IF status = Crypto.Ok THEN status := SecretBox.OpenText(key, sealed, text) END;
+  MLKEM768.Wipe(private); SecretBox.WipeKey(key);
+  ASSERT((status # Crypto.Ok) OR (text = "Meet at noon."));
+  ASSERT(Console.PrintLine("Bob reads the message: " + Crypto.Describe(status)) = IO.Ok);
+  RETURN status
+END main;
+END Main.

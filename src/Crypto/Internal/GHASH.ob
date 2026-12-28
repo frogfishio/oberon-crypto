@@ -1,0 +1,130 @@
+MODULE Crypto.Internal.GHASH;
+
+(* Private to this package. The GHASH of NIST SP 800-38D without tables. A carry-less product comes from
+   integer products of numbers in which only every fourth bit may be set, so that carries fall into
+   the gaps, as in BearSSL. No branch or index depends on the key or the data. *)
+IMPORT SYSTEM, Bytes;
+
+CONST
+  (* Bits 0, 4, 8 and so on. *)
+  Every0 = {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60};
+  Every1 = {1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 61};
+  Every2 = {2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62};
+  Every3 = {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63};
+  Swap1 = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52,
+    54, 56, 58, 60, 62};
+  Swap2 = {0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29, 32, 33, 36, 37, 40, 41, 44, 45, 48, 49, 52,
+    53, 56, 57, 60, 61};
+  Swap4 = {0..3, 8..11, 16..19, 24..27, 32..35, 40..43, 48..51, 56..59};
+  Swap8 = {0..7, 16..23, 32..39, 48..55};
+  Swap16 = {0..15, 32..47};
+
+TYPE
+  (* The key and the sum as 64-bit halves. high holds the first eight bytes. *)
+  State* = RECORD
+    used: INTEGER;
+    keyHigh, keyLow, high, low: SET;
+    block: ARRAY 16 OF BYTE (* LIMITS.md#aes-gcm *)
+  END;
+
+(* All zero, for wiping. The FILL after the assignment is a call the compiler cannot see into, so the assignment
+   stays. SYSTEM.WIPE takes only bytes. *)
+VAR empty: State;
+
+PROCEDURE Up(x: SET; n: INTEGER): SET;
+BEGIN RETURN BITS(LSL(ORD(x), n)) END Up;
+
+PROCEDURE Down(x: SET; n: INTEGER): SET;
+BEGIN RETURN BITS(ASR(ORD(x), n)) * {0..63 - n} END Down;
+
+PROCEDURE Times(a, b: SET): SET;
+BEGIN
+  RETURN BITS(SYSTEM.VAL(INTEGER, SYSTEM.MUL64(SYSTEM.VAL(UINT64, ORD(a)), SYSTEM.VAL(UINT64, ORD(b)))))
+END Times;
+
+(* The low 64 bits of the carry-less product. *)
+PROCEDURE Low(x, y: SET): SET;
+VAR x0, x1, x2, x3, y0, y1, y2, y3: SET;
+BEGIN
+  x0 := x * Every0; x1 := x * Every1; x2 := x * Every2; x3 := x * Every3;
+  y0 := y * Every0; y1 := y * Every1; y2 := y * Every2; y3 := y * Every3;
+  RETURN (Times(x0, y0) / Times(x1, y3) / Times(x2, y2) / Times(x3, y1)) * Every0
+    + (Times(x0, y1) / Times(x1, y0) / Times(x2, y3) / Times(x3, y2)) * Every1
+    + (Times(x0, y2) / Times(x1, y1) / Times(x2, y0) / Times(x3, y3)) * Every2
+    + (Times(x0, y3) / Times(x1, y2) / Times(x2, y1) / Times(x3, y0)) * Every3
+END Low;
+
+PROCEDURE Reverse(x: SET): SET;
+VAR r: SET;
+BEGIN
+  r := Up(x * Swap1, 1) + Down(x, 1) * Swap1;
+  r := Up(r * Swap2, 2) + Down(r, 2) * Swap2;
+  r := Up(r * Swap4, 4) + Down(r, 4) * Swap4;
+  r := Up(r * Swap8, 8) + Down(r, 8) * Swap8;
+  r := Up(r * Swap16, 16) + Down(r, 16) * Swap16;
+  RETURN Up(r, 32) + Down(r, 32)
+END Reverse;
+
+(* All 128 bits. The high half is the low half of the reversed factors, reversed, one bit along. *)
+PROCEDURE Product(x, y: SET; VAR high, low: SET);
+BEGIN low := Low(x, y); high := Down(Reverse(Low(Reverse(x), Reverse(y))), 1) END Product;
+
+PROCEDURE Word(data: ARRAY OF BYTE; at: INTEGER): SET;
+VAR i, word: INTEGER;
+BEGIN
+  word := 0; FOR i := 0 TO 7 DO word := ORD(BITS(LSL(word, 8)) + BITS(data[at + i])) END; (* LIMITS.md#aes-gcm *)
+  RETURN BITS(word)
+END Word;
+
+(* key is the encrypted zero block, 16 bytes. *)
+PROCEDURE Open*(VAR s: State; key: ARRAY OF BYTE);
+BEGIN
+  s.keyHigh := Word(key, 0); s.keyLow := Word(key, 8); s.high := {}; s.low := {}; s.used := 0
+END Open;
+
+(* sum := (sum + block)*key. The bits of GCM run backwards, so the product is one bit short. *)
+PROCEDURE Absorb(VAR s: State);
+VAR a, b, c, d, e, f, z0, z1, z2, z3: SET;
+BEGIN
+  s.high := s.high / Word(s.block, 0); s.low := s.low / Word(s.block, 8);
+  Product(s.low, s.keyLow, b, a); Product(s.high, s.keyHigh, d, c);
+  Product(s.low / s.high, s.keyLow / s.keyHigh, f, e);
+  e := e / a / c; f := f / b / d;
+  z0 := a; z1 := b / e; z2 := c / f; z3 := d;
+  z3 := Up(z3, 1) + Down(z2, 63); z2 := Up(z2, 1) + Down(z1, 63); z1 := Up(z1, 1) + Down(z0, 63); z0 := Up(z0, 1);
+  z2 := z2 / z0 / Down(z0, 1) / Down(z0, 2) / Down(z0, 7);
+  z1 := z1 / Up(z0, 63) / Up(z0, 62) / Up(z0, 57);
+  z3 := z3 / z1 / Down(z1, 1) / Down(z1, 2) / Down(z1, 7);
+  z2 := z2 / Up(z1, 63) / Up(z1, 62) / Up(z1, 57);
+  s.high := z3; s.low := z2; s.used := 0
+END Absorb;
+
+(* The range must be valid. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range);
+VAR i: INTEGER;
+BEGIN
+  FOR i := part.start TO part.start + part.count - 1 DO
+    s.block[s.used] := data[i]; INC(s.used);
+    IF s.used = 16 THEN Absorb(s) END
+  END
+END Update;
+
+(* Zero bytes up to a multiple of 16. *)
+PROCEDURE Pad*(VAR s: State);
+VAR i: INTEGER;
+BEGIN
+  IF s.used > 0 THEN FOR i := s.used TO 15 DO s.block[i] := 0 END; Absorb(s) END
+END Pad;
+
+(* sum has 16 bytes. Call Pad before. *)
+PROCEDURE Finish*(VAR s: State; VAR sum: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO (* LIMITS.md#aes-gcm *)
+    sum[i] := ASR(ORD(s.high), 56 - 8*i) MOD 256; sum[8 + i] := ASR(ORD(s.low), 56 - 8*i) MOD 256
+  END
+END Finish;
+
+PROCEDURE Wipe*(VAR s: State);
+BEGIN SYSTEM.WIPE(s.block); s := empty; SYSTEM.FILL(SYSTEM.ADR(s), 0, 1) END Wipe;
+END Crypto.Internal.GHASH.

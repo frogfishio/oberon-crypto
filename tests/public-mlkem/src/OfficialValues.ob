@@ -1,0 +1,94 @@
+MODULE OfficialValues;
+
+(* The published values of NIST, Wycheproof and CCTV in OfficialCases.
+   Encapsulate draws its own message. So a value with a given message goes through the internal procedure that Encapsulate calls after that. *)
+IMPORT M := Crypto.Core.MLKEM768, K := Crypto.Internal.LatticeKEM, S := Crypto.Core.SHA3x256, T := Vectors, V := OfficialCases;
+
+PROCEDURE Named(data, want: ARRAY OF BYTE): BOOLEAN;
+VAR digest: S.Digest;
+BEGIN S.Hash(data, digest); RETURN T.Same(digest, want) END Named;
+
+PROCEDURE Keys;
+VAR seed, back: ARRAY 64 OF BYTE; first, second: S.Digest; key: M.PrivateKey; public: M.PublicKey; ek: ARRAY M.PublicSize OF BYTE; dk: ARRAY M.ExpandedSize OF BYTE; at, n, count: INTEGER;
+BEGIN
+  at := 0; n := 0;
+  WHILE T.Next(V.keys, at, seed, count) DO
+    T.Take(V.keys, at, first); T.Take(V.keys, at, second); ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.ExportPrivate(key, back) = M.Ok); ASSERT(T.Same(back, seed));
+    ASSERT(M.PublicOf(key, public) = M.Ok); ASSERT(M.ExportPublic(public, ek) = M.Ok); ASSERT(Named(ek, first));   (* a published public key *)
+    ASSERT(M.ExportExpanded(key, dk) = M.Ok); ASSERT(Named(dk, second)); INC(n)   (* a published private key *)
+  END;
+  ASSERT(n = 35)
+END Keys;
+
+PROCEDURE Sealed;
+VAR ek: ARRAY M.PublicSize OF BYTE; public: M.PublicKey; message, secret, want: K.Block; digest: S.Digest; ciphertext: ARRAY M.CiphertextSize OF BYTE; at, n, count: INTEGER;
+BEGIN
+  at := 0; n := 0;
+  WHILE T.Next(V.sealed, at, ek, count) DO
+    T.Take(V.sealed, at, message); T.Take(V.sealed, at, digest); T.Take(V.sealed, at, want); ASSERT(M.ImportPublic(ek, public) = M.Ok);   (* a proper public key *)
+    K.Seal(ek, message, secret, ciphertext); ASSERT(Named(ciphertext, digest)); ASSERT(T.Same(secret, want)); INC(n)   (* a published ciphertext *)
+  END;
+  ASSERT(n = 9)
+END Sealed;
+
+PROCEDURE Opened;
+VAR seed: ARRAY 64 OF BYTE; dk: ARRAY M.ExpandedSize OF BYTE; key: M.PrivateKey; ciphertext: ARRAY M.CiphertextSize OF BYTE; secret, want: M.Secret; place: ARRAY 2 OF BYTE; at, n, i, count: INTEGER;
+BEGIN
+  at := 0; n := 0;
+  WHILE T.Next(V.seeded, at, seed, count) DO
+    T.Take(V.seeded, at, ciphertext); T.Take(V.seeded, at, want); ASSERT(M.ImportPrivate(seed, key) = M.Ok);
+    ASSERT(M.Decapsulate(key, ciphertext, secret) = M.Ok); ASSERT(T.Same(secret, want)); INC(n)   (* opened with a seed *)
+  END;
+  at := 0; T.Take(V.changed, at, seed); T.Take(V.changed, at, ciphertext); ASSERT(M.ImportPrivate(seed, key) = M.Ok);
+  WHILE T.Next(V.changed, at, place, count) DO
+    T.Take(V.changed, at, want); i := 256*place[0] + place[1]; ciphertext[i] := ORD(BITS(ciphertext[i]) / {0});
+    ASSERT(M.Decapsulate(key, ciphertext, secret) = M.Ok); ASSERT(T.Same(secret, want)); INC(n);   (* one byte is wrong *)
+    ciphertext[i] := ORD(BITS(ciphertext[i]) / {0})
+  END;
+  at := 0;
+  WHILE T.Next(V.opened, at, dk, count) DO
+    T.Take(V.opened, at, ciphertext); T.Take(V.opened, at, want); ASSERT(M.ImportExpanded(dk, key) = M.Ok);
+    ASSERT(M.Decapsulate(key, ciphertext, secret) = M.Ok); ASSERT(T.Same(secret, want)); INC(n)   (* opened with an expanded key *)
+  END;
+  ASSERT(n = 23)
+END Opened;
+
+PROCEDURE Refused;
+VAR ek, bad: ARRAY M.PublicSize OF BYTE; dk: ARRAY M.ExpandedSize OF BYTE; key: M.PrivateKey; public: M.PublicKey; good: ARRAY 1 OF BYTE; pair: ARRAY 4 OF BYTE; at, n, i, value, count: INTEGER;
+BEGIN
+  at := 0; n := 0;
+  WHILE T.Next(V.publics, at, ek, count) DO T.Take(V.publics, at, good); ASSERT((M.ImportPublic(ek, public) = M.Ok) = (good[0] = 1)); INC(n) END;   (* a published judgement of a public key *)
+  at := 0;
+  WHILE T.Next(V.halves, at, dk, count) DO T.Take(V.halves, at, good); ASSERT((M.ImportExpanded(dk, key) = M.Ok) = (good[0] = 1)); INC(n) END;   (* a published judgement of a private key *)
+  at := 0; T.Take(V.modulus, at, ek);
+  WHILE T.Next(V.modulus, at, pair, count) DO
+    i := 256*pair[0] + pair[1]; value := 256*pair[2] + pair[3]; bad := ek;
+    IF ODD(i) THEN bad[i DIV 2 * 3 + 1] := bad[i DIV 2 * 3 + 1] MOD 16 + 16*(value MOD 16); bad[i DIV 2 * 3 + 2] := value DIV 16
+    ELSE bad[i DIV 2 * 3] := value MOD 256; bad[i DIV 2 * 3 + 1] := bad[i DIV 2 * 3 + 1] DIV 16 * 16 + value DIV 256 END;
+    ASSERT(M.ImportPublic(bad, public) = M.InvalidKey); INC(n)   (* a published number that is too large *)
+  END;
+  ASSERT(n = 785)
+END Refused;
+
+PROCEDURE Lengths;
+VAR few: ARRAY 29 OF BYTE; many: ARRAY 108 OF BYTE; seed: ARRAY 64 OF BYTE; key: M.PrivateKey; public: M.PublicKey; secret: M.Secret; at, i: INTEGER;
+    cut: ARRAY 290 OF BYTE; grown: ARRAY 1119 OF BYTE; short: ARRAY 65 OF BYTE; long: ARRAY 1185 OF BYTE; dk: ARRAY M.ExpandedSize OF BYTE; less: ARRAY 2399 OF BYTE; more: ARRAY 2401 OF BYTE;
+    ciphertext: ARRAY M.CiphertextSize OF BYTE; less2: ARRAY 1087 OF BYTE; more2: ARRAY 1089 OF BYTE;
+BEGIN
+  at := 0; T.Take(V.lengths, at, few); T.Take(V.lengths, at, many); ASSERT(M.ImportPrivate(few, key) = M.InvalidKey); ASSERT(M.ImportPrivate(many, key) = M.InvalidKey);
+  T.Take(V.lengths, at, seed); T.Take(V.lengths, at, cut); ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.Decapsulate(key, cut, secret) = M.InvalidRange);
+  T.Take(V.lengths, at, seed); T.Take(V.lengths, at, grown); ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.Decapsulate(key, grown, secret) = M.InvalidRange);
+  T.Take(V.lengths, at, short); T.Take(V.lengths, at, long); ASSERT(M.ImportPublic(short, public) = M.InvalidKey); ASSERT(M.ImportPublic(long, public) = M.InvalidKey);
+  (* Wycheproof semi_expanded_decaps 2 through 7 are its case 1 with one byte less, one byte 0 more, or one byte changed. Case 1 is the third one in opened. *)
+  at := 0; FOR i := 1 TO 3 DO T.Take(V.opened, at, dk); T.Take(V.opened, at, ciphertext); T.Take(V.opened, at, secret) END;
+  FOR i := 0 TO LEN(less) - 1 DO less[i] := dk[i] END; FOR i := 0 TO LEN(dk) - 1 DO more[i] := dk[i] END;
+  FOR i := 0 TO LEN(less2) - 1 DO less2[i] := ciphertext[i] END; FOR i := 0 TO LEN(ciphertext) - 1 DO more2[i] := ciphertext[i] END;
+  ASSERT(M.ImportExpanded(less, key) = M.InvalidKey); ASSERT(M.ImportExpanded(more, key) = M.InvalidKey); ASSERT(M.ImportExpanded(dk, key) = M.Ok);
+  ASSERT(M.Decapsulate(key, less2, secret) = M.InvalidRange); ASSERT(M.Decapsulate(key, more2, secret) = M.InvalidRange);
+  ASSERT(dk[2336] = 7); dk[2336] := 6; ASSERT(M.ImportExpanded(dk, key) = M.InvalidKey); dk[2336] := 7;   (* a published key with a wrong hash *)
+  ASSERT(dk[1152] = 25H); dk[1152] := 0DAH; ASSERT(M.ImportExpanded(dk, key) = M.InvalidKey)   (* and with a wrong public key *)
+END Lengths;
+
+PROCEDURE Check*;
+BEGIN Keys; Sealed; Opened; Refused; Lengths END Check;
+END OfficialValues.

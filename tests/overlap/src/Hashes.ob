@@ -1,0 +1,92 @@
+MODULE Hashes;
+(* A digest written over the data that it is made of. *)
+IMPORT Bytes, T := Same, Old := Crypto.Legacy.SHA1, A := Crypto.SHAKE128, B := Crypto.SHAKE256,
+  SHA224 := Crypto.SHA224, SHA256 := Crypto.SHA256, SHA384 := Crypto.SHA384, SHA512 := Crypto.SHA512, SHA512x256 := Crypto.SHA512x256, SHA3x256 := Crypto.SHA3x256, SHA3x512 := Crypto.SHA3x512, BLAKE2b := Crypto.BLAKE2b, BLAKE2s := Crypto.BLAKE2s, BLAKE3 := Crypto.BLAKE3;
+
+PROCEDURE OfSHA224;
+VAR one, two: SHA224.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA224.Hash(one, two); SHA224.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA224.HashRange(one, part, two) = SHA224.Ok) & (SHA224.HashRange(one, part, one) = SHA224.Ok) & T.Same(one, two))
+END OfSHA224;
+
+PROCEDURE OfSHA256;
+VAR one, two: SHA256.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA256.Hash(one, two); SHA256.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA256.HashRange(one, part, two) = SHA256.Ok) & (SHA256.HashRange(one, part, one) = SHA256.Ok) & T.Same(one, two))
+END OfSHA256;
+
+PROCEDURE OfSHA384;
+VAR one, two: SHA384.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA384.Hash(one, two); SHA384.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA384.HashRange(one, part, two) = SHA384.Ok) & (SHA384.HashRange(one, part, one) = SHA384.Ok) & T.Same(one, two))
+END OfSHA384;
+
+PROCEDURE OfSHA512;
+VAR one, two: SHA512.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA512.Hash(one, two); SHA512.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA512.HashRange(one, part, two) = SHA512.Ok) & (SHA512.HashRange(one, part, one) = SHA512.Ok) & T.Same(one, two))
+END OfSHA512;
+
+PROCEDURE OfSHA512x256;
+VAR one, two: SHA512x256.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA512x256.Hash(one, two); SHA512x256.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA512x256.HashRange(one, part, two) = SHA512x256.Ok) & (SHA512x256.HashRange(one, part, one) = SHA512x256.Ok) & T.Same(one, two))
+END OfSHA512x256;
+
+PROCEDURE OfSHA3x256;
+VAR one, two: SHA3x256.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA3x256.Hash(one, two); SHA3x256.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA3x256.HashRange(one, part, two) = SHA3x256.Ok) & (SHA3x256.HashRange(one, part, one) = SHA3x256.Ok) & T.Same(one, two))
+END OfSHA3x256;
+
+PROCEDURE OfSHA3x512;
+VAR one, two: SHA3x512.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; SHA3x512.Hash(one, two); SHA3x512.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((SHA3x512.HashRange(one, part, two) = SHA3x512.Ok) & (SHA3x512.HashRange(one, part, one) = SHA3x512.Ok) & T.Same(one, two))
+END OfSHA3x512;
+
+PROCEDURE OfBLAKE2b;
+VAR one, two: BLAKE2b.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; BLAKE2b.Hash(one, two); BLAKE2b.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((BLAKE2b.HashRange(one, part, two) = BLAKE2b.Ok) & (BLAKE2b.HashRange(one, part, one) = BLAKE2b.Ok) & T.Same(one, two))
+END OfBLAKE2b;
+
+PROCEDURE OfBLAKE2s;
+VAR one, two: BLAKE2s.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; BLAKE2s.Hash(one, two); BLAKE2s.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((BLAKE2s.HashRange(one, part, two) = BLAKE2s.Ok) & (BLAKE2s.HashRange(one, part, one) = BLAKE2s.Ok) & T.Same(one, two))
+END OfBLAKE2s;
+
+PROCEDURE OfBLAKE3;
+VAR one, two: BLAKE3.Digest; i: INTEGER; part: Bytes.Range;
+BEGIN
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := 3*i + 1 END; BLAKE3.Hash(one, two); BLAKE3.Hash(one, one); ASSERT(T.Same(one, two));
+  part.start := 1; part.count := LEN(one) - 1; ASSERT((BLAKE3.HashRange(one, part, two) = BLAKE3.Ok) & (BLAKE3.HashRange(one, part, one) = BLAKE3.Ok) & T.Same(one, two))
+END OfBLAKE3;
+
+PROCEDURE Check*;
+VAR one, two: Old.Digest; a, b: T.Room; i: INTEGER;
+BEGIN
+  OfSHA224;
+  OfSHA256;
+  OfSHA384;
+  OfSHA512;
+  OfSHA512x256;
+  OfSHA3x256;
+  OfSHA3x512;
+  OfBLAKE2b;
+  OfBLAKE2s;
+  OfBLAKE3;
+  FOR i := 0 TO LEN(one) - 1 DO one[i] := i END; Old.Hash(one, two); Old.Hash(one, one); ASSERT(T.Same(one, two));
+  FOR i := 0 TO LEN(a) - 1 DO a[i] := i END; A.Hash(a, b); A.Hash(a, a); ASSERT(T.Same(a, b)); B.Hash(a, b); B.Hash(a, a); ASSERT(T.Same(a, b))
+END Check;
+END Hashes.

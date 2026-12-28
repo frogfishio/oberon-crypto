@@ -1,0 +1,236 @@
+(** BLAKE2s of RFC 7693, plain and keyed. The heap-free core of Crypto.BLAKE2s.
+   No branch or index depends on the key or the message, so secrets may pass through it.
+   The README tells under "How it is checked" what this does not promise. *)
+MODULE Crypto.Core.BLAKE2s;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, I := Crypto.Internal.Input, W := Crypto.Internal.Words, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = 32; (* LIMITS.md#blake2 *)
+  (** The longest key for OpenKeyed, in bytes. *)
+  MaxKey* = 32; (* LIMITS.md#blake2 *)
+  (** The longest message, in bytes. *)
+  MaxBytes* = 9223372036854775807; Block = 64; (* LIMITS.md#blake2 *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  Start = """
+    6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19
+    """::bytes;
+  (* The order of the message words in each round. *)
+  Order = """
+    0123456789abcdef
+    ea489fd61c02b753
+    b8c052fdae367194
+    7931dcbe265a40f8
+    905724afe1bc683d
+    2c6a0b834d75fe19
+    c51fed4a0763928b
+    db7ec13950f4862a
+    6fe9b308c2d714a5
+    a2847615fb9e3cd0
+    """::bytes;
+
+TYPE
+  (** The full digest. It is public. To compare one that depends on a secret, use Crypto.Core.Equal.Same. *)
+  Digest* = ARRAY Size OF BYTE;
+  Words = ARRAY 16 OF INTEGER; (* LIMITS.md#blake2 *)
+  (* The first field is the number of message bytes so far. used bytes wait in block, a full one until
+     more follows. size is the digest size, zero when closed. keyed is Block after a key block.
+     m and v are scratch, kept here so that Wipe reaches them. *)
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = RECORD
+    length, size, used, keyed: INTEGER;
+    h: ARRAY 8 OF INTEGER; (* LIMITS.md#blake2 *)
+    block: ARRAY Block OF BYTE;
+    m, v: Words
+  END;
+
+VAR
+  (* All zero, for wiping. The FILL after the assignment is a call the compiler cannot see into, so the assignment
+     stays. SYSTEM.WIPE takes only bytes. *)
+  empty: State;
+  (* Written once by the module body. *)
+  start: ARRAY 8 OF INTEGER; order: ARRAY 10, 16 OF INTEGER; (* LIMITS.md#blake2 *)
+
+PROCEDURE G(VAR v: Words; a, b, c, d, x, y: INTEGER);
+BEGIN
+  v[a] := SYSTEM.ADD32(SYSTEM.ADD32(v[a], v[b]), x); v[d] := SYSTEM.ROR32(W.Xor(v[d], v[a]), 16);
+  v[c] := SYSTEM.ADD32(v[c], v[d]); v[b] := SYSTEM.ROR32(W.Xor(v[b], v[c]), 12);
+  v[a] := SYSTEM.ADD32(SYSTEM.ADD32(v[a], v[b]), y); v[d] := SYSTEM.ROR32(W.Xor(v[d], v[a]), 8);
+  v[c] := SYSTEM.ADD32(v[c], v[d]); v[b] := SYSTEM.ROR32(W.Xor(v[b], v[c]), 7)
+END G;
+
+(* The count covers the block at hand. *)
+PROCEDURE Compress(VAR s: State; last: BOOLEAN);
+VAR i, total, round, r: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO (* LIMITS.md#blake2 *)
+    s.m[i] := ((s.block[4*i + 3]*256 + s.block[4*i + 2])*256 + s.block[4*i + 1])*256 + s.block[4*i]
+  END;
+  FOR i := 0 TO 7 DO s.v[i] := s.h[i]; s.v[8 + i] := start[i] END; (* LIMITS.md#blake2 *)
+  total := W.Add64(s.length, s.keyed);
+  s.v[12] := W.Xor(s.v[12], total MOD 100000000H); s.v[13] := W.Xor(s.v[13], W.Shift64(total, 32));
+  IF last THEN s.v[14] := W.Xor(s.v[14], 0FFFFFFFFH) END;
+  FOR round := 0 TO 9 DO (* LIMITS.md#blake2 *)
+    r := round MOD 10;
+    G(s.v, 0, 4, 8, 12, s.m[order[r, 0]], s.m[order[r, 1]]); G(s.v, 1, 5, 9, 13, s.m[order[r, 2]], s.m[order[r, 3]]);
+    G(s.v, 2, 6, 10, 14, s.m[order[r, 4]], s.m[order[r, 5]]); G(s.v, 3, 7, 11, 15, s.m[order[r, 6]], s.m[order[r, 7]]);
+    G(s.v, 0, 5, 10, 15, s.m[order[r, 8]], s.m[order[r, 9]]); G(s.v, 1, 6, 11, 12, s.m[order[r, 10]], s.m[order[r, 11]]);
+    G(s.v, 2, 7, 8, 13, s.m[order[r, 12]], s.m[order[r, 13]]); G(s.v, 3, 4, 9, 14, s.m[order[r, 14]], s.m[order[r, 15]])
+  END;
+  FOR i := 0 TO 7 DO s.h[i] := W.Xor(s.h[i], W.Xor(s.v[i], s.v[8 + i])) END (* LIMITS.md#blake2 *)
+END Compress;
+
+PROCEDURE Begin(VAR s: State; size, key: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO s.h[i] := start[i] END; (* LIMITS.md#blake2 *)
+  s.h[0] := W.Xor(s.h[0], 01010000H + key*256 + size);
+  s.length := 0; s.size := size; s.used := 0; s.keyed := 0
+END Begin;
+
+(** Begin a message for a digest of size bytes, 1 through Size. It is not the beginning of the full one. End with FinishTo. InvalidRange
+   for another size, and the state is then unchanged. *)
+PROCEDURE OpenSize*(VAR s: State; size: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (size < 1) OR (size > Size) THEN status := InvalidRange
+  ELSE Begin(s, size, 0); status := Ok END;
+  RETURN status
+END OpenSize;
+
+(** Begin a new message for the full digest, without a key. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+BEGIN Begin(s, Size, 0) END Open;
+
+PROCEDURE OpenKeyedWork(VAR s: State; key: ARRAY OF BYTE; size: INTEGER): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  IF (size < 1) OR (size > Size) THEN status := InvalidRange
+  ELSIF (LEN(key) < 1) OR (LEN(key) > MaxKey) OR I.Blank(key) THEN status := InvalidKey
+  ELSE
+    Begin(s, size, LEN(key));
+    FOR i := 0 TO LEN(key) - 1 DO s.block[i] := key[i] END;
+    FOR i := LEN(key) TO Block - 1 DO s.block[i] := 0 END;
+    s.used := Block; s.keyed := Block; status := Ok
+  END;
+  RETURN status
+END OpenKeyedWork;
+
+(** Begin a MAC with a key of 1 through MaxKey bytes and a tag of size bytes, 1 through Size. End with FinishTo. InvalidRange for another
+   size. InvalidKey for another length of the key and for a key of all zero, which is an array that nobody filled. On failure the state
+   is unchanged, so an open one stays open with what it held before. Wipe the state after use and compare tags with
+   Crypto.Core.Equal.Same, never with =. *)
+PROCEDURE OpenKeyed*(VAR s: State; key: ARRAY OF BYTE; size: INTEGER): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; key: ARRAY OF BYTE; size: INTEGER): INTEGER;
+BEGIN
+  work := OpenKeyedWork; IF Scrub.never THEN work := OpenKeyed END;
+  status := work(s, key, size); Scrub.Stack;
+  RETURN status
+END OpenKeyed;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  status := I.Check(s.size # 0, s.length, MaxBytes, LEN(data), part);
+  IF status = Ok THEN
+    FOR i := part.start TO part.start + part.count - 1 DO
+      (* A full block waits for the next byte, because the last one is treated differently. *)
+      IF s.used = Block THEN Compress(s, FALSE); s.used := 0 END;
+      s.block[s.used] := data[i]; INC(s.used); INC(s.length)
+    END
+  END;
+  RETURN status
+END UpdateRange;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN UpdateRange(s, data, part)
+END Update;
+
+(** Give a digest or tag of the size chosen in OpenSize or OpenKeyed, and close the state. output must have exactly that size, otherwise
+   InvalidRange. Closed when the state is not open. On failure nothing changes. After a key or a message that holds a secret call Wipe
+   too. *)
+PROCEDURE FinishTo*(VAR s: State; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  IF s.size = 0 THEN status := Closed
+  ELSIF LEN(output) # s.size THEN status := InvalidRange
+  ELSE
+    FOR i := s.used TO Block - 1 DO s.block[i] := 0 END;
+    Compress(s, TRUE);
+    FOR i := 0 TO s.size - 1 DO output[i] := ASR(s.h[i DIV 4], 8*(i MOD 4)) MOD 256 END;
+    s.size := 0; status := Ok
+  END;
+  RETURN status
+END FinishTo;
+
+(** Give the full digest and close the state. Closed when the state is not open, InvalidRange when it was opened for another size than
+   Size. On failure nothing changes. After a key or a message that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+BEGIN RETURN FinishTo(s, digest) END Finish;
+
+PROCEDURE Clear(VAR s: State);
+BEGIN SYSTEM.WIPE(s.block); s := empty; SYSTEM.FILL(SYSTEM.ADR(s), 0, 1) END Clear;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN Clear(s) END WipeWork;
+
+(** Zero and close the state, and zero the stack that it used. For keys and messages that are secret. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE HashRangeWork(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  Open(s); status := UpdateRange(s, data, part);
+  IF status = Ok THEN status := Finish(s, digest) END;
+  Clear(s);
+  RETURN status
+END HashRangeWork;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+BEGIN
+  work := HashRangeWork; IF Scrub.never THEN work := HashRange END;
+  status := work(data, part, digest); Scrub.Stack;
+  RETURN status
+END HashRange;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  ASSERT(HashRange(data, part, digest) = Ok)
+END Hash;
+
+PROCEDURE Prepare;
+VAR all: ARRAY 160 OF INTEGER; i: INTEGER; (* LIMITS.md#blake2 *)
+BEGIN
+  W.Load(Start, 8, start); W.Load(Order, 1, all);
+  FOR i := 0 TO 159 DO order[i DIV 16, i MOD 16] := all[i] END (* LIMITS.md#blake2 *)
+END Prepare;
+
+BEGIN Prepare
+END Crypto.Core.BLAKE2s.

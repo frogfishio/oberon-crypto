@@ -1,0 +1,56 @@
+MODULE TimeHash;
+IMPORT Bytes, T := Trace, S := Crypto.Core.SHAKE256, B2 := Crypto.Core.BLAKE2b, B1 := Crypto.Core.BLAKE2s, B3 := Crypto.Core.BLAKE3;
+
+(* Key and message are secret, their lengths are not. *)
+PROCEDURE Run*;
+VAR key: ARRAY 32 OF BYTE; message: ARRAY 200 OF BYTE; b2: B2.State; b1: B1.State; b3: B3.State; round, i: INTEGER; part: Bytes.Range;
+    tag: ARRAY 32 OF BYTE; output: ARRAY 150 OF BYTE;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, message);
+    T.Begin("SHAKE256"::cstr); S.Hash(message, output); T.End
+  END;
+  T.Report(0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, key); key[0] := 1; T.Secret(round, message);
+    T.Begin("BLAKE2b keyed"::cstr);
+    ASSERT(B2.OpenKeyed(b2, key, 32) = B2.Ok); ASSERT(B2.Update(b2, message) = B2.Ok); ASSERT(B2.FinishTo(b2, tag) = B2.Ok); B2.Wipe(b2);
+    T.End
+  END;
+  T.Report(0); T.Residue(key, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, key); key[0] := 1; T.Secret(round, message);
+    T.Begin("BLAKE2s keyed"::cstr);
+    ASSERT(B1.OpenKeyed(b1, key, 32) = B1.Ok); ASSERT(B1.Update(b1, message) = B1.Ok); ASSERT(B1.FinishTo(b1, tag) = B1.Ok); B1.Wipe(b1);
+    T.End
+  END;
+  T.Report(0); T.Residue(key, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, key); key[0] := 1; T.Secret(round, message);
+    T.Begin("BLAKE3 keyed"::cstr);
+    ASSERT(B3.OpenKeyed(b3, key) = B3.Ok); ASSERT(B3.Update(b3, message) = B3.Ok); ASSERT(B3.FinishLong(b3, output) = B3.Ok); B3.Wipe(b3);
+    T.End
+  END;
+  T.Report(0); T.Residue(key, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, key);
+    T.Begin("BLAKE3.DeriveKey"::cstr);
+    ASSERT(B3.DeriveKey("context"::bytes, key, output) = B3.Ok);
+    T.End
+  END;
+  T.Report(0); T.Residue(key, 0); T.Residue(output, 0); part.start := 3; part.count := 25;
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, key);
+    T.Begin("BLAKE3.DeriveKeyRange"::cstr); ASSERT(B3.DeriveKeyRange("context"::bytes, key, part, output) = B3.Ok); T.End
+  END;
+  T.Report(0); T.Residue(key, 0); T.Residue(output, 0);
+  (* Only one byte is not zero, each time another one: the look for a key of zeros must not stop at it. *)
+  FOR round := 0 TO T.Rounds DO
+    FOR i := 0 TO 31 DO key[i] := 0 END; key[round MOD 32] := 1;
+    T.Begin("BLAKE key, one byte not zero"::cstr);
+    ASSERT(B2.OpenKeyed(b2, key, 32) = B2.Ok); ASSERT(B1.OpenKeyed(b1, key, 32) = B1.Ok); ASSERT(B3.OpenKeyed(b3, key) = B3.Ok);
+    T.End
+  END;
+  T.Report(0)
+END Run;
+END TimeHash.

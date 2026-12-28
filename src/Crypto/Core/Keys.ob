@@ -1,0 +1,544 @@
+(** Key files. Reads public keys as SubjectPublicKeyInfo (RFC 5280, 3279, 5480, 8410) and private keys of
+   Ed25519 and X25519 as PKCS #8 (RFC 5958, 8410), in PEM or in DER. Writes both for Ed25519 and X25519.
+   The heap-free core of Crypto.Keys.
+
+   A file is PEM when it begins with "-----BEGIN ", otherwise DER. Exactly one spelling is read: PEM as
+   RFC 7468 tells programs to write it, with 64 characters in every line but the last, and strict DER.
+   Lines end in LF or in CR LF, and white space may follow the end.
+
+   Syntax is for a malformed file, Unsupported for a proper one with something else in it,
+   TooLarge for more than MaxBytes, InvalidKey for a key that its module refuses. *)
+MODULE Crypto.Core.Keys;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, Ed := Crypto.Core.Ed25519, X := Crypto.Core.X25519, EC := Crypto.Core.ECDSA,
+  R := Crypto.Core.RSA, D := Crypto.Internal.DER, L := Crypto.Internal.FieldLimbs, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (* What KindOf gives. *)
+  (** Not a proper public file of one of these kinds. This and the next five are what KindOf, KindOfText and KindOfBytes give. *)
+  Unknown* = 0;
+  (** A public key for Crypto.Ed25519. *)
+  Ed25519* = 1;
+  (** A public key for Crypto.X25519. *)
+  X25519* = 2;
+  (** A public key for Crypto.RSA. *)
+  RSA* = 3;
+  (** A public key for Crypto.ECDSA on P-256. *)
+  P256* = EC.P256;
+  (** A public key for Crypto.ECDSA on P-384. *)
+  P384* = EC.P384;
+  (* The longest file. *)
+  (** The longest file, in bytes. *)
+  MaxBytes* = 2048; (* LIMITS.md#key-file *)
+  (* The sizes of the files of Ed25519 and X25519. *)
+  PublicPEM = 113; PublicDER = 44; PrivatePEM = 119; PrivateDER = 48; (* LIMITS.md#pem-and-der *)
+  (** The elements of the array for WriteEd25519 that choose PEM. *)
+  Ed25519PublicPEM* = PublicPEM;
+  (** The elements of the array for WriteEd25519 that choose DER. *)
+  Ed25519PublicDER* = PublicDER;
+  (** The elements of the array for WriteEd25519Private that choose PEM. *)
+  Ed25519PrivatePEM* = PrivatePEM;
+  (** The elements of the array for WriteEd25519Private that choose DER. *)
+  Ed25519PrivateDER* = PrivateDER;
+  (** The elements of the array for WriteX25519 that choose PEM. *)
+  X25519PublicPEM* = PublicPEM;
+  (** The elements of the array for WriteX25519 that choose DER. *)
+  X25519PublicDER* = PublicDER;
+  (** The elements of the array for WriteX25519Private that choose PEM. *)
+  X25519PrivatePEM* = PrivatePEM;
+  (** The elements of the array for WriteX25519Private that choose DER. *)
+  X25519PrivateDER* = PrivateDER;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The stored text or file is malformed. *)
+  Syntax* = C.Syntax;
+  (** It is proper, but of a kind or version that this library does not have. *)
+  Unsupported* = C.Unsupported;
+
+  (* An RSA key of 8192 bits has less than this in DER. *)
+  Most = 1100; (* LIMITS.md#work-space *)
+  Line = 64; Size = 32; BitString = 3; Name = 6; (* LIMITS.md#pem-and-der *)
+
+TYPE
+  Block = ARRAY Most OF BYTE;
+  (* Base64 text: where it starts, its characters without the line ends, and the bytes of each line end. *)
+  Body = RECORD start, count, gap: INTEGER END;
+  (* What a public file holds. Both ranges are in its DER. For RSA they are the two numbers. *)
+  Content = RECORD kind: INTEGER; key, exponent: Bytes.Range END;
+
+(* -1 when low <= value <= high, otherwise 0, without a branch. *)
+PROCEDURE Within(value, low, high: INTEGER): INTEGER;
+BEGIN RETURN ASR(L.And(L.Sub(low - 1, value), L.Sub(value, high + 1)), 63) END Within;
+
+(* The value of a base64 character, and a negative number for any other. Private keys pass through here,
+   so there is no table and no branch. *)
+PROCEDURE Value(c: INTEGER): INTEGER;
+VAR upper, lower, digit, plus, slash, value, known: INTEGER;
+BEGIN
+  upper := Within(c, 65, 90); lower := Within(c, 97, 122); digit := Within(c, 48, 57);
+  plus := Within(c, 43, 43); slash := Within(c, 47, 47);
+  known := L.Or(L.Or(L.Or(upper, lower), L.Or(digit, plus)), slash);
+  value := L.Or(L.And(upper, L.Sub(c, 65)), L.And(lower, L.Sub(c, 71)));
+  value := L.Or(L.Or(value, L.And(digit, L.Add(c, 4))), L.Or(L.And(plus, 62), L.And(slash, 63)));
+  RETURN L.Or(value, L.Xor(known, -1))
+END Value;
+
+(* The base64 character of 0 through 63, in the same way. *)
+PROCEDURE Character(value: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  (* A to Z, then 6 further to a, 75 back to 0, 15 back to + and 3 further to /. *)
+  c := L.Add(L.Add(value, 65), L.And(Within(value, 26, 63), 6));
+  c := L.Sub(L.Sub(c, L.And(Within(value, 52, 63), 75)), L.And(Within(value, 62, 63), 15));
+  (* The mask changes nothing. It shows the compiler that a byte is enough, so it adds no range check. *)
+  RETURN L.And(L.Add(c, L.And(Within(value, 63, 63), 3)), 127)
+END Character;
+
+(* The first count characters of the body as bytes. Returns 0 when all of them are base64 and the
+   bits left over are 0, otherwise another number. *)
+PROCEDURE Decode(data: ARRAY OF BYTE; body: Body; count: INTEGER; VAR out: ARRAY OF BYTE): INTEGER;
+VAR i, at, word, bits, value, bad: INTEGER;
+BEGIN
+  word := 0; bits := 0; bad := 0; at := 0;
+  FOR i := 0 TO count - 1 DO
+    value := Value(data[body.start + i + i DIV Line*body.gap]);
+    bad := L.Or(bad, L.And(value, -64));
+    word := L.Or(LSL(L.And(word, 255), 6), L.And(value, 63)); INC(bits, 6);
+    IF bits >= 8 THEN DEC(bits, 8); out[at] := L.And(ASR(word, bits), 255); INC(at) END (* LIMITS.md#pem-and-der *)
+  END;
+  RETURN L.Or(bad, L.And(word, LSL(1, bits) - 1))
+END Decode;
+
+(* Does text stand at data[at], before stop? *)
+PROCEDURE Has(data: ARRAY OF BYTE; at, stop: INTEGER; text: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (at >= 0) & (LEN(text) <= stop - at); i := 0;
+  WHILE ok & (i < LEN(text)) DO ok := data[at + i] = text[i]; INC(i) END;
+  RETURN ok
+END Has;
+
+PROCEDURE Least(a, b: INTEGER): INTEGER;
+BEGIN
+  IF b < a THEN a := b END;
+  RETURN a
+END Least;
+
+(* The bytes of the line end at data[at], or 0 when there is none. *)
+PROCEDURE Gap(data: ARRAY OF BYTE; at, stop: INTEGER): INTEGER;
+VAR gap: INTEGER;
+BEGIN
+  gap := 0;
+  IF Has(data, at, stop, "\n"::bytes) THEN gap := 1 ELSIF Has(data, at, stop, "\r\n"::bytes) THEN gap := 2 END;
+  RETURN gap
+END Gap;
+
+(* Find the body of a PEM file with this label. In a proper file it looks at no character of the body. *)
+PROCEDURE Open(data: ARRAY OF BYTE; part: Bytes.Range; label: ARRAY OF BYTE; VAR body: Body): INTEGER;
+VAR at, stop, step, size, status: INTEGER; ok: BOOLEAN;
+BEGIN
+  at := part.start + 11; stop := part.start + part.count;
+  IF ~(Has(data, at, stop, label) & Has(data, at + LEN(label), stop, "-----"::bytes)) THEN status := Unsupported
+  ELSE
+    INC(at, LEN(label) + 5); body.gap := Gap(data, at, stop); body.start := at + body.gap;
+    WHILE (stop > at) & ((data[stop - 1] = 32) OR (data[stop - 1] >= 9) & (data[stop - 1] <= 13)) DO DEC(stop) END;
+    DEC(stop, 14 + LEN(label));
+    ok := (body.gap > 0) & (stop - body.gap > body.start) & Has(data, stop, stop + 9, "-----END "::bytes)
+          & Has(data, stop + 9, stop + 9 + LEN(label), label) & Has(data, stop + 9 + LEN(label), stop + 14 + LEN(label), "-----"::bytes);
+    IF ok THEN
+      DEC(stop, body.gap); size := stop - body.start; step := Line + body.gap;
+      body.count := size - (size - 1) DIV step*body.gap;
+      (* A last line of more than 64 characters makes a count that 4 does not divide. *)
+      ok := (Gap(data, stop, stop + body.gap) = body.gap) & (body.count MOD 4 = 0);
+      at := body.start + Line;
+      WHILE ok & (at < stop) DO ok := Gap(data, at, at + body.gap) = body.gap; INC(at, step) END
+    END;
+    IF ok THEN status := Ok ELSE status := Syntax END
+  END;
+  RETURN status
+END Open;
+
+PROCEDURE IsPEM(data: ARRAY OF BYTE; part: Bytes.Range): BOOLEAN;
+BEGIN RETURN Has(data, part.start, part.start + part.count, "-----BEGIN "::bytes) END IsPEM;
+
+PROCEDURE Limits(data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(data), part.start, part.count) THEN status := InvalidRange
+  ELSIF part.count > MaxBytes THEN status := TooLarge
+  ELSE status := Ok END;
+  RETURN status
+END Limits;
+
+(* Is the last of the first count characters of the body a "="? *)
+PROCEDURE Filled(data: ARRAY OF BYTE; body: Body; count: INTEGER): BOOLEAN;
+BEGIN RETURN data[body.start + count - 1 + (count - 1) DIV Line*body.gap] = 61 END Filled;
+
+(* The DER of a public file: the first size bytes of der. *)
+PROCEDURE Unwrap(data: ARRAY OF BYTE; part: Bytes.Range; VAR der: Block; VAR size: INTEGER): INTEGER;
+VAR body: Body; i, count, status: INTEGER;
+BEGIN
+  size := 0; status := Limits(data, part);
+  IF status # Ok THEN
+  ELSIF IsPEM(data, part) THEN
+    status := Open(data, part, "PUBLIC KEY"::bytes, body);
+    IF status = Ok THEN
+      (* One or two "=" fill up the last four characters. *)
+      count := body.count;
+      IF Filled(data, body, count) THEN DEC(count); IF Filled(data, body, count) THEN DEC(count) END END;
+      size := count*3 DIV 4;
+      IF size > Most THEN status := TooLarge
+      ELSIF Decode(data, body, count, der) # 0 THEN status := Syntax END
+    END
+  ELSIF part.count > Most THEN status := TooLarge
+  ELSE size := part.count; FOR i := 0 TO size - 1 DO der[i] := data[part.start + i] END END;
+  RETURN status
+END Unwrap;
+
+PROCEDURE Digit(value: INTEGER): INTEGER;
+BEGIN
+  IF value < 10 THEN INC(value, 48) ELSE INC(value, 87) END;
+  RETURN value
+END Digit;
+
+(* Is this the content of part, in lowercase hexadecimal digits? *)
+PROCEDURE Is(data: ARRAY OF BYTE; part: Bytes.Range; hex: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := 2*part.count = LEN(hex); i := 0;
+  WHILE ok & (i < part.count) DO
+    ok := (Digit(data[part.start + i] DIV 16) = hex[2*i]) & (Digit(data[part.start + i] MOD 16) = hex[2*i + 1]); INC(i)
+  END;
+  RETURN ok
+END Is;
+
+(* Take a public file apart. For RSA it goes down to the numbers, otherwise the key is not looked at. *)
+PROCEDURE Parse(data: ARRAY OF BYTE; part: Bytes.Range; VAR der: Block; VAR content: Content): INTEGER;
+VAR all, algorithm, name, rest: Bytes.Range; size, at, stop, status: INTEGER; ok: BOOLEAN;
+BEGIN
+  content.kind := Unknown; status := Unwrap(data, part, der, size);
+  IF status = Ok THEN
+    (* SEQUENCE { SEQUENCE { name, parameters }, BIT STRING without unused bits } *)
+    at := 0; ok := D.Read(der, at, size, D.Sequence, all) & (at = size);
+    at := all.start;
+    ok := ok & D.Read(der, at, size, D.Sequence, algorithm) & D.Read(der, at, size, BitString, content.key) & (at = size);
+    IF ok THEN ok := content.key.count > 0 END;
+    IF ok THEN ok := der[content.key.start] = 0; INC(content.key.start); DEC(content.key.count) END;
+    at := algorithm.start; stop := at + algorithm.count;
+    ok := ok & D.Read(der, at, stop, Name, name);
+    rest.start := at; rest.count := stop - at;
+    IF ~ok THEN
+    ELSIF Is(der, name, "2b6570"::bytes) THEN ok := rest.count = 0; content.kind := Ed25519
+    ELSIF Is(der, name, "2b656e"::bytes) THEN ok := rest.count = 0; content.kind := X25519
+    ELSIF Is(der, name, "2a8648ce3d0201"::bytes) THEN
+      IF Is(der, rest, "06082a8648ce3d030107"::bytes) THEN content.kind := P256
+      ELSIF Is(der, rest, "06052b81040022"::bytes) THEN content.kind := P384
+      ELSE ok := D.Read(der, at, stop, Name, name) & (at = stop); status := Unsupported END
+    ELSIF Is(der, name, "2a864886f70d010101"::bytes) THEN
+      (* SEQUENCE { modulus, exponent } *)
+      ok := Is(der, rest, "0500"::bytes); content.kind := RSA;
+      at := content.key.start; stop := at + content.key.count;
+      ok := ok & D.Read(der, at, stop, D.Sequence, all) & (at = stop);
+      at := all.start;
+      ok := ok & D.ReadNatural(der, at, stop, content.key) & D.ReadNatural(der, at, stop, content.exponent) & (at = stop)
+    ELSE status := Unsupported END;
+    IF ~ok THEN status := Syntax END
+  END;
+  RETURN status
+END Parse;
+
+(* Parse for one kind of key. *)
+PROCEDURE Expect(kind: INTEGER; data: ARRAY OF BYTE; part: Bytes.Range; VAR der: Block; VAR content: Content): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Parse(data, part, der, content);
+  IF (status = Ok) & (content.kind # kind) THEN status := Unsupported END;
+  RETURN status
+END Expect;
+
+(** What a public file holds: Ed25519, X25519, RSA, P256 or P384. Unknown for anything that is not a proper
+   public file of one of them. The key itself may still be refused when it is read. *)
+PROCEDURE KindOf*(data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR der: Block; content: Content; kind: INTEGER;
+BEGIN
+  IF Parse(data, part, der, content) = Ok THEN kind := content.kind ELSE kind := Unknown END;
+  RETURN kind
+END KindOf;
+
+(* The content of the range at the front of out. FALSE when it has another length. *)
+PROCEDURE Cut(der: Block; part: Bytes.Range; VAR out: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := part.count = LEN(out);
+  IF ok THEN FOR i := 0 TO LEN(out) - 1 DO out[i] := der[part.start + i] END END;
+  RETURN ok
+END Cut;
+
+(** Read a public key from this part of data, a PEM or DER file. InvalidRange when the part does not lie in it. Syntax, Unsupported,
+   TooLarge or InvalidKey, as the head of this module tells. On failure key is unchanged. *)
+PROCEDURE ReadEd25519*(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: Ed.PublicKey): INTEGER;
+VAR der: Block; content: Content; block: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  status := Expect(Ed25519, data, part, der, content);
+  IF status = Ok THEN
+    IF Cut(der, content.key, block) THEN status := Ed.ImportPublic(block, key) ELSE status := InvalidKey END
+  END;
+  RETURN status
+END ReadEd25519;
+
+(** Read a public key from this part of data, a PEM or DER file. InvalidRange when the part does not lie in it. Syntax, Unsupported,
+   TooLarge or InvalidKey, as the head of this module tells. On failure key is unchanged. *)
+PROCEDURE ReadX25519*(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: X.PublicKey): INTEGER;
+VAR der: Block; content: Content; block: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  status := Expect(X25519, data, part, der, content);
+  IF status = Ok THEN
+    IF Cut(der, content.key, block) THEN status := X.ImportPublic(block, key) ELSE status := InvalidKey END
+  END;
+  RETURN status
+END ReadX25519;
+
+(** Read a public key on P-256 or P-384 from this part of data, a PEM or DER file. ECDSA.CurveOf(key) tells which. InvalidRange when the
+   part does not lie in it. Syntax, Unsupported, TooLarge or InvalidKey, as the head of this module tells. On failure key is unchanged. *)
+PROCEDURE ReadECDSA*(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: EC.PublicKey): INTEGER;
+VAR der: Block; content: Content; short: ARRAY 65 OF BYTE; long: ARRAY 97 OF BYTE; status: INTEGER; (* LIMITS.md#pem-and-der *)
+BEGIN
+  status := Parse(data, part, der, content);
+  IF status # Ok THEN
+  ELSIF content.kind = P256 THEN
+    IF Cut(der, content.key, short) THEN status := EC.ImportPublic(short, key) ELSE status := InvalidKey END
+  ELSIF content.kind = P384 THEN
+    IF Cut(der, content.key, long) THEN status := EC.ImportPublic(long, key) ELSE status := InvalidKey END
+  ELSE status := Unsupported END;
+  RETURN status
+END ReadECDSA;
+
+(** Read a public key from this part of data, a PEM or DER file. InvalidRange when the part does not lie in it. Syntax, Unsupported,
+   TooLarge or InvalidKey, as the head of this module tells. On failure key is unchanged. *)
+PROCEDURE ReadRSA*(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: R.PublicKey): INTEGER;
+VAR der: Block; content: Content; status: INTEGER;
+BEGIN
+  status := Expect(RSA, data, part, der, content);
+  IF status = Ok THEN status := R.ImportRange(der, content.key, content.exponent, key) END;
+  RETURN status
+END ReadRSA;
+
+(* The 16 bytes before the 32 of the private key: SEQUENCE { 0, SEQUENCE { name }, OCTET STRING { OCTET STRING } }. *)
+PROCEDURE Frame(kind: INTEGER; VAR frame: ARRAY OF BYTE);
+BEGIN
+  frame[0] := 30H; frame[1] := 46; frame[2] := 2; frame[3] := 1; frame[4] := 0; frame[5] := 30H; frame[6] := 5;
+  frame[7] := 6; frame[8] := 3; frame[9] := 2BH; frame[10] := 65H; frame[11] := 6EH; frame[12] := 4;
+  frame[13] := 34; frame[14] := 4; frame[15] := 32;
+  IF kind = Ed25519 THEN frame[11] := 70H END
+END Frame;
+
+(* Does DER whose first bytes are head make one SEQUENCE of most bytes, or of up to slack bytes less? *)
+PROCEDURE Spans(head: ARRAY OF BYTE; most, slack: INTEGER): BOOLEAN;
+VAR size: INTEGER;
+BEGIN
+  size := -1;
+  IF head[0] # 30H THEN
+  ELSIF head[1] < 128 THEN size := 2 + head[1]
+  ELSIF (head[1] = 129) & (head[2] >= 128) THEN size := 3 + head[2]
+  ELSIF (head[1] = 130) & (head[2] > 0) THEN size := 4 + 256*head[2] + head[3] END;
+  RETURN (size <= most) & (size >= most - slack)
+END Spans;
+
+(* The 32 bytes of a private file. The frame is compared with the only one there is. No branch and no
+   address here depends on the 32 bytes in a proper file. *)
+PROCEDURE Secret(kind: INTEGER; data: ARRAY OF BYTE; part: Bytes.Range; VAR seed: ARRAY OF BYTE): INTEGER;
+VAR der: ARRAY PrivateDER OF BYTE; frame: ARRAY PrivateDER - Size OF BYTE; body: Body;
+    i, most, slack, bad, status: INTEGER; proper, right: BOOLEAN;
+BEGIN
+  status := Limits(data, part); bad := 0; most := 0; slack := 0;
+  IF status # Ok THEN
+  ELSIF IsPEM(data, part) THEN
+    status := Open(data, part, "PRIVATE KEY"::bytes, body);
+    IF status = Ok THEN
+      most := body.count DIV 4*3;
+      IF most = PrivateDER THEN bad := Decode(data, body, body.count, der)
+      ELSE slack := 2; bad := Decode(data, body, Least(body.count, 8), der) END
+    END
+  ELSE most := part.count; FOR i := 0 TO Least(most, PrivateDER) - 1 DO der[i] := data[part.start + i] END END;
+  IF status = Ok THEN
+    (* Another version (4) or another name (9 to 11) makes it some other proper file. *)
+    Frame(kind, frame); proper := TRUE; right := TRUE;
+    FOR i := 0 TO LEN(frame) - 1 DO
+      IF der[i] # frame[i] THEN IF (i = 4) OR (i >= 9) & (i <= 11) THEN right := FALSE ELSE proper := FALSE END END (* LIMITS.md#pem-and-der *)
+    END;
+    IF bad # 0 THEN status := Syntax
+    ELSIF most # PrivateDER THEN
+      IF Spans(der, most, slack) THEN status := Unsupported ELSE status := Syntax END
+    ELSIF ~proper THEN status := Syntax
+    ELSIF ~right THEN status := Unsupported
+    ELSE FOR i := 0 TO Size - 1 DO seed[i] := der[LEN(frame) + i] END END
+  END;
+  SYSTEM.WIPE(der);
+  RETURN status
+END Secret;
+
+PROCEDURE ReadEd25519PrivateWork(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: Ed.PrivateKey): INTEGER;
+VAR seed: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  status := Secret(Ed25519, data, part, seed);
+  IF status = Ok THEN status := Ed.ImportPrivate(seed, key) END;
+  SYSTEM.WIPE(seed);
+  RETURN status
+END ReadEd25519PrivateWork;
+
+(** Read a private key as PKCS #8 of version 1, without attributes and without the public key: what "openssl genpkey" writes. It takes
+   the same steps for every key. InvalidRange when the part does not lie in data. Syntax, Unsupported, TooLarge or InvalidKey, as the
+   head of this module tells. On failure key is unchanged. Wipe data after the call. *)
+PROCEDURE ReadEd25519Private*(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: Ed.PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: Ed.PrivateKey): INTEGER;
+BEGIN
+  work := ReadEd25519PrivateWork; IF Scrub.never THEN work := ReadEd25519Private END;
+  status := work(data, part, key); Scrub.Stack;
+  RETURN status
+END ReadEd25519Private;
+
+PROCEDURE ReadX25519PrivateWork(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: X.PrivateKey): INTEGER;
+VAR seed: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  status := Secret(X25519, data, part, seed);
+  IF status = Ok THEN status := X.ImportPrivate(seed, key) END;
+  SYSTEM.WIPE(seed);
+  RETURN status
+END ReadX25519PrivateWork;
+
+(** Read a private key as PKCS #8 of version 1, without attributes and without the public key: what "openssl genpkey" writes. It takes
+   the same steps for every key. InvalidRange when the part does not lie in data. Syntax, Unsupported, TooLarge or InvalidKey, as the
+   head of this module tells. On failure key is unchanged. Wipe data after the call. *)
+PROCEDURE ReadX25519Private*(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: X.PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; part: Bytes.Range; VAR key: X.PrivateKey): INTEGER;
+BEGIN
+  work := ReadX25519PrivateWork; IF Scrub.never THEN work := ReadX25519Private END;
+  status := work(data, part, key); Scrub.Stack;
+  RETURN status
+END ReadX25519Private;
+
+(* Put text at file[at] and move at behind it. *)
+PROCEDURE Put(text: ARRAY OF BYTE; VAR file: ARRAY OF BYTE; VAR at: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(text) - 1 DO file[at + i] := text[i] END;
+  INC(at, LEN(text))
+END Put;
+
+(* der as PEM. It is at most 48 bytes, so there is one line. Without a branch on its content. *)
+PROCEDURE Wrap(der, label: ARRAY OF BYTE; VAR file: ARRAY OF BYTE);
+VAR at, i, j, word, characters: INTEGER;
+BEGIN
+  at := 0; Put("-----BEGIN "::bytes, file, at); Put(label, file, at); Put("-----\n"::bytes, file, at);
+  i := 0;
+  WHILE i < LEN(der) DO
+    word := 0; characters := Least(LEN(der) - i, 3) + 1;
+    FOR j := 0 TO 2 DO word := LSL(word, 8); IF i + j < LEN(der) THEN word := L.Or(word, der[i + j]) END END; (* LIMITS.md#pem-and-der *)
+    FOR j := 0 TO 3 DO (* LIMITS.md#pem-and-der *)
+      IF j < characters THEN file[at] := Character(L.And(ASR(word, 18 - 6*j), 63)) ELSE file[at] := 61 END;
+      INC(at)
+    END;
+    INC(i, 3)
+  END;
+  Put("\n-----END "::bytes, file, at); Put(label, file, at); Put("-----\n"::bytes, file, at);
+  ASSERT(at = LEN(file))
+END Wrap;
+
+(* A public file around 32 bytes. *)
+PROCEDURE Publish(kind: INTEGER; block: ARRAY OF BYTE; VAR file: ARRAY OF BYTE);
+VAR der: ARRAY PublicDER OF BYTE; i: INTEGER;
+BEGIN
+  der[0] := 30H; der[1] := 42; der[2] := 30H; der[3] := 5; der[4] := 6; der[5] := 3; der[6] := 2BH; der[7] := 65H;
+  der[8] := 6EH; der[9] := 3; der[10] := 33; der[11] := 0;
+  IF kind = Ed25519 THEN der[8] := 70H END;
+  FOR i := 0 TO Size - 1 DO der[12 + i] := block[i] END;
+  IF LEN(file) = PublicPEM THEN Wrap(der, "PUBLIC KEY"::bytes, file)
+  ELSE FOR i := 0 TO PublicDER - 1 DO file[i] := der[i] END END
+END Publish;
+
+(** Write a public key: PEM when file has Ed25519PublicPEM elements, DER when it has Ed25519PublicDER, InvalidRange for any other length.
+   InvalidKey when the key was never set. On failure file is unchanged. *)
+PROCEDURE WriteEd25519*(key: Ed.PublicKey; VAR file: ARRAY OF BYTE): INTEGER;
+VAR block: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(file) # PublicPEM) & (LEN(file) # PublicDER) THEN status := InvalidRange
+  ELSE
+    status := Ed.ExportPublic(key, block);
+    IF status = Ok THEN Publish(Ed25519, block, file) END
+  END;
+  RETURN status
+END WriteEd25519;
+
+(** Write a public key: PEM when file has X25519PublicPEM elements, DER when it has X25519PublicDER, InvalidRange for any other length.
+   InvalidKey when the key was never set. On failure file is unchanged. *)
+PROCEDURE WriteX25519*(key: X.PublicKey; VAR file: ARRAY OF BYTE): INTEGER;
+VAR block: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(file) # PublicPEM) & (LEN(file) # PublicDER) THEN status := InvalidRange
+  ELSE
+    status := X.ExportPublic(key, block);
+    IF status = Ok THEN Publish(X25519, block, file) END
+  END;
+  RETURN status
+END WriteX25519;
+
+PROCEDURE Conceal(kind: INTEGER; seed: ARRAY OF BYTE; VAR file: ARRAY OF BYTE);
+VAR der: ARRAY PrivateDER OF BYTE; i: INTEGER;
+BEGIN
+  Frame(kind, der); FOR i := 0 TO Size - 1 DO der[PrivateDER - Size + i] := seed[i] END;
+  IF LEN(file) = PrivatePEM THEN Wrap(der, "PRIVATE KEY"::bytes, file)
+  ELSE FOR i := 0 TO PrivateDER - 1 DO file[i] := der[i] END END;
+  SYSTEM.WIPE(der)
+END Conceal;
+
+PROCEDURE WriteEd25519PrivateWork(key: Ed.PrivateKey; VAR file: ARRAY OF BYTE): INTEGER;
+VAR seed: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(file) # PrivatePEM) & (LEN(file) # PrivateDER) THEN status := InvalidRange
+  ELSE
+    status := Ed.ExportPrivate(key, seed);
+    IF status = Ok THEN Conceal(Ed25519, seed, file) END;
+    SYSTEM.WIPE(seed)
+  END;
+  RETURN status
+END WriteEd25519PrivateWork;
+
+(** Write a private key as PKCS #8: PEM when file has Ed25519PrivatePEM elements, DER when it has Ed25519PrivateDER, InvalidRange for any
+   other length. InvalidKey when the key is not set. On failure file is unchanged. THE FILE IS NOT ENCRYPTED. Wipe the array when it is
+   saved. *)
+PROCEDURE WriteEd25519Private*(key: Ed.PrivateKey; VAR file: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: Ed.PrivateKey; VAR file: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := WriteEd25519PrivateWork; IF Scrub.never THEN work := WriteEd25519Private END;
+  status := work(key, file); Scrub.Stack;
+  RETURN status
+END WriteEd25519Private;
+
+PROCEDURE WriteX25519PrivateWork(key: X.PrivateKey; VAR file: ARRAY OF BYTE): INTEGER;
+VAR seed: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(file) # PrivatePEM) & (LEN(file) # PrivateDER) THEN status := InvalidRange
+  ELSE
+    status := X.ExportPrivate(key, seed);
+    IF status = Ok THEN Conceal(X25519, seed, file) END;
+    SYSTEM.WIPE(seed)
+  END;
+  RETURN status
+END WriteX25519PrivateWork;
+
+(** Write a private key as PKCS #8: PEM when file has X25519PrivatePEM elements, DER when it has X25519PrivateDER, InvalidRange for any
+   other length. InvalidKey when the key is not set. On failure file is unchanged. THE FILE IS NOT ENCRYPTED. Wipe the array when it is
+   saved. *)
+PROCEDURE WriteX25519Private*(key: X.PrivateKey; VAR file: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: X.PrivateKey; VAR file: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := WriteX25519PrivateWork; IF Scrub.never THEN work := WriteX25519Private END;
+  status := work(key, file); Scrub.Stack;
+  RETURN status
+END WriteX25519Private;
+END Crypto.Core.Keys.

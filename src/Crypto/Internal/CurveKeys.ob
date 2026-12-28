@@ -1,0 +1,72 @@
+MODULE Crypto.Internal.CurveKeys;
+
+(* Private to this package. Public points and secret scalars on P-256 and P-384, for ECDSA and ECDH.
+   A scalar is a secret number of c.size bytes, the highest first. Only whether it is usable is
+   ever decided on. The callers sweep the stack. *)
+IMPORT SYSTEM, C := Crypto.Core, R := Crypto.Core.Random, E := Crypto.Internal.CurvePrime,
+  F := Crypto.Internal.FieldPrime;
+
+CONST P256* = 256; P384* = 384; MaxPublic* = 97; MaxScalar* = 48; (* LIMITS.md#p-256-and-p-384 *)
+
+TYPE
+  (* The curve, or 0, and the point as it was imported. *)
+  Public* = RECORD curve*: INTEGER; data*: ARRAY MaxPublic OF BYTE END;
+  Scalar* = ARRAY MaxScalar OF BYTE;
+
+(* The bytes of a point: 65, 97, or 0 for a key that was never set. *)
+PROCEDURE SizeOf*(key: Public): INTEGER;
+VAR size: INTEGER;
+BEGIN
+  IF key.curve = 0 THEN size := 0 ELSE size := 1 + key.curve DIV 4 END;
+  RETURN size
+END SizeOf;
+
+(* InvalidKey for everything but the byte 4 and the coordinates of a point on the curve
+   that has this length. The neutral point has no such form. *)
+PROCEDURE Import*(data: ARRAY OF BYTE; VAR key: Public): INTEGER;
+VAR p: E.Point; i, curve, status: INTEGER;
+BEGIN
+  curve := 0;
+  IF (LEN(data) = 65) & (data[0] = 4) THEN IF E.Load(E.p256, data, 1, p) THEN curve := P256 END
+  ELSIF (LEN(data) = 97) & (data[0] = 4) THEN IF E.Load(E.p384, data, 1, p) THEN curve := P384 END END;
+  IF curve = 0 THEN status := C.InvalidKey
+  ELSE
+    key.curve := curve; status := C.Ok;
+    FOR i := 0 TO LEN(data) - 1 DO key.data[i] := data[i] END
+  END;
+  RETURN status
+END Import;
+
+(* data must have SizeOf(key) elements. *)
+PROCEDURE Export*(key: Public; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF key.curve = 0 THEN status := C.InvalidKey
+  ELSIF LEN(data) # SizeOf(key) THEN status := C.InvalidRange
+  ELSE FOR i := 0 TO LEN(data) - 1 DO data[i] := key.data[i] END; status := C.Ok END;
+  RETURN status
+END Export;
+
+
+(* A random scalar: a number of twice the length modulo the order, so that no value is
+   noticeably more likely and nothing is drawn again. *)
+PROCEDURE Draw*(c: E.Curve; VAR scalar: Scalar): INTEGER;
+VAR data: ARRAY 2*MaxScalar OF BYTE; high, low: F.Element; ignored, status: INTEGER; (* LIMITS.md#p-256-and-p-384 *)
+BEGIN
+  status := R.Fill(data);
+  IF status = C.Ok THEN
+    ignored := F.Load(c.n, data, 0, FALSE, high); ignored := F.Load(c.n, data, c.size, FALSE, low);
+    F.Lift(c.n, high, high); F.Add(c.n, high, low, low); F.Store(c.n, low, FALSE, scalar, 0)
+  END;
+  SYSTEM.WIPE(data);
+  RETURN status
+END Draw;
+
+(* The public key of a usable scalar. curve is the one that c is. *)
+PROCEDURE PublicOf*(c: E.Curve; curve: INTEGER; scalar: ARRAY OF BYTE; VAR key: Public);
+VAR p: E.Point;
+BEGIN
+  E.Multiply(c, scalar, c.g, p);
+  key.curve := curve; key.data[0] := 4; E.Store(c, p, key.data, 1)
+END PublicOf;
+END Crypto.Internal.CurveKeys.

@@ -1,0 +1,13 @@
+MODULE Reader;
+IMPORT Bytes, K := Crypto.Core.Keys, Ed := Crypto.Core.Ed25519, X := Crypto.Core.X25519, EC := Crypto.Core.ECDSA, R := Crypto.Core.RSA;
+
+(* 1 Ed25519, 2 X25519, 3 RSA, 4 ECDSA, 5 Ed25519 private, 6 X25519 private. *)
+PROCEDURE Read*(op: INTEGER; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR ed: Ed.PublicKey; x: X.PublicKey; r: R.PublicKey; ec: EC.PublicKey; a: Ed.PrivateKey; b: X.PrivateKey; status: INTEGER;
+BEGIN
+  IF op = 1 THEN status := K.ReadEd25519(data, part, ed) ELSIF op = 2 THEN status := K.ReadX25519(data, part, x)
+  ELSIF op = 3 THEN status := K.ReadRSA(data, part, r) ELSIF op = 4 THEN status := K.ReadECDSA(data, part, ec)
+  ELSIF op = 5 THEN status := K.ReadEd25519Private(data, part, a) ELSE ASSERT(op = 6); status := K.ReadX25519Private(data, part, b) END;
+  RETURN status
+END Read;
+END Reader.

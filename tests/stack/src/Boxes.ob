@@ -1,0 +1,91 @@
+MODULE Boxes;
+(* SecretBox and SealedFile. *)
+IMPORT L := Look, Bytes, M := Bytes.Managed, B := Crypto.SecretBox, C := Crypto.Core.SecretBox, F := Crypto.SealedFile, G := Crypto.Core.SealedFile;
+
+CONST Label = "label";
+
+VAR k, fresh: B.Key; secret: ARRAY 32 OF BYTE; data: ARRAY 200 OF BYTE; sealed: ARRAY 240 OF BYTE; piece: ARRAY 210 OF BYTE; label: ARRAY 5 OF BYTE; box, texts, given, out: BYTES; text: STRING;
+  all, whole: Bytes.Range; seal, open, full, half, foreign, strange, long, late: F.State; filler: ARRAY 65600 OF BYTE; much, chunk: BYTES; cs, co: G.State; header, new: G.Header; head, start, rest: BYTES; some: ARRAY 300 OF BYTE; status, taken: INTEGER; same: BOOLEAN;
+
+PROCEDURE Prepare*;
+VAR i: INTEGER;
+BEGIN
+  all.start := 0; all.count := LEN(data); whole.start := 0; whole.count := LEN(sealed);
+  ASSERT((B.LoadKey(k, L.key) = B.Ok) & (C.Seal(k, L.data, label, sealed) = B.Ok));
+  ASSERT((B.SealBytesWith(k, L.bytes, Label, box) = B.Ok) & (B.SealTextWith(k, L.text, Label, texts) = B.Ok));
+  ASSERT((G.StartSealing(cs, k, header) = G.Ok) & (G.StartOpening(co, k, header) = G.Ok)); FOR i := 0 TO 199 DO piece[i] := L.data[i] END;
+  ASSERT((F.StartSealing(seal, k, start) = F.Ok) & (F.Add(seal, L.bytes, head) = F.Ok) & (F.Finish(seal, rest) = F.Ok)); head := start + head;
+  ASSERT((F.StartOpening(open, k) = F.Ok) & (F.StartOpening(half, k) = F.Ok) & (F.Add(half, head + rest, given) = F.Ok));
+  (* Two that open with another key: the right tag for that key is then a secret, and no longer the tag that lies in the sealed text. Only more than
+     64 KiB make Add seal or open a chunk by itself. *)
+  ASSERT((B.NewKey(fresh) = B.Ok) & (F.StartOpening(foreign, fresh) = F.Ok) & (F.StartOpening(strange, fresh) = F.Ok) & (F.Add(strange, head + rest, given) = F.Ok));
+  ASSERT(M.Freeze(filler, LEN(filler), much) = M.Ok); much := L.bytes + much;
+  ASSERT((F.StartSealing(long, k, start) = F.Ok) & (F.Add(long, much, chunk) = F.Ok)); chunk := start + chunk; chunk := chunk + L.bytes;
+  ASSERT((F.StartSealing(long, k, start) = F.Ok) & (F.StartOpening(late, k) = F.Ok));
+  ASSERT((F.StartSealing(seal, k, start) = F.Ok) & (F.StartSealing(full, k, start) = F.Ok) & (F.Add(full, L.bytes, given) = F.Ok)); head := head + rest
+END Prepare;
+
+(* What a call gave out or got for everyone to see. A nonce is drawn again for each message, so all of these differ in each round. *)
+PROCEDURE Known(data: BYTES);
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data); IF part.count > LEN(some) THEN part.count := LEN(some) END;
+  ASSERT(M.CopyFrom(data, part, some, 0)); L.Public(some, part.count)
+END Known;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.At("Crypto.SecretBox.NewKey") THEN status := B.NewKey(fresh)
+  ELSIF L.At("Crypto.SecretBox.LoadKey") THEN status := B.LoadKey(k, L.key)
+  ELSIF L.At("Crypto.SecretBox.SaveKey") THEN status := B.SaveKey(k, secret)
+  ELSIF L.At("Crypto.SecretBox.WipeKey") THEN B.WipeKey(k)
+  ELSIF L.At("Crypto.Core.SecretBox.NewKey") THEN status := C.NewKey(fresh)
+  ELSIF L.At("Crypto.Core.SecretBox.LoadKey") THEN status := C.LoadKey(k, L.key)
+  ELSIF L.At("Crypto.Core.SecretBox.SaveKey") THEN status := C.SaveKey(k, secret)
+  ELSIF L.At("Crypto.SealedFile.SaveKey") THEN status := F.SaveKey(k, secret)
+  ELSIF L.At("Crypto.Core.SecretBox.WipeKey") THEN C.WipeKey(k)
+  ELSIF L.At("Crypto.Core.SecretBox.LoadKeyRange") THEN all.count := 32; status := C.LoadKeyRange(k, L.data, all)
+  ELSIF L.Makes("Crypto.SecretBox.SealTextWith") THEN status := B.SealTextWith(k, L.text, Label, out)
+  ELSIF L.Makes("Crypto.SecretBox.SealBytesWith") THEN status := B.SealBytesWith(k, L.bytes, Label, out)
+  ELSIF L.Makes("Crypto.SecretBox.OpenBytesWith") THEN status := B.OpenBytesWith(k, box, Label, given)
+  ELSIF L.Makes("Crypto.SecretBox.OpenBytesWith, refused") THEN status := B.OpenBytesWith(k, box, "other", given)
+  ELSIF L.Makes("Crypto.SecretBox.OpenTextWith") THEN status := B.OpenTextWith(k, texts, Label, text)
+  ELSIF L.Makes("Crypto.SecretBox.OpenTextWith, refused") THEN status := B.OpenTextWith(k, texts, "other", text)
+  ELSIF L.At("Crypto.Core.SecretBox.Seal") THEN status := C.Seal(k, L.data, label, sealed)
+  ELSIF L.At("Crypto.Core.SecretBox.SealRange") THEN status := C.SealRange(k, L.data, all, label, sealed)
+  ELSIF L.At("Crypto.Core.SecretBox.Open") THEN status := C.Open(k, sealed, label, data)
+  ELSIF L.At("Crypto.Core.SecretBox.Open, refused") THEN status := C.Open(k, sealed, secret, data)
+  ELSIF L.At("Crypto.Core.SecretBox.OpenRange") THEN status := C.OpenRange(k, sealed, whole, label, data)
+  ELSIF L.At("Crypto.Core.SecretBox.OpenRange, refused") THEN status := C.OpenRange(k, sealed, whole, secret, data)
+  ELSIF L.At("Crypto.SealedFile.NewKey") THEN status := F.NewKey(fresh)
+  ELSIF L.At("Crypto.SealedFile.LoadKey") THEN status := F.LoadKey(k, L.key)
+  ELSIF L.At("Crypto.SealedFile.WipeKey") THEN F.WipeKey(k)
+  ELSIF L.At("Crypto.SealedFile.Wipe") THEN F.Wipe(seal)
+  ELSIF L.Makes("Crypto.SealedFile.StartSealing") THEN status := F.StartSealing(seal, k, out)
+  ELSIF L.Makes("Crypto.SealedFile.StartOpening") THEN status := F.StartOpening(open, k)
+  ELSIF L.Makes("Crypto.SealedFile.Add, sealing") THEN status := F.Add(seal, L.bytes, out)
+  ELSIF L.Makes("Crypto.SealedFile.Add, opening") THEN status := F.Add(open, head, given)
+  ELSIF L.Makes("Crypto.SealedFile.Add, sealing, a whole chunk") THEN status := F.Add(long, much, given)
+  ELSIF L.Makes("Crypto.SealedFile.Add, opening, a whole chunk") THEN status := F.Add(late, chunk, given)
+  ELSIF L.Makes("Crypto.SealedFile.Add, opening, refused") THEN status := F.Add(foreign, chunk, given)
+  ELSIF L.Makes("Crypto.SealedFile.Finish, sealing") THEN status := F.Finish(full, out)
+  ELSIF L.Makes("Crypto.SealedFile.Finish, opening") THEN status := F.Finish(half, given)
+  ELSIF L.Makes("Crypto.SealedFile.Finish, opening, refused") THEN status := F.Finish(strange, given)
+  ELSIF L.At("Crypto.Core.SealedFile.LoadKey") THEN status := G.LoadKey(k, L.key)
+  ELSIF L.At("Crypto.Core.SealedFile.WipeKey") THEN G.WipeKey(k)
+  ELSIF L.At("Crypto.Core.SealedFile.Wipe") THEN G.Wipe(cs)
+  ELSIF L.At("Crypto.Core.SealedFile.StartSealing") THEN status := G.StartSealing(cs, k, new)
+  ELSIF L.At("Crypto.Core.SealedFile.StartOpening") THEN status := G.StartOpening(co, k, header)
+  ELSIF L.At("Crypto.Core.SealedFile.SealChunk") THEN status := G.SealChunk(cs, piece, 190, TRUE)
+  ELSIF L.At("Crypto.Core.SealedFile.OpenChunk, refused") THEN status := G.OpenChunk(co, piece, 200, TRUE)
+  END;
+  taken := L.Move(L.to, L.low, L.All);
+  (* That these calls did what their names say. *)
+  IF (L.name = "Crypto.SecretBox.OpenTextWith, refused") OR (L.name = "Crypto.Core.SecretBox.OpenRange, refused") OR (L.name = "Crypto.SealedFile.Add, opening, refused") OR (L.name = "Crypto.SealedFile.Finish, opening, refused") THEN ASSERT(status = B.NotAuthentic)
+  ELSIF (L.name = "Crypto.SealedFile.Add, sealing, a whole chunk") OR (L.name = "Crypto.SealedFile.Add, opening, a whole chunk") THEN ASSERT((status = B.Ok) & (LEN(given) >= 65536)) END;
+  IF L.name = "Crypto.Core.SealedFile.SealChunk" THEN L.Public(piece, 206) END;
+  L.Public(sealed, LEN(sealed)); L.Public(header, LEN(header)); L.Public(new, LEN(new)); Known(box); Known(texts); Known(head); Known(out);
+  (* Found by comparing, on macOS arm64: making BYTES of 200 bytes of sealed text leaves their byte 128 in a register. The nonce is before them. *)
+  IF (L.name = "Crypto.SecretBox.SealTextWith") OR (L.name = "Crypto.SecretBox.SealBytesWith") THEN L.PublicByte(some[152]) END
+END Do;
+END Boxes.

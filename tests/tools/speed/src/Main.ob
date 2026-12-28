@@ -1,0 +1,122 @@
+MODULE Main;
+(* The least of many runs. With a word behind the name of the program, seconds of Argon2id instead, the least of three. *)
+IMPORT SYSTEM, Bytes, Console := IO.Console, IO, Time, Text, X := Crypto.Internal.ChaCha, P := Crypto.Internal.Poly1305, C := Crypto.ExplicitNonce.ChaCha20Poly1305,
+  G := Crypto.ExplicitNonce.AESGCM, A := Crypto.Internal.AES, H := Crypto.Internal.GHASH, S := Crypto.Core.SHA256, M := Crypto.Core.HMAC256, N := Crypto.Internal.Narrow, K := Crypto.HKDF,
+  S5 := Crypto.Core.SHA512, B3 := Crypto.Core.BLAKE3, Z := Crypto.Internal.Scrub, B := Crypto.SecretBox, D := Crypto.Random,
+  R := Crypto.Argon2id, Box := Crypto.PasswordBox, Process,
+  XK := Crypto.Core.X25519, Ed := Crypto.Core.Ed25519, Sg := Crypto.Core.ECDSA, Ag := Crypto.Core.ECDH, Kem := Crypto.Core.MLKEM768, Two := Crypto.Core.X25519MLKEM768;
+CONST Size = 16384;
+VAR data: ARRAY Size OF BYTE; clock: Time.Clock; all, small: Bytes.Range; key: ARRAY 32 OF BYTE; nonce: C.Nonce; gn: G.Nonce; x: X.State; q: P.State; c: C.Key; g: G.Key; aes: A.Key; h: H.State;
+  cs: C.State; gs: G.State; block: A.Block; m: M.Key; ms: M.State; tag: ARRAY 16 OF BYTE; digest: S.Digest; narrow: N.State; k1: ARRAY 32 OF BYTE; h2: S.State; long: S5.Digest; wide: B3.Digest; box: B.Key; closed, drawn: BYTES; opened: STRING;
+    xk: XK.PrivateKey; xp: XK.PublicKey; xs: XK.Secret; ed: Ed.PrivateKey; ep: Ed.PublicKey; es: Ed.Signature; sg: Sg.PrivateKey; sp: Sg.PublicKey; signature: ARRAY Sg.MaxSignature OF BYTE; placed: Bytes.Range;
+    ag, ag3: Ag.PrivateKey; ap, ap3: Ag.PublicKey; as: Ag.Secret256; as3: Ag.Secret384; kem: Kem.PrivateKey; kp: Kem.PublicKey; ks: Kem.Secret; sent: ARRAY Kem.CiphertextSize OF BYTE;
+    two: Two.PrivateKey; tp: Two.PublicKey; ts: Two.Secret; reply: ARRAY Two.CiphertextSize OF BYTE;
+
+PROCEDURE Do(what: INTEGER);
+VAR i, status: INTEGER; ct: C.Tag; gt: G.Tag;
+BEGIN
+  IF what = 0 THEN X.Open(x, key, nonce); X.Xor(x, data, all)
+  ELSIF what = 1 THEN P.Open(q, key); P.Update(q, data, all)
+  ELSIF what = 2 THEN ASSERT((C.Open(cs, c, nonce) = C.Ok) & (C.Encrypt(cs, data, all, ct) = C.Ok))
+  ELSIF what = 3 THEN FOR i := 1 TO Size DIV 64 DO A.Encrypt(aes, block) END
+  ELSIF what = 4 THEN H.Open(h, key); H.Update(h, data, all)
+  ELSIF what = 5 THEN ASSERT((G.Open(gs, g, gn) = G.Ok) & (G.Encrypt(gs, data, all, gt) = G.Ok))
+  ELSIF what = 6 THEN S.Hash(data, digest)
+  ELSIF what = 7 THEN X.Wipe(x)
+  ELSIF what = 8 THEN P.Wipe(q)
+  ELSIF what = 9 THEN ASSERT(C.Open(cs, c, nonce) = C.Ok); C.Wipe(cs)
+  ELSIF what = 10 THEN ASSERT((C.Open(cs, c, nonce) = C.Ok) & (C.Encrypt(cs, data, small, ct) = C.Ok))
+  ELSIF what = 11 THEN ASSERT(M.LoadKey(m, key) = M.Ok)
+  ELSIF what = 12 THEN ASSERT((M.Open(ms, m) = M.Ok) & (M.Finish(ms, digest) = M.Ok))
+  ELSIF what = 13 THEN M.WipeKey(m); status := M.LoadKey(m, key)
+  ELSIF what = 14 THEN N.Wipe(narrow)
+  ELSIF what = 15 THEN ASSERT(G.LoadKey(g, key) = G.Ok)
+  ELSIF what = 16 THEN ASSERT((G.Open(gs, g, gn) = G.Ok) & (G.Encrypt(gs, data, small, gt) = G.Ok))
+  ELSIF what = 17 THEN ASSERT(K.SHA256(key, nonce, "key"::bytes, k1) = 0); ASSERT(K.SHA256(key, nonce, "iv"::bytes, k1) = 0); ASSERT(K.SHA256(key, nonce, "next"::bytes, k1) = 0)
+  ELSIF what = 18 THEN S.Hash(key, digest)
+  ELSIF what = 19 THEN S5.Hash(key, long)
+  ELSIF what = 20 THEN B3.Hash(key, wide)
+  ELSIF what = 21 THEN ASSERT((M.Open(ms, m) = M.Ok) & (M.Update(ms, key) = M.Ok) & (M.Finish(ms, digest) = M.Ok))
+  ELSIF what = 22 THEN FOR i := 1 TO 100 DO S.Open(h2); ASSERT((S.Update(h2, key) = S.Ok) & (S.Finish(h2, digest) = S.Ok)) END; S.Wipe(h2)
+  ELSIF what = 23 THEN Z.Stack
+  ELSIF what = 24 THEN Z.Deep
+  ELSIF what = 25 THEN ASSERT(B.SealTextWith(box, "a text that has 32 characters...", "", closed) = B.Ok)
+  ELSIF what = 26 THEN ASSERT(B.OpenTextWith(box, closed, "", opened) = B.Ok)
+  ELSIF what = 27 THEN ASSERT(D.Bytes(32, drawn) = D.Ok)
+  ELSIF what = 28 THEN ASSERT(Ed.Sign(ed, key, es) = Ed.Ok)
+  ELSIF what = 29 THEN ASSERT(Ed.Verify(ep, key, es) = Ed.Ok)
+  ELSIF what = 30 THEN ASSERT(Sg.SignDigest(sg, key, Sg.DER, signature, placed) = Sg.Ok)
+  ELSIF what = 31 THEN ASSERT(Sg.VerifyRange(sp, key, signature, placed, Sg.DER) = Sg.Ok)
+  ELSIF what = 32 THEN ASSERT(XK.Agree(xk, xp, xs) = XK.Ok)
+  ELSIF what = 33 THEN ASSERT(Ag.Agree(ag, ap, as) = Ag.Ok)
+  ELSIF what = 34 THEN ASSERT(Ag.Agree(ag3, ap3, as3) = Ag.Ok)
+  ELSIF what = 35 THEN ASSERT(Kem.Generate(kem) = Kem.Ok)
+  ELSIF what = 36 THEN ASSERT(Kem.Encapsulate(kp, ks, sent) = Kem.Ok)
+  ELSIF what = 37 THEN ASSERT(Kem.Decapsulate(kem, sent, ks) = Kem.Ok)
+  ELSIF what = 38 THEN ASSERT((Two.Generate(two) = Two.Ok) & (Two.PublicOf(two, tp) = Two.Ok))
+  ELSIF what = 39 THEN ASSERT(Two.Encapsulate(tp, ts, reply) = Two.Ok)
+  ELSIF what = 40 THEN ASSERT(Two.Decapsulate(two, reply, ts) = Two.Ok)
+  END
+END Do;
+
+PROCEDURE Print(name: STRING; what, bytes: INTEGER);
+VAR i, j, n, least, took: INTEGER; start: Time.Instant; d: Time.Duration;
+BEGIN
+  least := 9223372036854775807; IF bytes = 0 THEN n := 10 ELSE n := 1 END;
+  FOR i := 1 TO 60 DO Time.Now(clock, start); FOR j := 1 TO n DO Do(what) END; ASSERT(Time.Since(clock, start, d)); took := Time.InNanoseconds(d); IF took < least THEN least := took END END;
+  IF bytes = 0 THEN name := name + ("  " + (Text.FromInt(least DIV n) + " ns")) ELSE name := name + ("  " + (Text.FromInt(least*1000 DIV bytes) + " ps/byte")) END;
+  ASSERT(Console.PrintLine(name) = IO.Ok)
+END Print;
+
+PROCEDURE Usual;
+VAR i: INTEGER;
+BEGIN
+  all.count := Size; small.count := 40; FOR i := 0 TO 31 DO key[i] := i*37 MOD 256 END; FOR i := 0 TO Size - 1 DO data[i] := i*11 MOD 256 END;
+  ASSERT((C.LoadKey(c, key) = C.Ok) & (G.LoadKey(g, key) = G.Ok)); A.Expand(aes, key, 0, 32);
+  Print("ChaCha20            ", 0, Size); Print("Poly1305            ", 1, Size); Print("ChaCha20-Poly1305   ", 2, Size);
+  Print("AES-256             ", 3, Size); Print("GHASH               ", 4, Size); Print("AES-256-GCM         ", 5, Size); Print("SHA-256             ", 6, Size);
+
+  Print("ChaCha wipe         ", 7, 0); Print("Poly1305 wipe       ", 8, 0); Print("Open and wipe       ", 9, 0); Print("Seal 40 bytes       ", 10, 0);
+  Print("HMAC256 load        ", 11, 0); Print("HMAC256 open, finish", 12, 0); Print("HMAC256 wipe, load  ", 13, 0); Print("SHA-256 wipe        ", 14, 0); Print("AES-GCM load        ", 15, 0); Print("AES-GCM 40 bytes    ", 16, 0); Print("HKDF 3 labels       ", 17, 0);
+  Print("SHA-256, 32 bytes   ", 18, 0); Print("SHA-512, 32 bytes   ", 19, 0); Print("BLAKE3, 32 bytes    ", 20, 0); Print("HMAC256, 32 bytes   ", 21, 0);
+  Print("SHA-256, 100 of 32  ", 22, 0);
+  ASSERT(B.LoadKey(box, key) = B.Ok);
+  Print("Scrub.Stack         ", 23, 0); Print("Scrub.Deep          ", 24, 0);
+  Print("SealText, 32 bytes  ", 25, 0); Print("OpenText, 32 bytes  ", 26, 0); Print("Random.Bytes, 32    ", 27, 0)
+END Usual;
+
+(* Signing and checking 32 bytes, agreeing on a secret, and the three steps of a KEM. *)
+PROCEDURE Pairs;
+BEGIN
+  ASSERT((Ed.Generate(ed) = Ed.Ok) & (Ed.PublicOf(ed, ep) = Ed.Ok) & (Sg.Generate(Sg.P256, sg) = Sg.Ok) & (Sg.PublicOf(sg, sp) = Sg.Ok));
+  ASSERT((XK.Generate(xk) = XK.Ok) & (XK.PublicOf(xk, xp) = XK.Ok) & (Ag.Generate(Ag.P256, ag) = Ag.Ok) & (Ag.PublicOf(ag, ap) = Ag.Ok) & (Ag.Generate(Ag.P384, ag3) = Ag.Ok) & (Ag.PublicOf(ag3, ap3) = Ag.Ok));
+  Print("Ed25519 sign        ", 28, 0); Print("Ed25519 verify      ", 29, 0); Print("ECDSA P-256 sign    ", 30, 0); Print("ECDSA P-256 verify  ", 31, 0);
+  Print("X25519 agree        ", 32, 0); Print("ECDH P-256 agree    ", 33, 0); Print("ECDH P-384 agree    ", 34, 0);
+  Print("ML-KEM-768 generate ", 35, 0); ASSERT(Kem.PublicOf(kem, kp) = Kem.Ok); Print("ML-KEM-768 encaps.  ", 36, 0); Print("ML-KEM-768 decaps.  ", 37, 0);
+  Print("Hybrid generate     ", 38, 0); Print("Hybrid encapsulate  ", 39, 0); Print("Hybrid decapsulate  ", 40, 0)
+END Pairs;
+
+(* A derivation with this cost, or with memory = 0 one call of PasswordBox that seals and one that opens. *)
+PROCEDURE Password(memory, passes, lanes: INTEGER);
+VAR cost: R.Cost; i, took, least: INTEGER; line, text: STRING; sealed: BYTES; start: Time.Instant; d: Time.Duration;
+BEGIN
+  cost.memory := memory; cost.passes := passes; cost.lanes := lanes; least := 9223372036854775807;
+  FOR i := 1 TO 3 DO
+    Time.Now(clock, start);
+    IF memory = 0 THEN ASSERT((Box.SealText("correct horse battery", "text", sealed) = Box.Ok) & (Box.OpenText("correct horse battery", sealed, text) = Box.Ok))
+    ELSE ASSERT(R.Derive("correct horse battery", "sixteen bytes..."::bytes, cost, key) = R.Ok) END;
+    ASSERT(Time.Since(clock, start, d)); took := Time.InNanoseconds(d); IF took < least THEN least := took END
+  END;
+  IF memory = 0 THEN line := "PasswordBox, seal and open"
+  ELSE line := Text.FromInt(memory DIV 1024) + " MiB, "; line := line + (Text.FromInt(passes) + " passes, "); line := line + (Text.FromInt(lanes) + " lanes") END;
+  line := line + ("  " + (Text.FromInt(least DIV 1000000) + " ms")); ASSERT(Console.PrintLine(line) = IO.Ok)
+END Password;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  IF Process.ArgumentCount() > 0 THEN
+    Password(19456, 2, 1); Password(65536, 3, 1); Password(65536, 3, 4); Password(131072, 3, 1); Password(262144, 3, 1); Password(262144, 4, 1); Password(0, 0, 0)
+  ELSE Usual; Pairs END;
+  RETURN 0
+END main;
+END Main.

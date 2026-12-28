@@ -1,0 +1,85 @@
+(* Expected values: OpenSSL, and the BLAKE3 authors' C code for BLAKE3, through tests/tools/oracle. *)
+MODULE Main;
+IMPORT Bytes, M := Bytes.Managed, S1 := Crypto.SHAKE128, S2 := Crypto.SHAKE256, B2 := Crypto.BLAKE2b, B1 := Crypto.BLAKE2s, B3 := Crypto.BLAKE3;
+
+CONST Key = "0123456789abcdef0123456789ABCDEF"::bytes;
+
+VAR words: STRING; many: BYTES;
+
+PROCEDURE Same(data: ARRAY OF BYTE; hex: STRING): BOOLEAN;
+VAR i: INTEGER; text, digits: STRING;
+BEGIN
+  digits := "0123456789abcdef"; text := "";
+  FOR i := 0 TO LEN(data) - 1 DO text := text + (STR(digits[data[i] DIV 16]) + STR(digits[data[i] MOD 16])) END;
+  RETURN text = hex
+END Same;
+
+PROCEDURE Fill;
+VAR i, x: INTEGER; data: ARRAY 2048 OF BYTE;
+BEGIN
+  x := 1;
+  FOR i := 0 TO 2047 DO x := (x*1103515245 + 12345) MOD 80000000H; data[i] := x DIV 65536 MOD 256 END;
+  ASSERT(M.Freeze(data, 2048, many) = M.Ok);
+  words := ""; FOR i := 1 TO 200 DO words := words + "a\u{E9}\u{20AC}\u{1F600}" END
+END Fill;
+
+PROCEDURE TryS1;
+VAR s: S1.State; o: ARRAY 50 OF BYTE; part: Bytes.Range;
+BEGIN
+  S1.HashText(words, o); ASSERT(Same(o, "070e09ed926ff4898170d72795f92b873fa814d2d0cac82f46a0945766ee699aa36abac56e1eeb48a3349afe4da69dfd2a6e"));
+  S1.HashBytes(many, o); ASSERT(Same(o, "70f4c511ab442b8ecc32e97cd6e43910bb4f5206e71b83cd4a0dd919117af3cbcdb1108f665d574e0382da1a1edd820ea1ae"));
+  S1.Hash("abc"::bytes, o); ASSERT(Same(o, "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc844c50af32acd3f2cdd066568706f509bc1bd"));
+  part.start := 1; part.count := 2; ASSERT(S1.HashRange("abc"::bytes, part, o) = S1.Ok); ASSERT(Same(o, "57a37507f05510843549bef7c8db665274674eb0c7f9e3e269820e503cf6fafaeecb71f3504664219517a8ebb5bd0e1d667b"));
+  S1.Open(s); ASSERT(S1.UpdateText(s, words) = S1.Ok); ASSERT(S1.UpdateBytes(s, many) = S1.Ok);
+  ASSERT(S1.Update(s, "abc"::bytes) = S1.Ok); ASSERT(S1.UpdateRange(s, "abc"::bytes, part) = S1.Ok);
+  ASSERT(S1.Finish(s, o) = S1.Ok); ASSERT(Same(o, "2e67eea40d9299b79101179c5d6fef7cea5916828b111d78a3fbf145019859f1eda4759cedef319fe074b5daa1c482583da1"));
+  ASSERT(S1.UpdateText(s, "") = S1.Closed); S1.Open(s); S1.Wipe(s); ASSERT(S1.Finish(s, o) = S1.Closed)
+END TryS1;
+
+PROCEDURE TryS2;
+VAR s: S2.State; o: ARRAY 50 OF BYTE; part: Bytes.Range;
+BEGIN
+  S2.HashText(words, o); ASSERT(Same(o, "e0b3dfae2724c3bd177d290160d773ce248760a3ecb81eef79b342d37f00672d49188f27775cbb110eda49186f5b31f9484f"));
+  S2.HashBytes(many, o); ASSERT(Same(o, "c5ef406cc432454624db968ab855cfe595dda32ed00ca8d14af69256b1dcc599776ceef20a720bb92bebe1d9d7f6b9fee449"));
+  S2.Hash("abc"::bytes, o); ASSERT(Same(o, "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f87"));
+  part.start := 1; part.count := 2; ASSERT(S2.HashRange("abc"::bytes, part, o) = S2.Ok); ASSERT(Same(o, "f46394bf921afd64931c8facb9755ae1c48093899cde695b0ffd40496f319734d1e60ed47d2bf36b924029dfb38ab481fec0"));
+  S2.Open(s); ASSERT(S2.UpdateText(s, words) = S2.Ok); ASSERT(S2.UpdateBytes(s, many) = S2.Ok);
+  ASSERT(S2.Update(s, "abc"::bytes) = S2.Ok); ASSERT(S2.UpdateRange(s, "abc"::bytes, part) = S2.Ok);
+  ASSERT(S2.Finish(s, o) = S2.Ok); ASSERT(Same(o, "c750a2bdb743c737965d8d3486ff2b5467a56ac77c1d28c3dff0e9971c5dc1333a6097cbbf2c2cf920518f711113dbd3c16f"));
+  ASSERT(S2.UpdateText(s, "") = S2.Closed); S2.Open(s); S2.Wipe(s); ASSERT(S2.Finish(s, o) = S2.Closed)
+END TryS2;
+
+PROCEDURE TryB2;
+VAR s: B2.State; o: ARRAY 20 OF BYTE;
+BEGIN
+  ASSERT(B2.OpenKeyed(s, ""::bytes, 20) = B2.InvalidKey);
+  ASSERT(B2.OpenKeyed(s, Key, 20) = B2.Ok); ASSERT(B2.UpdateText(s, words) = B2.Ok); ASSERT(B2.UpdateBytes(s, many) = B2.Ok);
+  ASSERT(B2.FinishTo(s, o) = B2.Ok); ASSERT(Same(o, "7a5c20209c31922ee4e0dbf5dd27fbdb0037924a"));
+  ASSERT(B2.OpenSize(s, 20) = B2.Ok); ASSERT(B2.UpdateText(s, words) = B2.Ok);
+  ASSERT(B2.FinishTo(s, o) = B2.Ok); ASSERT(Same(o, "f1c249de37dc8d848fd333fd2808200edfb79bbb"))
+END TryB2;
+
+PROCEDURE TryB1;
+VAR s: B1.State; o: ARRAY 20 OF BYTE;
+BEGIN
+  ASSERT(B1.OpenKeyed(s, ""::bytes, 20) = B1.InvalidKey);
+  ASSERT(B1.OpenKeyed(s, Key, 20) = B1.Ok); ASSERT(B1.UpdateText(s, words) = B1.Ok); ASSERT(B1.UpdateBytes(s, many) = B1.Ok);
+  ASSERT(B1.FinishTo(s, o) = B1.Ok); ASSERT(Same(o, "e821d1621f02a84cd9f3e1706a0d5f7ac3423b13"));
+  ASSERT(B1.OpenSize(s, 20) = B1.Ok); ASSERT(B1.UpdateText(s, words) = B1.Ok);
+  ASSERT(B1.FinishTo(s, o) = B1.Ok); ASSERT(Same(o, "99d169541240ba3e13243ce7b54a1455e3e7382e"))
+END TryB1;
+
+PROCEDURE TryB3;
+VAR s: B3.State; o: ARRAY 50 OF BYTE;
+BEGIN
+  ASSERT(B3.OpenKeyed(s, "short"::bytes) = B3.InvalidKey);
+  ASSERT(B3.OpenKeyed(s, Key) = B3.Ok); ASSERT(B3.UpdateText(s, words) = B3.Ok); ASSERT(B3.UpdateBytes(s, many) = B3.Ok);
+  ASSERT(B3.FinishLong(s, o) = B3.Ok); ASSERT(Same(o, "b90b4267d24f68ef2b4c7aaff27b3c73f79a6d2cde118bdbcfce4b5c60359237f583377a34e805e26061e850d2f216f9881e"));
+  B3.OpenDerive(s, "context"::bytes); ASSERT(B3.UpdateText(s, words) = B3.Ok);
+  ASSERT(B3.FinishLong(s, o) = B3.Ok); ASSERT(Same(o, "0985c51e3b9d6c954585a1391523bff240c6caf5e0ce5b63ed9abf7f5ce7d6eb996a9e02cb7cc0b3e92df775b79b4bc7e24e"));
+  ASSERT(B3.DeriveKey("context"::bytes, Key, o) = B3.Ok); ASSERT(Same(o, "46990543cb46c683e97b105d4d57c36143fd23721a6cda7dc18cef83151eefbe2af3bb19a2090921f7ce884de721642c2dee"))
+END TryB3;
+
+PROCEDURE main(): INTEGER;
+BEGIN Fill; TryS1; TryS2; TryB2; TryB1; TryB3; RETURN 0 END main;
+END Main.

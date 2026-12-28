@@ -1,0 +1,36 @@
+MODULE Crypto.Internal.Pages;
+
+(* Private to this package. Working memory for Argon2 and scrypt, in pages of 64 KiB. *)
+CONST
+  Words* = 8192; MaxPages = 4096; (* LIMITS.md#work-space *)
+  (* The most memory of one call, in KiB. *)
+  MaxKiB* = 262144; (* LIMITS.md#memory-for-passwords *)
+
+TYPE
+  Page* = POINTER TO RECORD word*: ARRAY Words OF INTEGER END;
+  Space* = RECORD count: INTEGER; page*: ARRAY MaxPages OF Page END;
+
+(* Zero and free every page. The system must not find secrets in memory it gives out again. *)
+PROCEDURE Release*(VAR s: Space);
+VAR i, j: INTEGER; p: Page;
+BEGIN
+  FOR i := 0 TO s.count - 1 DO
+    p := s.page[i]; FOR j := 0 TO Words - 1 DO p.word[j] := 0 END;
+    s.page[i] := NIL; FREE(p)
+  END;
+  s.count := 0
+END Release;
+
+(* kib is 1 through MaxKiB. On failure nothing stays allocated. *)
+PROCEDURE Allocate*(VAR s: Space; kib: INTEGER): BOOLEAN;
+VAR p: Page; ok: BOOLEAN;
+BEGIN
+  s.count := 0; ok := TRUE;
+  WHILE ok & (64*s.count < kib) DO
+    NEW(p); ok := p # NIL;
+    IF ok THEN s.page[s.count] := p; INC(s.count) END
+  END;
+  IF ~ok THEN Release(s) END;
+  RETURN ok
+END Allocate;
+END Crypto.Internal.Pages.

@@ -1,0 +1,85 @@
+(** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+MODULE Crypto.Core.SHA256;
+IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Narrow, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = 32; (* LIMITS.md#sha-2 *)
+  (** The longest message, in bytes. *)
+  MaxBytes* = E.MaxBytes;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+
+TYPE
+  (** The full digest. It is public. To compare one that depends on a secret, use Crypto.Core.Equal.Same. *)
+  Digest* = ARRAY Size OF BYTE;
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = RECORD engine: E.State END;
+
+(** Begin a new message. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+BEGIN E.Open(s.engine, Size) END Open;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN E.Update(s.engine, data, part) END UpdateRange;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN UpdateRange(s, data, part)
+END Update;
+
+(** Give the digest of the message and close the state. Closed when the state is not open, and digest is then unchanged. After a message
+   that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+BEGIN RETURN E.Finish(s.engine, digest) END Finish;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN E.Wipe(s.engine) END WipeWork;
+
+(** Zero and close the state, and zero the stack that it used. For keys and messages that are secret. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE HashRangeWork(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  Open(s); status := UpdateRange(s, data, part);
+  IF status = Ok THEN status := Finish(s, digest) END;
+  E.Wipe(s.engine);
+  RETURN status
+END HashRangeWork;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+BEGIN
+  work := HashRangeWork; IF Scrub.never THEN work := HashRange END;
+  status := work(data, part, digest); Scrub.Stack;
+  RETURN status
+END HashRange;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  ASSERT(HashRange(data, part, digest) = Ok)
+END Hash;
+END Crypto.Core.SHA256.

@@ -1,0 +1,57 @@
+(** Bytes of the operating system's random source, unchanged. There is no generator, seed
+   or fallback here. Crypto.Core.Random is the same without BYTES. *)
+MODULE Crypto.Random;
+IMPORT SYSTEM, C := Crypto.Core, Core := Crypto.Core.Random, M := Bytes.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The most that Bytes gives in one call. *)
+  MaxBytes* = 16777216; (* LIMITS.md#random-bytes *)
+
+(** Fill the whole array with random bytes, for a key, a salt or a token. Unavailable when the system gives none, and every byte is then
+   zero. Never use the array without testing the status. *)
+PROCEDURE Fill*(VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.Fill(data) END Fill;
+
+(** A number from 0 through n - 1, each equally likely. InvalidRange for n below 1, Unavailable when the system gives no random bytes. On
+   failure value is -1. *)
+PROCEDURE Below*(n: INTEGER; VAR value: INTEGER): INTEGER;
+BEGIN RETURN Core.Below(n, value) END Below;
+
+PROCEDURE BytesWork(count: INTEGER; VAR value: BYTES): INTEGER;
+VAR block: ARRAY 256 OF BYTE; piece, result, empty: BYTES; used, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  value := empty; status := Ok;
+  IF count < 0 THEN status := InvalidRange
+  ELSIF count > MaxBytes THEN status := TooLarge END;
+  WHILE (status = Ok) & (count > 0) DO
+    status := Core.Fill(block);
+    IF status = Ok THEN
+      used := LEN(block); IF used > count THEN used := count END;
+      ASSERT(M.Freeze(block, used, piece) = M.Ok);
+      result := result + piece; DEC(count, used)
+    END
+  END;
+  SYSTEM.WIPE(block);
+  IF status = Ok THEN value := result END;
+  RETURN status
+END BytesWork;
+
+(** A value of count random bytes, 0 through MaxBytes. InvalidRange for a negative count, TooLarge for more, Unavailable when the system
+   gives none. On failure value is empty. A BYTES value cannot be wiped, but no other copy stays on the stack. Keep a key in an array and
+   use Fill. *)
+PROCEDURE Bytes*(count: INTEGER; VAR value: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(count: INTEGER; VAR value: BYTES): INTEGER;
+BEGIN
+  work := BytesWork; IF Scrub.never THEN work := Bytes END;
+  status := work(count, value); Scrub.Deep;
+  RETURN status
+END Bytes;
+END Crypto.Random.

@@ -1,0 +1,31 @@
+MODULE Crypto.Internal.CurveManaged;
+
+(* Private to this package. BYTES and STRING values for the public-key modules. *)
+IMPORT Bytes, B := Bytes.Managed, C := Crypto.Core, E := Crypto.Core.Ed25519, M := Crypto.Internal.Managed;
+
+TYPE
+  Text* = RECORD (E.Source) text*: STRING END;
+  Data* = RECORD (E.Source) data*: BYTES END;
+
+(* Readers for the two records above. *)
+PROCEDURE ReadText*(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+BEGIN M.NextText(source(Text).text, at, block, part) END ReadText;
+
+PROCEDURE ReadData*(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+BEGIN M.NextBytes(source(Data).data, at, block, part) END ReadData;
+
+(* Copy data to the front of block. FALSE, and nothing copied, when it is longer. *)
+PROCEDURE Fits*(data: BYTES; VAR block: ARRAY OF BYTE): BOOLEAN;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN B.CopyFrom(data, part, block, 0)
+END Fits;
+
+(* Hand over a result: when status is Ok, value gets the whole of block. *)
+PROCEDURE Give*(status: INTEGER; block: ARRAY OF BYTE; VAR value: BYTES): INTEGER;
+BEGIN
+  IF status = C.Ok THEN value := BYTES(block) END;
+  RETURN status
+END Give;
+END Crypto.Internal.CurveManaged.

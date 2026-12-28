@@ -1,0 +1,223 @@
+MODULE OpenSSL;
+
+(* What the tables of the tests come from: the part of OpenSSL's libcrypto that they need, and BLAKE3 as
+   LLVM carries it, which is the C code of its authors. No code of this library is used here.
+   Every procedure traps when the C library reports an error. *)
+IMPORT SYSTEM, C, B := Bytes.Managed;
+
+TYPE
+  Block = ARRAY 128 OF BYTE;
+  Big = ARRAY 70000 OF BYTE;
+  (* The names of parameters. OpenSSL keeps the pointers until the parameters are made, so they stand in variables. *)
+  Name = ARRAY 16 OF BYTE;
+  (* SHA_CTX, SHA256_CTX, SHA512_CTX or a hasher of BLAKE3, wide enough for each. *)
+  State = ARRAY 2048 OF BYTE;
+
+VAR big: Big; Size, Pass, Salt, Memory, Passes, Lanes: Name;
+
+EXTERN "C" PROCEDURE digestKind(name: CSTRING): C.Pointer ["EVP_get_digestbyname"];
+EXTERN "C" PROCEDURE digestNew(): C.Pointer ["EVP_MD_CTX_new"];
+EXTERN "C" PROCEDURE digestFree(ctx: C.Pointer) ["EVP_MD_CTX_free"];
+EXTERN "C" PROCEDURE digestInit(ctx, kind, params: C.Pointer): INT32 ["EVP_DigestInit_ex2"];
+EXTERN "C" PROCEDURE digestUpdate(ctx: C.Pointer; data: BYTES): INT32 ["EVP_DigestUpdate"];
+EXTERN "C" PROCEDURE digestFinal(ctx: C.Pointer; VAR out: Block; VAR count: UINT32): INT32 ["EVP_DigestFinal_ex"];
+EXTERN "C" PROCEDURE digestLong(ctx: C.Pointer; VAR out: Big; count: INTEGER): INT32 ["EVP_DigestFinalXOF"];
+EXTERN "C" PROCEDURE pbkdf2(password, salt: BYTES; turns: INTEGER; kind: C.Pointer; size: INTEGER; VAR out: Big): INT32 ["PKCS5_PBKDF2_HMAC"];
+EXTERN "C" PROCEDURE scrypt(password, salt: BYTES; n, r, p, most: INTEGER; VAR out: Big; size: INTEGER): INT32 ["EVP_PBE_scrypt"];
+
+EXTERN "C" PROCEDURE hmac(kind: C.Pointer; key: BYTES; data: BYTES; VAR out: Block; VAR count: UINT32): C.Pointer ["HMAC"];
+EXTERN "C" PROCEDURE hkdfNew(kind: INTEGER; engine: C.Pointer): C.Pointer ["EVP_PKEY_CTX_new_id"];
+EXTERN "C" PROCEDURE hkdfFree(ctx: C.Pointer) ["EVP_PKEY_CTX_free"];
+EXTERN "C" PROCEDURE hkdfInit(ctx: C.Pointer): INT32 ["EVP_PKEY_derive_init"];
+EXTERN "C" PROCEDURE hkdfDigest(ctx, kind: C.Pointer): INT32 ["EVP_PKEY_CTX_set_hkdf_md"];
+EXTERN "C" PROCEDURE hkdfKey(ctx: C.Pointer; data: BYTES): INT32 ["EVP_PKEY_CTX_set1_hkdf_key"];
+EXTERN "C" PROCEDURE hkdfSalt(ctx: C.Pointer; data: BYTES): INT32 ["EVP_PKEY_CTX_set1_hkdf_salt"];
+EXTERN "C" PROCEDURE hkdfInfo(ctx: C.Pointer; data: BYTES): INT32 ["EVP_PKEY_CTX_add1_hkdf_info"];
+EXTERN "C" PROCEDURE hkdfDerive(ctx: C.Pointer; VAR out: Big; VAR count: INTEGER): INT32 ["EVP_PKEY_derive"];
+
+EXTERN "C" PROCEDURE listNew(): C.Pointer ["OSSL_PARAM_BLD_new"];
+EXTERN "C" PROCEDURE listFree(list: C.Pointer) ["OSSL_PARAM_BLD_free"];
+EXTERN "C" PROCEDURE listSize(list: C.Pointer; VAR name: Name; value: INTEGER): INT32 ["OSSL_PARAM_BLD_push_size_t"];
+EXTERN "C" PROCEDURE listNumber(list: C.Pointer; VAR name: Name; value: UINT32): INT32 ["OSSL_PARAM_BLD_push_uint32"];
+EXTERN "C" PROCEDURE listBytes(list: C.Pointer; VAR name: Name; value: BYTES): INT32 ["OSSL_PARAM_BLD_push_octet_string"];
+EXTERN "C" PROCEDURE listParams(list: C.Pointer): C.Pointer ["OSSL_PARAM_BLD_to_param"];
+EXTERN "C" PROCEDURE paramsFree(params: C.Pointer) ["OSSL_PARAM_free"];
+
+EXTERN "C" PROCEDURE macKind(context: C.Pointer; name: CSTRING; properties: C.Pointer): C.Pointer ["EVP_MAC_fetch"];
+EXTERN "C" PROCEDURE macNew(mac: C.Pointer): C.Pointer ["EVP_MAC_CTX_new"];
+EXTERN "C" PROCEDURE macFree(ctx: C.Pointer) ["EVP_MAC_CTX_free"];
+EXTERN "C" PROCEDURE macInit(ctx: C.Pointer; key: BYTES; params: C.Pointer): INT32 ["EVP_MAC_init"];
+EXTERN "C" PROCEDURE macUpdate(ctx: C.Pointer; data: BYTES): INT32 ["EVP_MAC_update"];
+EXTERN "C" PROCEDURE macFinal(ctx: C.Pointer; VAR out: Block; VAR count: INTEGER; most: INTEGER): INT32 ["EVP_MAC_final"];
+
+EXTERN "C" PROCEDURE kdfKind(context: C.Pointer; name: CSTRING; properties: C.Pointer): C.Pointer ["EVP_KDF_fetch"];
+EXTERN "C" PROCEDURE kdfNew(kdf: C.Pointer): C.Pointer ["EVP_KDF_CTX_new"];
+EXTERN "C" PROCEDURE kdfFree(ctx: C.Pointer) ["EVP_KDF_CTX_free"];
+EXTERN "C" PROCEDURE kdfDerive(ctx: C.Pointer; VAR out: Big; count: INTEGER; params: C.Pointer): INT32 ["EVP_KDF_derive"];
+
+EXTERN "C" PROCEDURE cipherKind(context: C.Pointer; name: CSTRING; properties: C.Pointer): C.Pointer ["EVP_CIPHER_fetch"];
+EXTERN "C" PROCEDURE cipherNew(): C.Pointer ["EVP_CIPHER_CTX_new"];
+EXTERN "C" PROCEDURE cipherFree(ctx: C.Pointer) ["EVP_CIPHER_CTX_free"];
+EXTERN "C" PROCEDURE cipherChoose(ctx, kind, engine, key, nonce: C.Pointer; encrypt: INTEGER): INT32 ["EVP_CipherInit_ex"];
+EXTERN "C" PROCEDURE cipherKey(ctx, kind, engine: C.Pointer; VAR key, nonce: Block; encrypt: INTEGER): INT32 ["EVP_CipherInit_ex"];
+EXTERN "C" PROCEDURE cipherSize(ctx: C.Pointer; what, count: INTEGER; none: C.Pointer): INT32 ["EVP_CIPHER_CTX_ctrl"];
+EXTERN "C" PROCEDURE cipherTag(ctx: C.Pointer; what, count: INTEGER; VAR tag: Block): INT32 ["EVP_CIPHER_CTX_ctrl"];
+EXTERN "C" PROCEDURE cipherExtra(ctx, none: C.Pointer; VAR count: INT32; data: BYTES): INT32 ["EVP_CipherUpdate"];
+EXTERN "C" PROCEDURE cipherUpdate(ctx: C.Pointer; VAR out: Big; VAR count: INT32; data: BYTES): INT32 ["EVP_CipherUpdate"];
+EXTERN "C" PROCEDURE cipherFinal(ctx: C.Pointer; VAR out: Block; VAR count: INT32): INT32 ["EVP_CipherFinal_ex"];
+
+EXTERN "C" PROCEDURE sha1Init(VAR s: State): INT32 ["SHA1_Init"];
+EXTERN "C" PROCEDURE sha256Init(VAR s: State): INT32 ["SHA256_Init"];
+EXTERN "C" PROCEDURE sha384Init(VAR s: State): INT32 ["SHA384_Init"];
+EXTERN "C" PROCEDURE sha512Init(VAR s: State): INT32 ["SHA512_Init"];
+EXTERN "C" PROCEDURE sha1Final(VAR out: Block; VAR s: State): INT32 ["SHA1_Final"];
+EXTERN "C" PROCEDURE sha256Final(VAR out: Block; VAR s: State): INT32 ["SHA256_Final"];
+EXTERN "C" PROCEDURE sha384Final(VAR out: Block; VAR s: State): INT32 ["SHA384_Final"];
+EXTERN "C" PROCEDURE sha512Final(VAR out: Block; VAR s: State): INT32 ["SHA512_Final"];
+
+EXTERN "C" PROCEDURE blakeInit(VAR s: State) ["llvm_blake3_hasher_init"];
+EXTERN "C" PROCEDURE blakeKeyed(VAR s: State; VAR key: Block) ["llvm_blake3_hasher_init_keyed"];
+EXTERN "C" PROCEDURE blakeDerive(VAR s: State; context: BYTES) ["llvm_blake3_hasher_init_derive_key_raw"];
+EXTERN "C" PROCEDURE blakeUpdate(VAR s: State; data: BYTES) ["llvm_blake3_hasher_update"];
+EXTERN "C" PROCEDURE blakeFinal(VAR s: State; VAR out: Big; count: INTEGER) ["llvm_blake3_hasher_finalize"];
+
+(* The count bytes of data from start. *)
+PROCEDURE Cut*(data: BYTES; start, count: INTEGER): BYTES;
+VAR one: ARRAY 1 OF BYTE; part: ARRAY 64 OF BYTE; out: BYTES; i, k: INTEGER;
+BEGIN
+  i := start;
+  WHILE start + count - i >= 64 DO
+    FOR k := 0 TO 63 DO part[k] := data[i + k] END; out := out + BYTES(part); INC(i, 64)
+  END;
+  WHILE i < start + count DO one[0] := data[i]; out := out + BYTES(one); INC(i) END;
+  RETURN out
+END Cut;
+
+PROCEDURE Short(block: Block; count: INTEGER): BYTES;
+VAR out: BYTES;
+BEGIN ASSERT(B.Freeze(block, count, out) = B.Ok); RETURN out END Short;
+
+PROCEDURE Long(count: INTEGER): BYTES;
+VAR out: BYTES;
+BEGIN ASSERT(B.Freeze(big, count, out) = B.Ok); RETURN out END Long;
+
+PROCEDURE Fill(data: BYTES; VAR block: Block);
+VAR i: INTEGER;
+BEGIN ASSERT(LEN(data) <= LEN(block)); FOR i := 0 TO LEN(data) - 1 DO block[i] := data[i] END END Fill;
+
+(* The digest with OpenSSL's name for the hash. size is 0 for the usual size. SHAKE needs one. *)
+PROCEDURE Digest*(name: STRING; data: BYTES; size: INTEGER): BYTES;
+VAR ctx, kind, list, params: C.Pointer; block: Block; count: UINT32; out: BYTES;
+BEGIN
+  kind := digestKind(name); ASSERT(kind # NIL); ctx := digestNew(); list := listNew();
+  IF (size > 0) & (name # "shake128") & (name # "shake256") THEN ASSERT(listSize(list, Size, size) = 1) END;
+  params := listParams(list); ASSERT(digestInit(ctx, kind, params) = 1); ASSERT(digestUpdate(ctx, data) = 1);
+  IF (name = "shake128") OR (name = "shake256") THEN ASSERT(digestLong(ctx, big, size) = 1); out := Long(size)
+  ELSE ASSERT(digestFinal(ctx, block, count) = 1); out := Short(block, count); ASSERT((size = 0) OR (LEN(out) = size)) END;
+  paramsFree(params); listFree(list); digestFree(ctx);
+  RETURN out
+END Digest;
+
+(* name is BLAKE2BMAC, BLAKE2SMAC or POLY1305. size is 0 for the usual size. *)
+PROCEDURE MAC*(name: STRING; key, data: BYTES; size: INTEGER): BYTES;
+VAR ctx, list, params: C.Pointer; block: Block; count: INTEGER;
+BEGIN
+  ctx := macNew(macKind(NIL, name, NIL)); ASSERT(ctx # NIL); list := listNew();
+  IF size > 0 THEN ASSERT(listSize(list, Size, size) = 1) END;
+  params := listParams(list); ASSERT(macInit(ctx, key, params) = 1); ASSERT(macUpdate(ctx, data) = 1);
+  ASSERT(macFinal(ctx, block, count, 64) = 1);
+  paramsFree(params); listFree(list); macFree(ctx);
+  RETURN Short(block, count)
+END MAC;
+
+PROCEDURE HMAC*(digest: STRING; key, data: BYTES): BYTES;
+VAR block: Block; count: UINT32;
+BEGIN ASSERT(hmac(digestKind(digest), key, data, block, count) # NIL); RETURN Short(block, count) END HMAC;
+
+PROCEDURE HKDF*(digest: STRING; secret, salt, info: BYTES; size: INTEGER): BYTES;
+CONST Kind = 1036;   (* EVP_PKEY_HKDF *)
+VAR ctx: C.Pointer; count: INTEGER;
+BEGIN
+  ctx := hkdfNew(Kind, NIL); ASSERT(hkdfInit(ctx) = 1); ASSERT(hkdfDigest(ctx, digestKind(digest)) = 1); ASSERT(hkdfKey(ctx, secret) = 1);
+  IF LEN(salt) > 0 THEN ASSERT(hkdfSalt(ctx, salt) = 1) END; IF LEN(info) > 0 THEN ASSERT(hkdfInfo(ctx, info) = 1) END;
+  count := size; ASSERT((hkdfDerive(ctx, big, count) = 1) & (count = size)); hkdfFree(ctx);
+  RETURN Long(size)
+END HKDF;
+
+PROCEDURE PBKDF2*(digest: STRING; password, salt: BYTES; turns, size: INTEGER): BYTES;
+BEGIN ASSERT(pbkdf2(password, salt, turns, digestKind(digest), size, big) = 1); RETURN Long(size) END PBKDF2;
+
+PROCEDURE Scrypt*(password, salt: BYTES; n, r, p, size: INTEGER): BYTES;
+BEGIN ASSERT(scrypt(password, salt, n, r, p, 100000000H, big, size) = 1); RETURN Long(size) END Scrypt;
+
+PROCEDURE Argon2id*(password, salt: BYTES; memory, passes, lanes, size: INTEGER): BYTES;
+VAR ctx, list, params: C.Pointer;
+BEGIN
+  ctx := kdfNew(kdfKind(NIL, "ARGON2ID", NIL)); ASSERT(ctx # NIL); list := listNew();
+  ASSERT(listBytes(list, Pass, password) = 1); ASSERT(listBytes(list, Salt, salt) = 1);
+  ASSERT(listNumber(list, Memory, memory) = 1); ASSERT(listNumber(list, Passes, passes) = 1); ASSERT(listNumber(list, Lanes, lanes) = 1);
+  params := listParams(list); ASSERT(kdfDerive(ctx, big, size, params) = 1);
+  paramsFree(params); listFree(list); kdfFree(ctx);
+  RETURN Long(size)
+END Argon2id;
+
+(* The encrypted text and its 16-byte tag. A nonce of up to 128 bytes. *)
+PROCEDURE Seal*(name: STRING; key, nonce, text, extra: BYTES): BYTES;
+VAR ctx: C.Pointer; k, n, tag, rest: Block; count: INT32; out: BYTES;
+BEGIN
+  ctx := cipherNew(); Fill(key, k); Fill(nonce, n);
+  ASSERT(cipherChoose(ctx, cipherKind(NIL, name, NIL), NIL, NIL, NIL, 1) = 1); ASSERT(cipherSize(ctx, 9, LEN(nonce), NIL) = 1);
+  ASSERT(cipherKey(ctx, NIL, NIL, k, n, 1) = 1);
+  IF LEN(extra) > 0 THEN ASSERT(cipherExtra(ctx, NIL, count, extra) = 1) END;
+  IF LEN(text) > 0 THEN ASSERT(cipherUpdate(ctx, big, count, text) = 1); ASSERT(count = LEN(text)); out := Long(count) END;
+  ASSERT(cipherFinal(ctx, rest, count) = 1); ASSERT(cipherTag(ctx, 16, 16, tag) = 1); cipherFree(ctx);
+  RETURN out + Short(tag, 16)
+END Seal;
+
+(* A cipher without a tag: AES-128-ECB for whole blocks, or ChaCha20, whose nonce is the counter and the nonce. *)
+PROCEDURE Plain*(name: STRING; key, nonce, text: BYTES): BYTES;
+VAR ctx: C.Pointer; k, n: Block; count: INT32;
+BEGIN
+  ctx := cipherNew(); Fill(key, k); Fill(nonce, n);
+  ASSERT(cipherKey(ctx, cipherKind(NIL, name, NIL), NIL, k, n, 1) = 1);
+  ASSERT(cipherUpdate(ctx, big, count, text) = 1); cipherFree(ctx);
+  RETURN Long(LEN(text))
+END Plain;
+
+(* The digest of the empty message, with the count of bytes that the padding tells set to count.
+   The words of the state after its 5 or 8 words of digest are the count of bits, the lower first. *)
+PROCEDURE Forged*(name: STRING; count: INTEGER): BYTES;
+VAR s: State; block: Block; size: INTEGER;
+
+  PROCEDURE Put(at, value, bytes: INTEGER);
+  VAR i: INTEGER;
+  BEGIN FOR i := 0 TO bytes - 1 DO s[at + i] := value MOD 256; value := value DIV 256 END END Put;
+
+BEGIN
+  IF name = "sha1" THEN ASSERT(sha1Init(s) = 1); Put(20, count MOD 20000000H * 8, 4); Put(24, count DIV 20000000H, 4); ASSERT(sha1Final(block, s) = 1); size := 20
+  ELSIF name = "sha256" THEN ASSERT(sha256Init(s) = 1); Put(32, count MOD 20000000H * 8, 4); Put(36, count DIV 20000000H, 4); ASSERT(sha256Final(block, s) = 1); size := 32
+  ELSE
+    IF name = "sha384" THEN ASSERT(sha384Init(s) = 1) ELSE ASSERT(sha512Init(s) = 1) END;
+    Put(64, count MOD 100000000000000H * 8, 8); s[71] := s[71] + count DIV 100000000000000H MOD 32 * 8; Put(72, count DIV 2000000000000000H, 8);
+    IF name = "sha384" THEN ASSERT(sha384Final(block, s) = 1); size := 48 ELSE ASSERT(sha512Final(block, s) = 1); size := 64 END
+  END;
+  RETURN Short(block, size)
+END Forged;
+
+(* The mode is "" for a hash, "k" for a key and "c" for the context of a derived key. The chunk count starts at chunk. *)
+PROCEDURE BLAKE3*(mode: STRING; key, data: BYTES; size, chunk: INTEGER): BYTES;
+VAR s: State; k: Block; i: INTEGER;
+BEGIN
+  IF mode = "k" THEN Fill(key, k); blakeKeyed(s, k) ELSIF mode = "c" THEN blakeDerive(s, key) ELSE blakeInit(s) END;
+  (* The count of chunks lies behind the key and the chaining value of the current chunk, 32 bytes each. *)
+  FOR i := 0 TO 7 DO s[64 + i] := chunk MOD 256; chunk := chunk DIV 256 END;
+  blakeUpdate(s, data); blakeFinal(s, big, size);
+  RETURN Long(size)
+END BLAKE3;
+
+PROCEDURE Set(text: STRING; VAR name: Name);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(text) - 1 DO name[i] := ORD(text[i]) END END Set;
+
+BEGIN Set("size", Size); Set("pass", Pass); Set("salt", Salt); Set("memcost", Memory); Set("iter", Passes); Set("lanes", Lanes)
+END OpenSSL.

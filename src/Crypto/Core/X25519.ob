@@ -1,0 +1,159 @@
+(** Key agreement of RFC 7748. The heap-free core of Crypto.X25519.
+   PublicOf and Agree take the same steps for every private key. *)
+MODULE Crypto.Core.X25519;
+IMPORT SYSTEM, C := Crypto.Core, I := Crypto.Internal.Input, Random := Crypto.Core.Random,
+  Curve := Crypto.Internal.Curve25519, L := Crypto.Internal.FieldLimbs, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of a private key, of a public key and of the secret. *)
+  Size* = 32; (* LIMITS.md#x25519-and-ed25519 *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+
+TYPE
+  (* The last byte is 1 once the key is set. *)
+  (** The key that stays with you. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as
+     well. *)
+  PrivateKey* = RECORD data: ARRAY Size + 1 OF BYTE END;
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = RECORD data: ARRAY Size + 1 OF BYTE END;
+  (** What Agree gives. It is not a key yet. Zero it as soon as you have made keys from it. *)
+  Secret* = ARRAY Size OF BYTE;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN SYSTEM.WIPE(key.data) END Wipe;
+
+PROCEDURE ImportPrivateWork(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF (LEN(data) # Size) OR I.Blank(data) THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO Size - 1 DO key.data[i] := data[i] END;
+    key.data[Size] := 1; status := Ok
+  END;
+  RETURN status
+END ImportPrivateWork;
+
+(** Take the 32 bytes of a private key. InvalidKey for any other length, and for all zero, which is an array that nobody filled. On
+   failure key is unchanged. They stay in an array because a BYTES value cannot be wiped: wipe yours after the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := ImportPrivateWork; IF Scrub.never THEN work := ImportPrivate END;
+  status := work(data, key); Scrub.Stack;
+  RETURN status
+END ImportPrivate;
+
+PROCEDURE ExportPrivateWork(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF key.data[Size] # 1 THEN status := InvalidKey
+  ELSIF LEN(data) # Size THEN status := InvalidRange
+  ELSE FOR i := 0 TO Size - 1 DO data[i] := key.data[i] END; status := Ok END;
+  RETURN status
+END ExportPrivateWork;
+
+(** Write the private key, to store it in a safe place. data must have 32 elements, otherwise InvalidRange. InvalidKey when the key is
+   not set. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := ExportPrivateWork; IF Scrub.never THEN work := ExportPrivate END;
+  status := work(key, data); Scrub.Stack;
+  RETURN status
+END ExportPrivate;
+
+PROCEDURE GenerateWork(VAR key: PrivateKey): INTEGER;
+VAR data: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  status := Random.Fill(data);
+  IF status = Ok THEN status := ImportPrivate(data, key) END;
+  SYSTEM.WIPE(data);
+  RETURN status
+END GenerateWork;
+
+(** Make a new key from the operating system's random source. Unavailable when it gives nothing, and key is then unchanged. *)
+PROCEDURE Generate*(VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := GenerateWork; IF Scrub.never THEN work := Generate END;
+  status := work(key); Scrub.Stack;
+  RETURN status
+END Generate;
+
+(** Take the 32 bytes that a peer sent. InvalidKey for any other length, and key is then unchanged. As the RFC demands, every value is
+   taken here. Agree refuses the ones that give no secret. *)
+PROCEDURE ImportPublic*(data: ARRAY OF BYTE; VAR key: PublicKey): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF LEN(data) # Size THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO Size - 1 DO key.data[i] := data[i] END;
+    key.data[Size] := 1; status := Ok
+  END;
+  RETURN status
+END ImportPublic;
+
+(** Write the public key, to send it. data must have 32 elements, otherwise InvalidRange. InvalidKey when the key is not set. On failure
+   data is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF key.data[Size] # 1 THEN status := InvalidKey
+  ELSIF LEN(data) # Size THEN status := InvalidRange
+  ELSE FOR i := 0 TO Size - 1 DO data[i] := key.data[i] END; status := Ok END;
+  RETURN status
+END ExportPublic;
+
+PROCEDURE PublicOfWork(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR base: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF key.data[Size] # 1 THEN status := InvalidKey
+  ELSE
+    base[0] := 9; Curve.Ladder(key.data, base, public.data);
+    public.data[Size] := 1; status := Ok
+  END;
+  RETURN status
+END PublicOfWork;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN
+  work := PublicOfWork; IF Scrub.never THEN work := PublicOf END;
+  status := work(key, public); Scrub.Stack;
+  RETURN status
+END PublicOf;
+
+PROCEDURE AgreeWork(key: PrivateKey; peer: PublicKey; VAR secret: Secret): INTEGER;
+VAR shared: Secret; all, i, status: INTEGER;
+BEGIN
+  IF (key.data[Size] # 1) OR (peer.data[Size] # 1) THEN status := InvalidKey
+  ELSE
+    Curve.Ladder(key.data, peer.data, shared);
+    all := 0; FOR i := 0 TO Size - 1 DO all := L.Or(all, shared[i]) END;
+    (* Only whether the secret is refused decides here, and the caller learns that anyway. *)
+    IF L.Zero(all) = 1 THEN status := InvalidKey ELSE secret := shared; status := Ok END;
+    SYSTEM.WIPE(shared)
+  END;
+  RETURN status
+END AgreeWork;
+
+(** The secret that both sides share. DO NOT USE IT AS A KEY: make one from it with Crypto.HKDF, and put both public keys into info.
+   InvalidKey when a key is not set, or when the peer sent one of the few keys that give everyone the same secret of zeros. Then secret
+   is unchanged. It does not tell who the peer is: his public key has to come from a source you trust, or be signed. *)
+PROCEDURE Agree*(key: PrivateKey; peer: PublicKey; VAR secret: Secret): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; peer: PublicKey; VAR secret: Secret): INTEGER;
+BEGIN
+  work := AgreeWork; IF Scrub.never THEN work := Agree END;
+  status := work(key, peer, secret); Scrub.Stack;
+  RETURN status
+END Agree;
+END Crypto.Core.X25519.

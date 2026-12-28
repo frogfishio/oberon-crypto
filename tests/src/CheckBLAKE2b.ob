@@ -1,0 +1,146 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE CheckBLAKE2b;
+IMPORT SYSTEM, Bytes, H := Crypto.Core.BLAKE2b, T := Common;
+
+CONST Cut = 265;
+
+PROCEDURE Expect(s: H.State; hex: ARRAY OF BYTE);
+VAR copy: H.State; digest: H.Digest;
+BEGIN
+  copy := s;
+  ASSERT(H.Finish(copy, digest) = H.Ok);
+  ASSERT(T.Same(digest, hex))
+END Expect;
+
+(* The messages of the published examples. *)
+PROCEDURE Published;
+VAR digest: H.Digest; s: H.State; data: ARRAY 1000 OF BYTE; i: INTEGER;
+BEGIN
+  H.Open(s); ASSERT(H.Finish(s, digest) = H.Ok);
+  ASSERT(T.Same(digest, "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"::bytes));
+  H.Hash(""::bytes, digest);
+  ASSERT(T.Same(digest, "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"::bytes));
+  H.Hash("abc"::bytes, digest);
+  ASSERT(T.Same(digest, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"::bytes));
+  H.Hash("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"::bytes, digest);
+  ASSERT(T.Same(digest, "7285ff3e8bd768d69be62b3bf18765a325917fa9744ac2f582a20850bc2b1141ed1b3e4528595acc90772bdf2d37dc8a47130b44f33a02e8730e5ad8e166e888"::bytes));
+  H.Hash("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"::bytes, digest);
+  ASSERT(T.Same(digest, "ce741ac5930fe346811175c5227bb7bfcd47f42612fae46c0809514f9e0e3a11ee1773287147cdeaeedff50709aa716341fe65240f4ad6777d6bfaf9726e5e52"::bytes));
+  FOR i := 0 TO 999 DO data[i] := 97 END;
+  H.Open(s);
+  FOR i := 1 TO 1000 DO ASSERT(H.Update(s, data) = H.Ok) END;
+  Expect(s, "98fb3efb7206fd19ebf69b6f312cf7b64e3b94dbe1a17107913975a793f177e1d077609d7fba363cbba00d05f7aa4e4fa8715d6428104c0a75643b0ff3fd3eaf"::bytes)
+END Published;
+
+(* Every length from 0 through 296, then both sides of every KiB up to 32.
+   The expected value is the digest of all those digests in order. *)
+PROCEDURE Lengths;
+VAR part: Bytes.Range; all: H.State; digest: H.Digest; n, k: INTEGER;
+BEGIN
+  H.Open(all);
+  FOR n := 0 TO 296 DO
+    part.start := n MOD 7; part.count := n;
+    ASSERT(H.HashRange(T.data, part, digest) = H.Ok);
+    ASSERT(H.Update(all, digest) = H.Ok)
+  END;
+  Expect(all, "1748b32f41eba4241524e5cdf612249c6cca999b4de94187c30ce47d84319e6c3bb388cb90a821a358d9c90fa994184c762d3ef5d850a9d29d7011c858ff265a"::bytes);
+  H.Open(all); part.start := 0;
+  FOR k := 1 TO 32 DO
+    FOR n := 1024*k - 1 TO 1024*k + 1 DO
+      part.count := n;
+      ASSERT(H.HashRange(T.data, part, digest) = H.Ok);
+      ASSERT(H.Update(all, digest) = H.Ok)
+    END
+  END;
+  Expect(all, "69748fb4342c0675bbe67a1d8cdbe9e65655ce2855f7f7de96a592ebb48ed68c2069c42d827d95f84b408bf86e06ee6b0ba0de3afc328c8d9b47e96bf63582e8"::bytes)
+END Lengths;
+
+(* One message cut in two at every byte, and fed one byte at a time.
+   A copy taken at the cut must neither disturb the original nor follow it. *)
+PROCEDURE Splits;
+VAR part, one: Bytes.Range; s, fork, single: H.State; whole, prefix, digest: H.Digest; at: INTEGER;
+BEGIN
+  part.start := 0; part.count := Cut;
+  ASSERT(H.HashRange(T.data, part, whole) = H.Ok);
+  ASSERT(T.Same(whole, "333c99897e10f9b201cf9811692e1982a06da65d5a9d4feb2757555f760a006c715ca97507c341bbcbb75d2457977e8367dcba604296719a4b5c55df7fbe949b"::bytes));
+  H.Open(single);
+  FOR at := 0 TO Cut DO
+    H.Open(s);
+    part.start := 0; part.count := at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    fork := s;
+    part.start := at; part.count := Cut - at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    ASSERT(H.Finish(s, digest) = H.Ok);
+    ASSERT(Bytes.Equal(digest, whole));
+    ASSERT(H.Finish(fork, prefix) = H.Ok);
+    fork := single;
+    ASSERT(H.Finish(fork, digest) = H.Ok);
+    ASSERT(Bytes.Equal(digest, prefix));
+    one.start := at; one.count := 1; ASSERT(H.UpdateRange(single, T.data, one) = H.Ok)
+  END
+END Splits;
+
+PROCEDURE Refuse(VAR s: H.State; start, count, expected: INTEGER);
+VAR part: Bytes.Range; digest: H.Digest;
+BEGIN
+  part.start := start; part.count := count;
+  ASSERT(H.UpdateRange(s, T.data, part) = expected);
+  IF expected = H.InvalidRange THEN
+    digest[0] := 17; digest[H.Size - 1] := 34;
+    ASSERT(H.HashRange(T.data, part, digest) = expected);
+    ASSERT((digest[0] = 17) & (digest[H.Size - 1] = 34))
+  END
+END Refuse;
+
+PROCEDURE Closed(VAR s: H.State);
+VAR digest: H.Digest; i: INTEGER;
+BEGIN
+  FOR i := 0 TO H.Size - 1 DO digest[i] := 85 END;
+  Refuse(s, 0, 1, H.Closed); Refuse(s, 0, 0, H.Closed); Refuse(s, -1, 0, H.Closed);
+  ASSERT(H.Update(s, T.data) = H.Closed);
+  ASSERT(H.Finish(s, digest) = H.Closed);
+  FOR i := 0 TO H.Size - 1 DO ASSERT(digest[i] = 85) END
+END Closed;
+
+PROCEDURE Refusals;
+VAR s: H.State; digest: H.Digest;
+BEGIN
+  (* A state that was never opened, then the same one through two lives. *)
+  Closed(s);
+  H.Open(s); ASSERT(H.Update(s, "ab"::bytes) = H.Ok);
+  Refuse(s, -1, 0, H.InvalidRange); Refuse(s, 0, -1, H.InvalidRange);
+  Refuse(s, 0, LEN(T.data) + 1, H.InvalidRange); Refuse(s, LEN(T.data), 1, H.InvalidRange);
+  Refuse(s, LEN(T.data) + 1, 0, H.InvalidRange);
+  Refuse(s, 9223372036854775807, 9223372036854775807, H.InvalidRange);
+  Refuse(s, LEN(T.data), 0, H.Ok);
+  ASSERT(H.Update(s, "c"::bytes) = H.Ok);
+  ASSERT(H.Finish(s, digest) = H.Ok);
+  ASSERT(T.Same(digest, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"::bytes));
+  Closed(s);
+  H.Open(s); ASSERT(H.Finish(s, digest) = H.Ok);
+  ASSERT(T.Same(digest, "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"::bytes));
+  Closed(s);
+  (* Reopening a state in use drops its message. *)
+  H.Open(s); ASSERT(H.Update(s, T.data) = H.Ok);
+  H.Open(s); ASSERT(H.Update(s, "abc"::bytes) = H.Ok);
+  Expect(s, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"::bytes);
+  H.Wipe(s); Closed(s);
+  (* The input may be the output. *)
+  H.Hash("abc"::bytes, digest); H.Hash(digest, digest);
+  ASSERT(T.Same(digest, "66cb547665e462bbdd51d9b6ce1221116e9cfc6711c78d8798158349d12fa8ca513efb14bd84edf4e7cd3551355f14c1cf54dd203669b95675e52d72d3ec00d9"::bytes))
+END Refusals;
+
+(* No real message reaches the limit, so write the count, which is the first field of a state. *)
+PROCEDURE Limit;
+VAR s, before: H.State; a, b: H.Digest;
+BEGIN
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1); before := s;
+  Refuse(s, 0, 2, H.TooLarge); Refuse(s, 0, LEN(T.data), H.TooLarge); Refuse(s, 0, 0, H.Ok);
+  ASSERT(H.Finish(s, a) = H.Ok); ASSERT(H.Finish(before, b) = H.Ok);
+  ASSERT(Bytes.Equal(a, b));
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1);
+  Refuse(s, 0, 1, H.Ok); Refuse(s, 0, 1, H.TooLarge); Refuse(s, 0, 0, H.Ok)
+END Limit;
+
+PROCEDURE Run*;
+BEGIN Published; Lengths; Splits; Refusals; Limit END Run;
+END CheckBLAKE2b.

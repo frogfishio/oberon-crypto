@@ -1,0 +1,96 @@
+MODULE Main;
+(* The heap-free core of X25519 against the RFC, OpenSSL and CryptoKit. *)
+IMPORT SYSTEM, X := Crypto.Core.X25519, T := Vectors, Cases;
+
+(* A private key of all zero is refused on import. The other results of such rows are left out. *)
+PROCEDURE Zero(k: ARRAY OF BYTE): BOOLEAN;
+VAR i, sum: INTEGER;
+BEGIN sum := 0; FOR i := 0 TO LEN(k) - 1 DO INC(sum, k[i]) END; RETURN sum = 0 END Zero;
+
+(* One product, through the interface. An empty result means that it must be refused. *)
+PROCEDURE Product(k, u, want: ARRAY OF BYTE; count: INTEGER);
+VAR key: X.PrivateKey; peer: X.PublicKey; secret: X.Secret; i: INTEGER;
+BEGIN
+  ASSERT(X.ImportPrivate(k, key) = X.Ok); ASSERT(X.ImportPublic(u, peer) = X.Ok);
+  FOR i := 0 TO 31 DO secret[i] := 85 END;
+  IF count = 0 THEN
+    ASSERT(X.Agree(key, peer, secret) = X.InvalidKey);
+    FOR i := 0 TO 31 DO ASSERT(secret[i] = 85) END
+  ELSE
+    ASSERT(X.Agree(key, peer, secret) = X.Ok);
+    ASSERT(T.Same(secret, want))
+  END
+END Product;
+
+PROCEDURE Table(table: ARRAY OF BYTE; rows: INTEGER);
+VAR k, u, want: ARRAY 32 OF BYTE; at, n, count: INTEGER; key: X.PrivateKey;
+BEGIN
+  at := 0; n := 0;
+  WHILE T.Next(table, at, k, count) DO
+    T.Take(table, at, u); ASSERT(T.Next(table, at, want, count)); ASSERT((count = 32) OR (count = 0));
+    IF Zero(k) THEN ASSERT(X.ImportPrivate(k, key) = X.InvalidKey) ELSE Product(k, u, want, count) END; INC(n)
+  END;
+  ASSERT(n = rows)
+END Table;
+
+(* The iteration of RFC 7748, section 5.2. *)
+PROCEDURE Rounds;
+VAR k, u, secret: X.Secret; key: X.PrivateKey; peer: X.PublicKey; at, i: INTEGER;
+BEGIN
+  k[0] := 9; u := k; at := 0;
+  FOR i := 1 TO 100 DO
+    ASSERT(X.ImportPrivate(k, key) = X.Ok); ASSERT(X.ImportPublic(u, peer) = X.Ok);
+    ASSERT(X.Agree(key, peer, secret) = X.Ok); u := k; k := secret;
+    IF (i = 1) OR (i = 100) THEN T.Take(Cases.rounds, at, secret); ASSERT(T.Same(k, secret)) END
+  END
+END Rounds;
+
+(* Every byte of a wiped key, also those no interface shows. *)
+PROCEDURE Gone(VAR key: X.PrivateKey);
+VAR i: INTEGER; b: BYTE;
+BEGIN
+  FOR i := 0 TO SYSTEM.SIZE(X.PrivateKey) - 1 DO
+    SYSTEM.GET(SYSTEM.OFFSET(SYSTEM.ADR(key), i), b); ASSERT(b = 0)
+  END
+END Gone;
+
+PROCEDURE Refusals;
+VAR empty, a: X.PrivateKey; none, p: X.PublicKey; secret: X.Secret; data, back: ARRAY 32 OF BYTE;
+    short: ARRAY 31 OF BYTE; long: ARRAY 33 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO data[i] := 255 - i; secret[i] := 85 END;
+  (* A key that was never set. *)
+  ASSERT(X.PublicOf(empty, p) = X.InvalidKey);
+  ASSERT(X.ImportPublic(data, p) = X.Ok);
+  ASSERT(X.Agree(empty, p, secret) = X.InvalidKey);
+  ASSERT(X.ExportPrivate(empty, back) = X.InvalidKey);
+  ASSERT(X.ImportPrivate(data, a) = X.Ok);
+  ASSERT(X.Agree(a, none, secret) = X.InvalidKey);
+  ASSERT(X.ExportPublic(none, back) = X.InvalidKey);
+  (* Wrong lengths leave the key as it was. *)
+  ASSERT(X.ImportPrivate(short, a) = X.InvalidKey); ASSERT(X.ImportPrivate(long, a) = X.InvalidKey);
+  ASSERT(X.ImportPublic(short, p) = X.InvalidKey); ASSERT(X.ImportPublic(long, p) = X.InvalidKey);
+  ASSERT(X.ExportPrivate(a, short) = X.InvalidRange); ASSERT(X.ExportPublic(p, long) = X.InvalidRange);
+  ASSERT(X.ExportPrivate(a, back) = X.Ok); ASSERT(T.Same(back, data));
+  ASSERT(X.ExportPublic(p, back) = X.Ok); ASSERT(T.Same(back, data));
+  FOR i := 0 TO 31 DO ASSERT(secret[i] = 85) END;
+  X.Wipe(a); Gone(a);
+  ASSERT(X.ExportPrivate(a, back) = X.InvalidKey);
+  ASSERT(X.Agree(a, p, secret) = X.InvalidKey)
+END Refusals;
+
+PROCEDURE Generated;
+VAR a, b: X.PrivateKey; p, q: X.PublicKey; s, t: X.Secret; x, y: ARRAY 32 OF BYTE;
+BEGIN
+  ASSERT(X.Generate(a) = X.Ok); ASSERT(X.Generate(b) = X.Ok);
+  ASSERT(X.ExportPrivate(a, x) = X.Ok); ASSERT(X.ExportPrivate(b, y) = X.Ok); ASSERT(~T.Same(x, y));
+  ASSERT(X.PublicOf(a, p) = X.Ok); ASSERT(X.PublicOf(b, q) = X.Ok);
+  ASSERT(X.Agree(a, q, s) = X.Ok); ASSERT(X.Agree(b, p, t) = X.Ok); ASSERT(T.Same(s, t))
+END Generated;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Table(Cases.published, 3); Table(Cases.more, 204); Rounds; Refusals; Generated;
+  RETURN 0
+END main;
+END Main.

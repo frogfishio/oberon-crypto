@@ -1,0 +1,41 @@
+MODULE Crypto.Internal.Words;
+
+(* Private to this package. Words are INTEGERs: 32-bit words use 0 through 2^32 - 1
+   and 64-bit words use the whole bit view, so half of them read as negative. *)
+IMPORT SYSTEM;
+
+PROCEDURE Xor*(a, b: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(a) / BITS(b)) END Xor;
+
+PROCEDURE And*(a, b: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(a) * BITS(b)) END And;
+
+(* Bits of b that are clear in a. *)
+PROCEDURE NotAnd*(a, b: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(b) - BITS(a)) END NotAnd;
+
+(* Logical shift right of a 64-bit word by 1 through 63. *)
+PROCEDURE Shift64*(a, n: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(ASR(a, n)) * {0..63 - n}) END Shift64;
+
+PROCEDURE Add64*(a, b: INTEGER): INTEGER;
+BEGIN
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.ADD64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Add64;
+
+(* Fill table from lowercase hexadecimal words of a fixed width. Other bytes separate lines. *)
+PROCEDURE Load*(text: ARRAY OF BYTE; digits: INTEGER; VAR table: ARRAY OF INTEGER);
+VAR i, n, c, word: INTEGER;
+BEGIN
+  n := 0; word := 0;
+  FOR i := 0 TO LEN(text) - 1 DO
+    c := text[i];
+    IF c >= 97 THEN c := c - 87 ELSE c := c - 48 END;
+    IF c >= 0 THEN
+      word := ORD(BITS(LSL(word, 4)) + BITS(c)); INC(n);
+      IF n MOD digits = 0 THEN table[n DIV digits - 1] := word; word := 0 END
+    END
+  END;
+  ASSERT(n = digits * LEN(table))
+END Load;
+END Crypto.Internal.Words.

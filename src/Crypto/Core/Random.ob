@@ -1,0 +1,69 @@
+(** Bytes of the operating system's random source, unchanged. There is no generator, seed
+   or fallback here. The heap-free core of Crypto.Random. *)
+MODULE Crypto.Core.Random;
+IMPORT SYSTEM, C := Crypto.Core, E := Crypto.Internal.Entropy, U := Crypto.Internal.Uniform, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  Max = 9223372036854775807; (* LIMITS.md#work-space *)
+  (* A sound source is refused this often with a chance below 2^-128. A stuck one must not hang us. *)
+  Tries = 128;
+
+PROCEDURE FillWork(VAR data: ARRAY OF BYTE): INTEGER;
+VAR block: ARRAY E.Most OF BYTE; i, status: INTEGER;
+BEGIN
+  status := Ok; i := 0;
+  WHILE (status = Ok) & (i < LEN(data)) DO
+    IF (i MOD E.Most = 0) & ~E.Fetch(block) THEN status := Unavailable
+    ELSE data[i] := block[i MOD E.Most]; INC(i) END
+  END;
+  SYSTEM.WIPE(block);
+  IF status # Ok THEN SYSTEM.WIPE(data) END;
+  RETURN status
+END FillWork;
+
+(** Fill the whole array with random bytes, for a key, a salt or a token. Unavailable when the system gives none, and every byte is then
+   zero. Never use the array without testing the status. *)
+PROCEDURE Fill*(VAR data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := FillWork; IF Scrub.never THEN work := Fill END;
+  status := work(data); Scrub.Stack;
+  RETURN status
+END Fill;
+
+PROCEDURE BelowWork(n: INTEGER; VAR value: INTEGER): INTEGER;
+VAR block: ARRAY 8 OF BYTE; word, i, tries, status: INTEGER; done: BOOLEAN; (* LIMITS.md#work-space *)
+BEGIN
+  value := -1;
+  IF n < 1 THEN status := InvalidRange
+  ELSE
+    status := Ok; tries := 0; done := FALSE;
+    WHILE ~done & (status = Ok) DO
+      IF (tries = Tries) OR ~E.Fetch(block) THEN status := Unavailable
+      ELSE
+        INC(tries); word := block[0] MOD 128;
+        FOR i := 1 TO 7 DO word := word*256 + block[i] END; (* LIMITS.md#work-space *)
+        done := U.Pick(word, Max, n, value)
+      END
+    END;
+    SYSTEM.WIPE(block)
+  END;
+  RETURN status
+END BelowWork;
+
+(** A number from 0 through n - 1, each equally likely. InvalidRange for n below 1, Unavailable when the system gives no random bytes. On
+   failure value is -1. *)
+PROCEDURE Below*(n: INTEGER; VAR value: INTEGER): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(n: INTEGER; VAR value: INTEGER): INTEGER;
+BEGIN
+  work := BelowWork; IF Scrub.never THEN work := Below END;
+  status := work(n, value); Scrub.Stack;
+  RETURN status
+END Below;
+END Crypto.Core.Random.

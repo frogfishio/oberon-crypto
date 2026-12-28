@@ -1,0 +1,39 @@
+MODULE Main;
+(* The STRING and BYTES calls of RSA. *)
+IMPORT R := Crypto.RSA, SHA256 := Crypto.SHA256, SHA384 := Crypto.SHA384, SHA512 := Crypto.SHA512, T := Vectors, Cases;
+
+(* The next word of the table as BYTES. *)
+PROCEDURE Take(VAR at: INTEGER): BYTES;
+VAR block: ARRAY 256 OF BYTE; one: ARRAY 1 OF BYTE; value: BYTES; count, i: INTEGER;
+BEGIN
+  ASSERT(T.Next(Cases.table, at, block, count));
+  FOR i := 0 TO count - 1 DO one[0] := block[i]; value := value + BYTES(one) END;
+  RETURN value
+END Take;
+
+PROCEDURE main(): INTEGER;
+VAR key, none: R.PublicKey; modulus, exponent, signature, word, empty: BYTES; array: ARRAY 6 OF BYTE; at, scheme: INTEGER;
+    a: SHA256.Digest; b: SHA384.Digest; c: SHA512.Digest;
+BEGIN
+  at := 0; modulus := Take(at); exponent := Take(at); array := "sample"::bytes; word := BYTES(array);
+  ASSERT(R.ImportPublic(modulus, exponent, key) = R.Ok); ASSERT(R.BitsOf(key) = 2048);
+  SHA256.HashText("sample", a); SHA384.HashText("sample", b); SHA512.HashText("sample", c);
+  FOR scheme := R.RS256 TO R.PS512 DO
+    signature := Take(at);
+    ASSERT(R.VerifyText(key, "sample", signature, scheme) = R.Ok); ASSERT(R.VerifyBytes(key, word, signature, scheme) = R.Ok);
+    ASSERT(R.Verify(key, array, signature, scheme) = R.Ok);
+    ASSERT(R.VerifyText(key, "Sample", signature, scheme) = R.NotAuthentic); ASSERT(R.VerifyText(key, "sample", signature, scheme MOD 6 + 1) = R.NotAuthentic);
+    IF scheme MOD 3 = 1 THEN ASSERT(R.VerifyDigest(key, a, signature, scheme) = R.Ok); ASSERT(R.VerifyDigest(key, b, signature, scheme) = R.InvalidRange)
+    ELSIF scheme MOD 3 = 2 THEN ASSERT(R.VerifyDigest(key, b, signature, scheme) = R.Ok); ASSERT(R.VerifyDigest(key, c, signature, scheme) = R.InvalidRange)
+    ELSE ASSERT(R.VerifyDigest(key, c, signature, scheme) = R.Ok); ASSERT(R.VerifyDigest(key, a, signature, scheme) = R.InvalidRange) END;
+    (* Longer than any signature, none, and no key. *)
+    ASSERT(R.VerifyText(key, "sample", signature + signature + signature + signature + signature, scheme) = R.NotAuthentic);
+    ASSERT(R.VerifyText(key, "sample", empty, scheme) = R.NotAuthentic); ASSERT(R.VerifyText(none, "sample", signature, scheme) = R.InvalidKey);
+    ASSERT(R.VerifyBytes(key, word, empty, 0) = R.InvalidRange); ASSERT(R.Verify(key, array, signature, 7) = R.InvalidRange); ASSERT(R.VerifyText(key, "sample", signature, -1) = R.InvalidRange)
+  END;
+  ASSERT(R.ImportPublic(empty, exponent, key) = R.InvalidKey); ASSERT(R.ImportPublic(modulus, empty, key) = R.InvalidKey);
+  ASSERT(R.ImportPublic(modulus + modulus + modulus + modulus + exponent, empty, key) = R.InvalidKey); ASSERT(R.ImportPublic(modulus, modulus, key) = R.InvalidKey);
+  ASSERT(R.BitsOf(key) = 2048); ASSERT(R.BitsOf(none) = 0);
+  RETURN 0
+END main;
+END Main.

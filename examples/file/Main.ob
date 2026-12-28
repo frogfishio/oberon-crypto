@@ -1,0 +1,23 @@
+MODULE Main;
+IMPORT Crypto, Crypto.SealedFile, IO, IO.Console;
+
+PROCEDURE main(): INTEGER;
+VAR key: SealedFile.Key; s: SealedFile.State; file, piece: BYTES; status: INTEGER;
+BEGIN
+  (* piece may be empty: a chunk comes out when 64 KiB are full. *)
+  status := SealedFile.NewKey(key);
+  IF status = SealedFile.Ok THEN status := SealedFile.StartSealing(s, key, file) END;
+  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, BYTES("first line"::bytes), piece); file := file + piece END;
+  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, BYTES("second line"::bytes), piece); file := file + piece END;
+  IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece); file := file + piece END;
+
+  (* Read it back the same way. Only the Ok of Finish says that the file is whole. *)
+  IF status = SealedFile.Ok THEN status := SealedFile.StartOpening(s, key) END;
+  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, file, piece) END;
+  IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece) END;
+  SealedFile.WipeKey(key);
+  IF status = SealedFile.Ok THEN ASSERT(piece = BYTES("first linesecond line"::bytes)) END;
+  ASSERT(Console.PrintLine("The file, sealed and opened again: " + Crypto.Describe(status)) = IO.Ok);
+  RETURN status
+END main;
+END Main.

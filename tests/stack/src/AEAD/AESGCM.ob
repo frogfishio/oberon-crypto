@@ -1,0 +1,30 @@
+MODULE AEAD.AESGCM;
+IMPORT L := Look, Bytes, A := Crypto.ExplicitNonce.AESGCM;
+
+(* right belongs to sealed under k and nonce. *)
+VAR k: A.Key; s: A.State; nonce: A.Nonce; right, tag: A.Tag; data, sealed: ARRAY 170 OF BYTE; all, few: Bytes.Range; status, taken: INTEGER;
+
+PROCEDURE Prepare*;
+BEGIN
+  all.start := 0; all.count := LEN(data); few.start := 7; few.count := 32;
+  ASSERT((A.LoadKey(k, L.key) = A.Ok) & (A.Open(s, k, nonce) = A.Ok) & (A.Encrypt(s, sealed, all, right) = A.Ok)); data := sealed;
+  ASSERT(A.Open(s, k, nonce) = A.Ok)
+END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.At("Crypto.ExplicitNonce.AESGCM.LoadKey") THEN status := A.LoadKey(k, L.key)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.LoadKeyRange") THEN status := A.LoadKeyRange(k, L.data, few)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.WipeKey") THEN A.WipeKey(k)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.Open") THEN status := A.Open(s, k, nonce)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.OpenAnyNonce") THEN status := A.OpenAnyNonce(s, k, L.key)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.Associate") THEN status := A.Associate(s, L.data)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.AssociateRange") THEN status := A.AssociateRange(s, L.data, all)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.Wipe") THEN A.Wipe(s)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.Encrypt") THEN status := A.Encrypt(s, data, all, tag)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.Decrypt") THEN status := A.Decrypt(s, data, all, right)
+  ELSIF L.At("Crypto.ExplicitNonce.AESGCM.Decrypt, refused") THEN status := A.Decrypt(s, data, all, tag)
+  END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END AEAD.AESGCM.

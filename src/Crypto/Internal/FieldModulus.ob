@@ -1,0 +1,58 @@
+MODULE Crypto.Internal.FieldModulus;
+
+(* Private to this package. Powers modulo an odd number of up to 8192 bits, for RSA verification.
+   Everything here is public, and the time depends on the size and on the exponent. *)
+IMPORT L := Crypto.Internal.FieldLimbs;
+
+CONST MaxBytes* = 1024; MaxLimbs = MaxBytes DIV 4; (* LIMITS.md#rsa *)
+
+TYPE Number = ARRAY MaxLimbs OF INTEGER;
+
+(* The first count bytes, the highest first. *)
+PROCEDURE Read(data: ARRAY OF BYTE; count: INTEGER; VAR x: Number);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO count - 1 DO x[i DIV 4] := x[i DIV 4] + LSL(data[count - 1 - i], 8*(i MOD 4)) END
+END Read;
+
+(* The bits of the number in the first count bytes, or 0 for zero. *)
+PROCEDURE Bits*(data: ARRAY OF BYTE; count: INTEGER): INTEGER;
+VAR i, bits, high: INTEGER;
+BEGIN
+  i := 0; bits := 0;
+  WHILE (i < count) & (data[i] = 0) DO INC(i) END;
+  IF i < count THEN
+    bits := 8*(count - 1 - i); high := data[i];
+    WHILE high > 0 DO INC(bits); high := high DIV 2 END
+  END;
+  RETURN bits
+END Bits;
+
+(* number := number to the power of exponent, modulo modulus. Both are big-endian in the first
+   count bytes. modulus is odd and more than 1, exponent at least 1.
+   FALSE, and number unchanged, when number is not below modulus. *)
+PROCEDURE Power*(modulus: ARRAY OF BYTE; count, exponent: INTEGER; VAR number: ARRAY OF BYTE): BOOLEAN;
+VAR m, x, base, square, unit: Number; t: ARRAY MaxLimbs + 2 OF INTEGER; n, k, bits, i, high: INTEGER; ok: BOOLEAN;
+BEGIN
+  n := (count + 3) DIV 4; Read(modulus, count, m); Read(number, count, x);
+  ASSERT(ODD(m[0]) & (exponent >= 1));
+  ok := L.Less(n, x, m) = 1;
+  IF ok THEN
+    (* square := 2^(64n) mod m, for the way into Montgomery's form. The highest power of 2 below m
+       is doubled up to 2^(33n). Then each product with itself takes 2^(32n + c) to 2^(32n + 2c). *)
+    k := L.Inverse(m[0]); bits := Bits(modulus, count);
+    square[(bits - 1) DIV 32] := LSL(1, (bits - 1) MOD 32);
+    FOR i := bits TO 33*n DO L.AddMod(n, square, square, m, square) END;
+    FOR i := 1 TO 5 DO L.Montgomery(n, square, square, m, k, t, square) END; (* LIMITS.md#work-space *)
+    L.Montgomery(n, x, square, m, k, t, base); x := base;
+    high := 0; WHILE ASR(exponent, high + 1) > 0 DO INC(high) END;
+    FOR i := high - 1 TO 0 BY -1 DO
+      L.Montgomery(n, x, x, m, k, t, x);
+      IF ODD(ASR(exponent, i)) THEN L.Montgomery(n, x, base, m, k, t, x) END
+    END;
+    unit[0] := 1; L.Montgomery(n, x, unit, m, k, t, x);
+    FOR i := 0 TO count - 1 DO number[count - 1 - i] := ASR(x[i DIV 4], 8*(i MOD 4)) MOD 256 END
+  END;
+  RETURN ok
+END Power;
+END Crypto.Internal.FieldModulus.

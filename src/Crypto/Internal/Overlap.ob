@@ -1,0 +1,13 @@
+MODULE Crypto.Internal.Overlap;
+
+(* Private to this package. Whether a caller gave the same array for two outputs. Oberon has no parts of arrays as parameters, so two of them
+   share all bytes from the first one onwards or none. *)
+
+PROCEDURE One*(VAR a, b: ARRAY OF BYTE): BOOLEAN;
+VAR was, before: INTEGER; one: BOOLEAN;
+BEGIN
+  one := (LEN(a) > 0) & (LEN(b) > 0);
+  IF one THEN was := a[0]; before := b[0]; a[0] := (was + 1) MOD 256; one := b[0] # before; a[0] := was END;
+  RETURN one
+END One;
+END Crypto.Internal.Overlap.

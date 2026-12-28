@@ -1,0 +1,176 @@
+(** The key exchange X25519MLKEM768 of TLS 1.3: ML-KEM-768 and X25519 side by side, so that the secret holds as long as one of them
+   does. The heap-free core of Crypto.X25519MLKEM768. A key serves one handshake, so private keys cannot be stored.
+   The client generates and sends its public key, the server encapsulates and sends the ciphertext, the client decapsulates.
+   In each value the part of ML-KEM comes first. No branch, address or division depends on a private key or a secret, except
+   whether X25519 gave zeros. That is known from the bytes the peer sent alone. *)
+MODULE Crypto.Core.X25519MLKEM768;
+IMPORT SYSTEM, C := Crypto.Core, Random := Crypto.Core.Random, M := Crypto.Core.MLKEM768, X := Crypto.Core.X25519, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of an exported public key. *)
+  PublicSize* = M.PublicSize + X.Size;
+  (** The bytes of a ciphertext. *)
+  CiphertextSize* = M.CiphertextSize + X.Size;
+  (** The bytes of the secret. *)
+  SecretSize* = M.SecretSize + X.Size;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+
+TYPE
+  (** The key of the client, for one handshake. One never set, or wiped, is refused. Wipe it when the handshake is over. A copy must be
+     wiped as well. *)
+  PrivateKey* = RECORD lattice: M.PrivateKey; curve: X.PrivateKey END;
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = RECORD lattice: M.PublicKey; curve: X.PublicKey END;
+  (** What both sides then share: first the secret of ML-KEM, then that of X25519. Give it to the key schedule of the protocol, never to
+     a cipher, then zero it with Crypto.Core.Wipe.Array. *)
+  Secret* = ARRAY SecretSize OF BYTE;
+
+VAR
+  (* All zero, for wiping. *)
+  empty: X.PublicKey;
+
+(** Forget the key. It is refused until it is generated again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN M.Wipe(key.lattice); X.Wipe(key.curve) END Wipe;
+
+PROCEDURE GenerateWork(VAR key: PrivateKey): INTEGER;
+VAR random: ARRAY M.SeedSize + X.Size OF BYTE; seed: ARRAY M.SeedSize OF BYTE; scalar: ARRAY X.Size OF BYTE; i, status: INTEGER;
+BEGIN
+  status := Random.Fill(random);
+  IF status = Ok THEN
+    FOR i := 0 TO M.SeedSize - 1 DO seed[i] := random[i] END;
+    FOR i := 0 TO X.Size - 1 DO scalar[i] := random[M.SeedSize + i] END;
+    status := M.ImportPrivate(seed, key.lattice);
+    IF status = Ok THEN status := X.ImportPrivate(scalar, key.curve) END
+  END;
+  SYSTEM.WIPE(random); SYSTEM.WIPE(seed); SYSTEM.WIPE(scalar);
+  RETURN status
+END GenerateWork;
+
+(** Make a new key from the operating system's random source. Unavailable when it gives nothing, and key is then unchanged. *)
+PROCEDURE Generate*(VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := GenerateWork; IF Scrub.never THEN work := Generate END;
+  status := work(key); Scrub.Deep;
+  RETURN status
+END Generate;
+
+PROCEDURE PublicOfWork(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := M.PublicOf(key.lattice, public.lattice);
+  IF status = Ok THEN status := X.PublicOf(key.curve, public.curve) END;
+  RETURN status
+END PublicOfWork;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN
+  work := PublicOfWork; IF Scrub.never THEN work := PublicOf END;
+  status := work(key, public); Scrub.Stack;
+  RETURN status
+END PublicOf;
+
+(** Take the bytes that a peer sent. InvalidKey for a wrong length or a number of ML-KEM out of range. On failure key is unchanged. *)
+PROCEDURE ImportPublic*(data: ARRAY OF BYTE; VAR key: PublicKey): INTEGER;
+VAR long: ARRAY M.PublicSize OF BYTE; short: ARRAY X.Size OF BYTE; i, status: INTEGER;
+BEGIN
+  IF LEN(data) # PublicSize THEN status := InvalidKey
+  ELSE
+    FOR i := 0 TO M.PublicSize - 1 DO long[i] := data[i] END;
+    FOR i := 0 TO X.Size - 1 DO short[i] := data[M.PublicSize + i] END;
+    status := M.ImportPublic(long, key.lattice);
+    IF status = Ok THEN status := X.ImportPublic(short, key.curve) END
+  END;
+  RETURN status
+END ImportPublic;
+
+(** Write the public key. data must have PublicSize elements, otherwise InvalidRange. InvalidKey when the key is not set. On failure data
+   is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR long: ARRAY M.PublicSize OF BYTE; short: ARRAY X.Size OF BYTE; i, status: INTEGER;
+BEGIN
+  status := M.ExportPublic(key.lattice, long);
+  IF status = Ok THEN status := X.ExportPublic(key.curve, short) END;
+  IF (status = Ok) & (LEN(data) # PublicSize) THEN status := InvalidRange END;
+  IF status = Ok THEN
+    FOR i := 0 TO M.PublicSize - 1 DO data[i] := long[i] END;
+    FOR i := 0 TO X.Size - 1 DO data[M.PublicSize + i] := short[i] END
+  END;
+  RETURN status
+END ExportPublic;
+
+PROCEDURE Join(first, second: ARRAY OF BYTE; VAR all: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(first) - 1 DO all[i] := first[i] END;
+  FOR i := 0 TO LEN(second) - 1 DO all[LEN(first) + i] := second[i] END
+END Join;
+
+PROCEDURE EncapsulateWork(peer: PublicKey; VAR secret: Secret; VAR ciphertext: ARRAY OF BYTE): INTEGER;
+VAR key: X.PrivateKey; public: X.PublicKey; first: M.Secret; second: X.Secret; long: ARRAY M.CiphertextSize OF BYTE;
+    short: ARRAY X.Size OF BYTE; status: INTEGER;
+BEGIN
+  IF LEN(ciphertext) # CiphertextSize THEN status := InvalidRange
+  ELSE status := X.Generate(key) END;
+  IF status = Ok THEN status := X.Agree(key, peer.curve, second) END;
+  IF status = Ok THEN status := X.PublicOf(key, public) END;
+  IF status = Ok THEN status := X.ExportPublic(public, short) END;
+  IF status = Ok THEN status := M.Encapsulate(peer.lattice, first, long) END;
+  IF status = Ok THEN Join(first, second, secret); Join(long, short, ciphertext) END;
+  X.Wipe(key); SYSTEM.WIPE(first); SYSTEM.WIPE(second);
+  (* These are public. They are wiped so that a search of the stack finds nothing at all. *)
+  SYSTEM.WIPE(long); SYSTEM.WIPE(short); public := empty; SYSTEM.FILL(SYSTEM.ADR(public), 0, 1);
+  RETURN status
+END EncapsulateWork;
+
+(** Make a new secret, and the ciphertext that carries it to the owner of the public key. Give the secret to the key schedule of the
+   protocol, never to a cipher. ciphertext must have CiphertextSize elements, otherwise InvalidRange. InvalidKey when peer is not set, or
+   when his part for X25519 gives everyone the same secret of zeros. Unavailable without random bytes. On failure nothing changes. *)
+PROCEDURE Encapsulate*(peer: PublicKey; VAR secret: Secret; VAR ciphertext: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(peer: PublicKey; VAR secret: Secret; VAR ciphertext: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := EncapsulateWork; IF Scrub.never THEN work := Encapsulate END;
+  status := work(peer, secret, ciphertext); Scrub.Deep;
+  RETURN status
+END Encapsulate;
+
+PROCEDURE DecapsulateWork(key: PrivateKey; ciphertext: ARRAY OF BYTE; VAR secret: Secret): INTEGER;
+VAR public: X.PublicKey; first: M.Secret; second: X.Secret; long: ARRAY M.CiphertextSize OF BYTE; short: ARRAY X.Size OF BYTE; i, status: INTEGER;
+BEGIN
+  IF LEN(ciphertext) # CiphertextSize THEN status := InvalidRange
+  ELSE
+    FOR i := 0 TO M.CiphertextSize - 1 DO long[i] := ciphertext[i] END;
+    FOR i := 0 TO X.Size - 1 DO short[i] := ciphertext[M.CiphertextSize + i] END;
+    status := X.ImportPublic(short, public)
+  END;
+  IF status = Ok THEN status := X.Agree(key.curve, public, second) END;
+  IF status = Ok THEN status := M.Decapsulate(key.lattice, long, first) END;
+  IF status = Ok THEN Join(first, second, secret) END;
+  SYSTEM.WIPE(first); SYSTEM.WIPE(second);
+  (* These are public. They are wiped so that a search of the stack finds nothing at all. *)
+  SYSTEM.WIPE(long); SYSTEM.WIPE(short); public := empty; SYSTEM.FILL(SYSTEM.ADR(public), 0, 1);
+  RETURN status
+END DecapsulateWork;
+
+(** The secret that the ciphertext carries. OK DOES NOT MEAN THAT BOTH SIDES AGREE: a damaged or foreign ciphertext gives Ok and another
+   secret. Only the next message, encrypted or authenticated with a key made from the secret, proves that both have the same.
+   InvalidRange when the ciphertext has a wrong length. InvalidKey when the key is not set, or when the peer's part for X25519 gives
+   everyone the same secret of zeros. On failure secret is unchanged. *)
+PROCEDURE Decapsulate*(key: PrivateKey; ciphertext: ARRAY OF BYTE; VAR secret: Secret): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; ciphertext: ARRAY OF BYTE; VAR secret: Secret): INTEGER;
+BEGIN
+  work := DecapsulateWork; IF Scrub.never THEN work := Decapsulate END;
+  status := work(key, ciphertext, secret); Scrub.Deep;
+  RETURN status
+END Decapsulate;
+END Crypto.Core.X25519MLKEM768.

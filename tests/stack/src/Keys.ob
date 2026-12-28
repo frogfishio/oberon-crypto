@@ -1,0 +1,89 @@
+MODULE Keys;
+(* Keys from secrets and passwords. *)
+IMPORT L := Look, Bytes, K := Crypto.HKDF, D := Crypto.PBKDF2, C := Crypto.Core.PBKDF2, A := Crypto.Argon2id, S := Crypto.Scrypt, W := Crypto.Password,
+  M2 := Crypto.Core.HMAC256, M3 := Crypto.Core.HMAC384, M5 := Crypto.Core.HMAC512;
+
+VAR k2: M2.Key; k3: M3.Key; k5: M5.Key; t2: M2.Tag; t3: M3.Tag; t5: M5.Tag; out: ARRAY 100 OF BYTE; huge: ARRAY 16321 OF BYTE; salt: ARRAY 16 OF BYTE;
+  part, bad: Bytes.Range; cost: A.Cost; old: S.Cost; stored, text: STRING; status, taken: INTEGER; stale: BOOLEAN;
+
+(* salt is not secret and always the same. *)
+PROCEDURE Prepare*;
+VAR i: INTEGER;
+BEGIN
+  part.start := 1; part.count := 9; bad.start := 15; bad.count := 6; cost.memory := 16; cost.passes := 1; cost.lanes := 1; old.n := 8; old.block := 1; old.lanes := 1;
+  ASSERT((M2.LoadKey(k2, L.data) = M2.Ok) & (M3.LoadKey(k3, L.data) = M3.Ok) & (M5.LoadKey(k5, L.data) = M5.Ok));
+  FOR i := 0 TO LEN(t2) - 1 DO t2[i] := L.data[i] END; FOR i := 0 TO LEN(t3) - 1 DO t3[i] := L.data[i] END; FOR i := 0 TO LEN(t5) - 1 DO t5[i] := L.data[i] END;
+  ASSERT(W.HashPasswordWith(L.word, cost, stored) = W.Ok)
+END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.At("Crypto.HKDF.Extract256") THEN status := K.Extract256(L.key, salt, t2)
+  ELSIF L.At("Crypto.HKDF.Extract256, no secret") THEN status := K.Extract256(""::bytes, salt, t2)
+  ELSIF L.At("Crypto.HKDF.Expand256") THEN status := K.Expand256(t2, salt, out)
+  ELSIF L.At("Crypto.HKDF.Expand256, info in output") THEN status := K.Expand256(t2, out, out)
+  ELSIF L.At("Crypto.HKDF.Expand256, output too large") THEN status := K.Expand256(t2, salt, huge)
+  ELSIF L.At("Crypto.HKDF.SHA256") THEN status := K.SHA256(L.key, salt, salt, out)
+  ELSIF L.At("Crypto.HKDF.SHA256, info in output") THEN status := K.SHA256(L.key, salt, out, out)
+  ELSIF L.At("Crypto.HKDF.SHA256Range") THEN status := K.SHA256Range(L.data, part, salt, part, salt, out)
+  ELSIF L.At("Crypto.HKDF.SHA256, output too large") THEN status := K.SHA256(L.key, salt, salt, huge)
+  ELSIF L.At("Crypto.PBKDF2.SHA256") THEN status := D.SHA256(L.word, salt, 3, out)
+  ELSIF L.At("Crypto.PBKDF2.SHA256Range") THEN status := D.SHA256Range(L.word, salt, part, 3, out)
+  ELSIF L.At("Crypto.PBKDF2.SHA256, no iterations") THEN status := D.SHA256(L.word, salt, 0, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA256") THEN status := C.SHA256(L.key, salt, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA256Range") THEN status := C.SHA256Range(L.key, salt, part, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA256Range, bad range") THEN status := C.SHA256Range(L.key, salt, bad, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA256, too many iterations") THEN status := C.SHA256(L.key, salt, C.MaxIterations + 1, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA256WithKey") THEN status := C.SHA256WithKey(k2, salt, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA256WithKeyRange") THEN status := C.SHA256WithKeyRange(k2, salt, part, 3, out)
+  ELSIF L.At("Crypto.HKDF.Extract384") THEN status := K.Extract384(L.key, salt, t3)
+  ELSIF L.At("Crypto.HKDF.Extract384, no secret") THEN status := K.Extract384(""::bytes, salt, t3)
+  ELSIF L.At("Crypto.HKDF.Expand384") THEN status := K.Expand384(t3, salt, out)
+  ELSIF L.At("Crypto.HKDF.Expand384, info in output") THEN status := K.Expand384(t3, out, out)
+  ELSIF L.At("Crypto.HKDF.Expand384, output too large") THEN status := K.Expand384(t3, salt, huge)
+  ELSIF L.At("Crypto.HKDF.SHA384") THEN status := K.SHA384(L.key, salt, salt, out)
+  ELSIF L.At("Crypto.HKDF.SHA384, info in output") THEN status := K.SHA384(L.key, salt, out, out)
+  ELSIF L.At("Crypto.HKDF.SHA384Range") THEN status := K.SHA384Range(L.data, part, salt, part, salt, out)
+  ELSIF L.At("Crypto.HKDF.SHA384, output too large") THEN status := K.SHA384(L.key, salt, salt, huge)
+  ELSIF L.At("Crypto.PBKDF2.SHA384") THEN status := D.SHA384(L.word, salt, 3, out)
+  ELSIF L.At("Crypto.PBKDF2.SHA384Range") THEN status := D.SHA384Range(L.word, salt, part, 3, out)
+  ELSIF L.At("Crypto.PBKDF2.SHA384, no iterations") THEN status := D.SHA384(L.word, salt, 0, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA384") THEN status := C.SHA384(L.key, salt, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA384Range") THEN status := C.SHA384Range(L.key, salt, part, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA384Range, bad range") THEN status := C.SHA384Range(L.key, salt, bad, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA384, too many iterations") THEN status := C.SHA384(L.key, salt, C.MaxIterations + 1, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA384WithKey") THEN status := C.SHA384WithKey(k3, salt, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA384WithKeyRange") THEN status := C.SHA384WithKeyRange(k3, salt, part, 3, out)
+  ELSIF L.At("Crypto.HKDF.Extract512") THEN status := K.Extract512(L.key, salt, t5)
+  ELSIF L.At("Crypto.HKDF.Extract512, no secret") THEN status := K.Extract512(""::bytes, salt, t5)
+  ELSIF L.At("Crypto.HKDF.Expand512") THEN status := K.Expand512(t5, salt, out)
+  ELSIF L.At("Crypto.HKDF.Expand512, info in output") THEN status := K.Expand512(t5, out, out)
+  ELSIF L.At("Crypto.HKDF.Expand512, output too large") THEN status := K.Expand512(t5, salt, huge)
+  ELSIF L.At("Crypto.HKDF.SHA512") THEN status := K.SHA512(L.key, salt, salt, out)
+  ELSIF L.At("Crypto.HKDF.SHA512, info in output") THEN status := K.SHA512(L.key, salt, out, out)
+  ELSIF L.At("Crypto.HKDF.SHA512Range") THEN status := K.SHA512Range(L.data, part, salt, part, salt, out)
+  ELSIF L.At("Crypto.HKDF.SHA512, output too large") THEN status := K.SHA512(L.key, salt, salt, huge)
+  ELSIF L.At("Crypto.PBKDF2.SHA512") THEN status := D.SHA512(L.word, salt, 3, out)
+  ELSIF L.At("Crypto.PBKDF2.SHA512Range") THEN status := D.SHA512Range(L.word, salt, part, 3, out)
+  ELSIF L.At("Crypto.PBKDF2.SHA512, no iterations") THEN status := D.SHA512(L.word, salt, 0, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA512") THEN status := C.SHA512(L.key, salt, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA512Range") THEN status := C.SHA512Range(L.key, salt, part, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA512Range, bad range") THEN status := C.SHA512Range(L.key, salt, bad, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA512, too many iterations") THEN status := C.SHA512(L.key, salt, C.MaxIterations + 1, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA512WithKey") THEN status := C.SHA512WithKey(k5, salt, 3, out)
+  ELSIF L.At("Crypto.Core.PBKDF2.SHA512WithKeyRange") THEN status := C.SHA512WithKeyRange(k5, salt, part, 3, out)
+  ELSIF L.At("Crypto.Argon2id.Derive") THEN status := A.Derive(L.word, salt, cost, out)
+  ELSIF L.At("Crypto.Argon2id.DeriveRange") THEN status := A.DeriveRange(L.word, salt, 9, cost, out)
+  ELSIF L.At("Crypto.Argon2id.DeriveArray") THEN status := A.DeriveArray(L.key, salt, cost, out)
+  ELSIF L.At("Crypto.Scrypt.Derive") THEN status := S.Derive(L.word, salt, old, out)
+  ELSIF L.At("Crypto.Scrypt.DeriveArray") THEN status := S.DeriveArray(L.key, salt, old, out)
+  ELSIF L.Makes("Crypto.Password.HashPasswordWith") THEN status := W.HashPasswordWith(L.word, cost, text)
+  ELSIF L.Makes("Crypto.Password.HashPassword") THEN status := W.HashPassword(L.word, text)
+  ELSIF L.At("Crypto.Password.CheckPassword") THEN status := W.CheckPassword(L.word, stored)
+  ELSIF L.At("Crypto.Password.CheckPassword, wrong") THEN status := W.CheckPassword("abcdefghijklmnopqrstuvwx", stored)
+  ELSIF L.At("Crypto.Password.NeedsRehash") THEN stale := W.NeedsRehash(stored)
+  ELSIF L.At("Crypto.Password.NeedsRehashWith") THEN stale := W.NeedsRehashWith(stored, cost)
+  END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END Keys.

@@ -1,0 +1,146 @@
+MODULE Crypto.Internal.FieldPrime;
+
+(* Private to this package. Arithmetic modulo a fixed odd prime of at most 384 bits: the fields and
+   the group orders of the curves. An Element is always fully reduced and in Montgomery form.
+   Every procedure takes the same steps for all element values. Only the field, the exponent of
+   Power and the lengths of byte arrays are public and may decide the time.
+   Any result variable may also be an operand. *)
+IMPORT L := Crypto.Internal.FieldLimbs;
+
+CONST MaxLimbs* = 12; (* LIMITS.md#work-space *)
+
+TYPE
+  Element* = ARRAY MaxLimbs OF INTEGER;
+  Field* = RECORD
+    n*: INTEGER;         (* limbs *)
+    k: INTEGER;          (* L.Inverse of m *)
+    m, square: Element;  (* the prime, and 2^(64n) mod m *)
+    one*: Element
+  END;
+
+PROCEDURE Nibble(c: INTEGER): INTEGER;
+BEGIN
+  IF c >= 97 THEN DEC(c, 87) ELSE DEC(c, 48) END;
+  RETURN c
+END Nibble;
+
+(* The prime as 8n lowercase hexadecimal digits. *)
+PROCEDURE Open*(VAR f: Field; prime: ARRAY OF BYTE);
+VAR i, at: INTEGER;
+BEGIN
+  f.n := LEN(prime) DIV 8; ASSERT((LEN(prime) MOD 8 = 0) & (f.n <= MaxLimbs));
+  FOR i := 0 TO LEN(prime) - 1 DO
+    at := f.n - 1 - i DIV 8; f.m[at] := f.m[at]*16 + Nibble(prime[i])
+  END;
+  ASSERT(ODD(f.m[0]));
+  f.k := L.Inverse(f.m[0]);
+  (* Double 1 until it is 2^(32n), then until it is 2^(64n). *)
+  f.square[0] := 1;
+  FOR i := 1 TO 64*f.n DO (* LIMITS.md#work-space *)
+    L.AddMod(f.n, f.square, f.square, f.m, f.square);
+    IF i = 32*f.n THEN f.one := f.square END
+  END
+END Open;
+
+PROCEDURE Mul*(f: Field; a, b: Element; VAR r: Element);
+VAR t: ARRAY MaxLimbs + 2 OF INTEGER;
+BEGIN L.Montgomery(f.n, a, b, f.m, f.k, t, r) END Mul;
+
+PROCEDURE Square*(f: Field; a: Element; VAR r: Element);
+BEGIN Mul(f, a, a, r) END Square;
+
+PROCEDURE Add*(f: Field; a, b: Element; VAR r: Element);
+BEGIN L.AddMod(f.n, a, b, f.m, r) END Add;
+
+PROCEDURE Sub*(f: Field; a, b: Element; VAR r: Element);
+BEGIN L.SubMod(f.n, a, b, f.m, r) END Sub;
+
+PROCEDURE Negate*(f: Field; a: Element; VAR r: Element);
+VAR zero: Element;
+BEGIN Sub(f, zero, a, r) END Negate;
+
+(* 1 when a is 0, otherwise 0. *)
+PROCEDURE IsZero*(f: Field; a: Element): INTEGER;
+BEGIN RETURN L.IsZero(f.n, a) END IsZero;
+
+(* 1 when a = b, otherwise 0. *)
+PROCEDURE Same*(f: Field; a, b: Element): INTEGER;
+VAR d: Element;
+BEGIN Sub(f, a, b, d); RETURN IsZero(f, d) END Same;
+
+(* r := a when bit is 1, r := b when it is 0. *)
+PROCEDURE Choose*(f: Field; bit: INTEGER; a, b: Element; VAR r: Element);
+BEGIN L.Choose(bit, f.n, a, b, r) END Choose;
+
+(* Exchange a and b when bit is 1. *)
+PROCEDURE Swap*(f: Field; bit: INTEGER; VAR a, b: Element);
+VAR old: Element;
+BEGIN old := a; Choose(f, bit, b, a, a); Choose(f, bit, old, b, b) END Swap;
+
+(* r := a to the power of the big-endian number exponent, which must be public. *)
+PROCEDURE Power*(f: Field; a: Element; exponent: ARRAY OF BYTE; VAR r: Element);
+VAR base: Element; i: INTEGER;
+BEGIN
+  base := a; r := f.one;
+  FOR i := 0 TO 8*LEN(exponent) - 1 DO (* LIMITS.md#work-space *)
+    Square(f, r, r);
+    IF ODD(ASR(exponent[i DIV 8], 7 - i MOD 8)) THEN Mul(f, r, base, r) END
+  END
+END Power;
+
+(* r := 1/a by Fermat, or 0 when a is 0. *)
+PROCEDURE Invert*(f: Field; a: Element; VAR r: Element);
+VAR base: Element; i, limb, low: INTEGER;
+BEGIN
+  (* The exponent m - 2. No modulus here ends in 1 or 0 in its lowest limb, so nothing is borrowed. *)
+  base := a; r := f.one; ASSERT(f.m[0] >= 2); (* LIMITS.md#work-space *)
+  FOR i := 32*f.n - 1 TO 0 BY -1 DO
+    limb := f.m[i DIV 32]; low := 0; IF i < 32 THEN low := 2 END; (* LIMITS.md#work-space *)
+    Square(f, r, r);
+    IF ODD(ASR(limb - low, i MOD 32)) THEN Mul(f, r, base, r) END
+  END
+END Invert;
+
+(* r := the number in data mod m. The data is 4n bytes, the lowest first when little is TRUE.
+   Every such number is accepted. Returns 1 when it was already below m, otherwise 0. *)
+PROCEDURE Load*(f: Field; data: ARRAY OF BYTE; start: INTEGER; little: BOOLEAN; VAR r: Element): INTEGER;
+VAR x: Element; i, at, reduced: INTEGER;
+BEGIN
+  FOR i := 0 TO 4*f.n - 1 DO (* LIMITS.md#work-space *)
+    IF little THEN at := start + i ELSE at := start + 4*f.n - 1 - i END;
+    x[i DIV 4] := L.Or(x[i DIV 4], LSL(data[at], 8*(i MOD 4)))
+  END;
+  reduced := L.Less(f.n, x, f.m);
+  Mul(f, x, f.square, r);
+  RETURN reduced
+END Load;
+
+(* 1 when the big-endian number of 4n bytes is from 1 through m - 1, otherwise 0. It keeps no copy of the
+   number, so nothing has to be wiped after it. *)
+PROCEDURE InRange*(f: Field; data: ARRAY OF BYTE): INTEGER;
+VAR i, k, limb, carry, all: INTEGER;
+BEGIN
+  carry := 0; all := 0;
+  FOR i := 0 TO f.n - 1 DO
+    k := 4*(f.n - 1 - i);
+    limb := L.Or(L.Or(LSL(data[k], 24), LSL(data[k + 1], 16)), L.Or(LSL(data[k + 2], 8), data[k + 3]));
+    carry := ASR(L.Add(L.Sub(limb, f.m[i]), carry), 32); all := L.Or(all, limb)
+  END;
+  RETURN L.And(L.And(carry, 1), 1 - L.Zero(all))
+END InRange;
+
+(* The 4n bytes of the number a, from 0 through m - 1. *)
+PROCEDURE Store*(f: Field; a: Element; little: BOOLEAN; VAR data: ARRAY OF BYTE; start: INTEGER);
+VAR x, unit: Element; i, at: INTEGER;
+BEGIN
+  unit[0] := 1; Mul(f, a, unit, x);
+  FOR i := 0 TO 4*f.n - 1 DO (* LIMITS.md#work-space *)
+    IF little THEN at := start + i ELSE at := start + 4*f.n - 1 - i END;
+    data[at] := L.And(ASR(x[i DIV 4], 8*(i MOD 4)), 255)
+  END
+END Store;
+
+(* r := a * 2^(32n). It joins the halves of a number of 8n bytes. *)
+PROCEDURE Lift*(f: Field; a: Element; VAR r: Element);
+BEGIN Mul(f, a, f.square, r) END Lift;
+END Crypto.Internal.FieldPrime.

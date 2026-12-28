@@ -1,0 +1,281 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE Main;
+IMPORT Bytes, Crypto.Password, A := Crypto.Argon2id, S := Crypto.Scrypt, D := Crypto.SHA256;
+
+VAR long: STRING;
+
+PROCEDURE Same(digest, hex: ARRAY OF BYTE): BOOLEAN;
+VAR i, d: INTEGER; same: BOOLEAN;
+BEGIN
+  same := LEN(hex) = 2*LEN(digest);
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := hex[i]; IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN same := same & (digest[i DIV 2] MOD 16 = d) ELSE same := same & (digest[i DIV 2] DIV 16 = d) END
+  END;
+  RETURN same
+END Same;
+
+PROCEDURE Unhex(hex: ARRAY OF BYTE; VAR data: ARRAY OF BYTE);
+VAR i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := hex[i]; IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + d ELSE data[i DIV 2] := d*16 END
+  END
+END Unhex;
+
+(* The salt goes through DeriveRange, because the tests hold it in one array for all lengths. *)
+PROCEDURE Try(password: STRING; salt: ARRAY OF BYTE; memory, passes, lanes: INTEGER; hex: ARRAY OF BYTE; VAR output: ARRAY OF BYTE);
+VAR cost: A.Cost; room: ARRAY 64 OF BYTE; digest: D.Digest;
+BEGIN
+  Unhex(salt, room); cost.memory := memory; cost.passes := passes; cost.lanes := lanes;
+  ASSERT(A.DeriveRange(password, room, LEN(salt) DIV 2, cost, output) = A.Ok);
+  D.Hash(output, digest); ASSERT(Same(digest, hex))   (* fault argon-pass *)
+END Try;
+
+PROCEDURE Old(password: STRING; salt: ARRAY OF BYTE; n, block, lanes: INTEGER; hex: ARRAY OF BYTE; VAR output: ARRAY OF BYTE);
+VAR cost: S.Cost; digest: D.Digest; s3: ARRAY 3 OF BYTE; s4: ARRAY 4 OF BYTE; s6: ARRAY 6 OF BYTE; s7: ARRAY 7 OF BYTE; s9: ARRAY 9 OF BYTE; s13: ARRAY 13 OF BYTE; s15: ARRAY 15 OF BYTE; s20: ARRAY 20 OF BYTE; s26: ARRAY 26 OF BYTE; s31: ARRAY 31 OF BYTE; s32: ARRAY 32 OF BYTE; s33: ARRAY 33 OF BYTE;
+BEGIN
+  cost.n := n; cost.block := block; cost.lanes := lanes;
+  IF LEN(salt) = 0 THEN ASSERT(S.Derive(password, salt, cost, output) = S.Ok) END;
+  IF LEN(salt) = 6 THEN Unhex(salt, s3); ASSERT(S.Derive(password, s3, cost, output) = S.Ok) END;
+  IF LEN(salt) = 8 THEN Unhex(salt, s4); ASSERT(S.Derive(password, s4, cost, output) = S.Ok) END;
+  IF LEN(salt) = 12 THEN Unhex(salt, s6); ASSERT(S.Derive(password, s6, cost, output) = S.Ok) END;
+  IF LEN(salt) = 14 THEN Unhex(salt, s7); ASSERT(S.Derive(password, s7, cost, output) = S.Ok) END;
+  IF LEN(salt) = 18 THEN Unhex(salt, s9); ASSERT(S.Derive(password, s9, cost, output) = S.Ok) END;
+  IF LEN(salt) = 26 THEN Unhex(salt, s13); ASSERT(S.Derive(password, s13, cost, output) = S.Ok) END;
+  IF LEN(salt) = 30 THEN Unhex(salt, s15); ASSERT(S.Derive(password, s15, cost, output) = S.Ok) END;
+  IF LEN(salt) = 40 THEN Unhex(salt, s20); ASSERT(S.Derive(password, s20, cost, output) = S.Ok) END;
+  IF LEN(salt) = 52 THEN Unhex(salt, s26); ASSERT(S.Derive(password, s26, cost, output) = S.Ok) END;
+  IF LEN(salt) = 62 THEN Unhex(salt, s31); ASSERT(S.Derive(password, s31, cost, output) = S.Ok) END;
+  IF LEN(salt) = 64 THEN Unhex(salt, s32); ASSERT(S.Derive(password, s32, cost, output) = S.Ok) END;
+  IF LEN(salt) = 66 THEN Unhex(salt, s33); ASSERT(S.Derive(password, s33, cost, output) = S.Ok) END;
+  IF LEN(password) = LEN(long) THEN ASSERT(S.Derive(password, "salt"::bytes, cost, output) = S.Ok) END;
+  D.Hash(output, digest); ASSERT(Same(digest, hex))   (* fault scrypt-lane *)
+END Old;
+
+PROCEDURE Values;
+VAR o4: ARRAY 4 OF BYTE; o31: ARRAY 31 OF BYTE; o32: ARRAY 32 OF BYTE; o33: ARRAY 33 OF BYTE; o63: ARRAY 63 OF BYTE; o64: ARRAY 64 OF BYTE; o65: ARRAY 65 OF BYTE; o96: ARRAY 96 OF BYTE; o97: ARRAY 97 OF BYTE; o128: ARRAY 128 OF BYTE; o200: ARRAY 200 OF BYTE;
+    cost: A.Cost; a, b: ARRAY 40 OF BYTE;
+BEGIN
+  Try("password", "736f6d6573616c74"::bytes, 256, 2, 1, "ad6722bdaa96d655be5a6b76a06d026ade8b8bc4037b004216b845a9d48844a1"::bytes, o32);
+  Try("password", "736f6d6573616c74"::bytes, 256, 2, 2, "c67ec6712d820aa8ba29ee574ddfaf61356196892451e3097dc8702d4a826e1b"::bytes, o32);
+  Try("p", "736f6d6573616c74"::bytes, 8, 1, 1, "3442c3e73477ab08408ff532e15cce99f33ff26ff15a602399dbc437a0513e37"::bytes, o32);
+  Try("segments", "30313233343536373839"::bytes, 2100, 2, 1, "a23e5399601a773aacb7425ed0b2f225cbed9442d599d16cc5a8afea0f5ea769"::bytes, o32);
+  Try("lanes", "30313233343536373839"::bytes, 1111, 1, 2, "873239107153ed3592b92b581318ea63cb921b65c6bd3ef8df062de6c6ba6392"::bytes, o64);
+  Try(" ", "7bd5d47e446fcec2a3d8117310e578"::bytes, 210, 2, 2, "666a4ba32f8094e329980b4e23a5bb7d0bd5a5c00526414acfc56de7e03bc057"::bytes, o4);
+  Try("aZéé€ZZa😀é 😀Zb€a aaa😀€aé😀bé😀a€bZéé€b b😀bZé aéZ€😀ab😀😀Z a😀 😀😀€é€Z😀b  €éZ€é€Zaéb😀Zéé😀b €😀Z😀😀 aé😀€aZb€Zé é😀aéa 😀Z€€€é😀bb€baZb€Z€bé€ Z€ é 😀€€😀aéZ", "e8ca23cf8f7d16219919c884698003c72c26b58f90ae9a345b47146d57cd20f3ba185e0e0b7d297b"::bytes, 194, 2, 1, "a2b3db36bff8e881a38b7861aa1dcdbadf4072df5203285371a899a2f497b7e9"::bytes, o31);
+  Try("éZ é a€€€Z€ é€aZb😀b€€bZaZ€ZZZ aZ😀aaZaéaZZ b aZ€b  abb €b😀 😀😀 é😀 ééaa é éZb a 😀€b€éZabaéba😀bé😀€😀é€Zb😀Z😀€éb€😀aé😀€Z 😀😀éa😀 bba aZa  😀bé€ ba€Za€Z", "08d052f629ae9be65ce8fd91d86dfa75468be82bd3"::bytes, 300, 1, 5, "91ecc12d201d434ef43d441168f457b712bcf8859ac4fbe3d95b38f282c41d9c"::bytes, o32);
+  Try(" ab", "cc9966977ec2b131edb20a7ea38bbb1a29bf1df04b317caafc01db63226bcb4b2e0d81"::bytes, 287, 1, 4, "c0e8888cda251dc845bd45b916d807d9b6cd2708f1cee677e68f657c5a89bfdb"::bytes, o33);
+  Try(" abbZ Z€Zb éb 😀aZé€ Z😀€éZ€ba😀aabbb€b Z €€Z    a bZ€Z😀éb€€Za aéaéZZbZb a€€Zéa€€b€a   €€aé aZaZ a€😀aaéaZZabbZ€ébaéb😀bb😀ZaééZ€Z € 😀é ab😀 aaaZ 😀", "f40229737c352a64b82c335015b60766eb751e10abe26e102b0fd4e9"::bytes, 186, 4, 3, "70cce7958339d86aa498d2e85d5a0cce3256baf336363352d1dce13b355a3863"::bytes, o63);
+  Try("bZ€Z€Z😀é😀  b€b bb aZ", "80e3e3168193befb6065d7c0a4b8a97212402a178129eaa693"::bytes, 181, 2, 1, "963530f9fc84de8892cd27ef6db99f345546131e367338199a3293983c39f923"::bytes, o64);
+  Try("a b ZZ€ b a€€€Z€abba", "65a3da66a10e84129bd49f443ac11b8d472718de932712"::bytes, 70, 1, 4, "f01c56a3bd4ee55177c9a8f5869ec6dba0c51a427a237795795a20709d30842a"::bytes, o65);
+  Try("ZZ ééZZba€ZZ a€😀bbZb", "381c51d2586694dd5c5ddd510f4d3d4e1b"::bytes, 271, 3, 1, "b485c29a8dcc3e3caa7a3f2e7127b457cf9d9cb0e757762c7fff4186752aa9d5"::bytes, o96);
+  Try("b€😀", "40449dc779e0e9502fd2"::bytes, 299, 2, 2, "7f6ca6d5c6c3031dc05899f9a6a4fefbc80425a96574c2e73fd6fa6b759111cb"::bytes, o97);
+  Try("é€ba😀Z😀b Za😀éZé€ €éZ", "1b26c8029a474d65df2a17d67405b356f493e82b23430a423d485c7cb6a23f068c7106cba5"::bytes, 229, 1, 2, "8d9d059473f4ebf577896c17c5ded453d88ee980e3693dde3f15f2f3429ce673"::bytes, o128);
+  Try("€b€bb Z é€éb€abéab€ ", "bbf69de4e3591aa6d3a9a1eb278a3570c48c1bee1053bfafb2c49ca30f783ebbb17ac939791f063d"::bytes, 168, 4, 1, "5d919206b8205595b67b1d9ad86582b610eabe7c4fd69ac7e49a02eb84d42d80"::bytes, o200);
+  Try("😀é ", "342decf800777ba5e4212f382da9560c2135eeeb0b315112c3"::bytes, 293, 3, 4, "12defe3f57fd1cbede0a57b826f01e04d2b2560b3c21fe6ed5021b41a4a22437"::bytes, o4);
+  Try("  😀", "6b7b57d9adb3648dfc1d225ff026492aad4287b35cd286b3e585bc"::bytes, 253, 1, 2, "6e9934c0241755a7c9dd68d19547208d2cebc8f7185f31a051f4b3ef71ae113b"::bytes, o31);
+  Try("bb éb€😀ZZaé😀é😀😀 é€Zb€😀a€aZ 😀a 😀abZ€Z😀😀😀aéZbZéZééb éb€ébaé€€éa😀  bé😀€ab€é€aa😀€bZ bb b€b  €Z Z😀éZZZZb€ ééZaZb€éb ZaZaa€😀a€ 😀Z😀😀ba€ €Z é€😀 Z€ a", "1b833b7158baccb769d915738ba759"::bytes, 164, 4, 1, "fad8f551e7bd525f7686478ffe43a45a9d0a2497c4338880090d562e875d1135"::bytes, o32);
+  Try("a😀ééb€a 😀€😀😀Z😀€bé€Z€é😀😀 😀bé€😀€b €a😀é€éé Z€€😀😀😀aé😀b😀😀 😀aé😀😀b😀ZéZ ZbZaZZ€a  Z😀éZ😀€ béZ ébé€a €a😀€éa a😀éab€😀b😀aé😀😀 € b€bb  aa😀Z€😀 é€€😀ab 😀😀😀Z€ ", "a317139cc07966bda4d06b3b54c17e64a29fa08fb7c35366ccfa1f2cce7b"::bytes, 156, 3, 3, "f99294c37b4f5a9a14d29afa0e9b2e3009266f03abc7f631581faed73a39bc75"::bytes, o33);
+  Try("€😀bZ😀aZZ€é éZbZ ba😀😀", "7056fdde32cb19f962f34294af3b8e71d894"::bytes, 91, 3, 2, "4158ea4ae65c6d97fb587912c21c4f17d7ad36665b361ca8d2b8726a6ead3b8d"::bytes, o63);
+  Try("bZb", "0661705cb68d4c4fa3325ac01ef2976627fd903d917da71d5c36d9b73ad0c8349a1aeeb7"::bytes, 188, 1, 4, "52dd956576f090a1b03c72bfda253130d781f1f645ba09abf543cef6a73e2bc4"::bytes, o64);
+  Try("é é", "d3e78ff41696cf2f50da830b2a0e"::bytes, 19, 2, 1, "80ad2fbcdea885dc88d3e910a09ddd1bc06e952477ecba9e82bcad4d988d2a9b"::bytes, o65);
+  Try("😀€Z😀€é 😀Z a€😀babébéééZbbbZ é€€ébé😀  é€abaaaZaZé éZ€ bébZZ😀bZaaéb😀€a€é baé😀Z aa€a€Zba Zaéabaé😀b😀 😀ZZb😀éé 😀  😀😀bba€Z€b é€😀€😀€a €é€b😀€é😀a😀 😀€😀Z", "b697674043c8752d7197f5f9"::bytes, 57, 2, 1, "fde6ffaf2303bd931950a0ad5a9aa79401f84a87c2bbe16c951a835e1420e490"::bytes, o96);
+  Try("ZéZ", "db09850d197b1aa35a17"::bytes, 270, 4, 1, "df96c0c5feda09bc0b59aea9ff1b03fa29fccdc68c56c758c3f7fcf944602112"::bytes, o97);
+  Try("a ab€aé😀béZ😀éa😀€ a Z", "3e06f615715c454da2e4c00827f814dcd24d5d62cbbde30e09148cbb"::bytes, 173, 3, 5, "39048fa01f11884be05b06415046faa5cc53122053572e0384601c41246d2fa8"::bytes, o128);
+  Try("ZéZaZ😀 aéZb€€b  €Zé€", "07d4cc1ae68e35218f260fa762f58ed0af37d872143e14861592effcbe6f038fa86229b810d8"::bytes, 282, 1, 2, "9b2727930be567637c619c50ccb9467ba302a09d4540266cd16fc1313a717309"::bytes, o200);
+  Try("b é", "c3e6ed18b62ed568e6c66a584992592088042d9370da9a10c9b4270b"::bytes, 177, 3, 3, "4cad4edc40b65436c27e38231b7129b40c533493684467924b0518e16a2a015b"::bytes, o4);
+  Try("    😀😀€€a€ab 😀 Z €aé", "457acd7acca842746ad0b2e9b8f1395dce5278edcaf0dbbdf8"::bytes, 226, 1, 4, "56c0d466a0b7bdab5a21ab480af1240bad6fdedcaf0eadcbeb38941bb98abf6e"::bytes, o31);
+  Try("b", "b9f81186ae04ff7dc85a93"::bytes, 168, 2, 5, "f24a7edde15a48d209ea6ac28e897c107dbc32e59a219329342f6d3960f99048"::bytes, o32);
+  Try(" Z😀 é é€ €€bab 😀b€ba", "c2dd2dc45d6d3e697a216ff0cd995bbaf0a49e"::bytes, 65, 1, 5, "31c1c2add02be80989bb845b778b349605d1ddc890cb16a690ea92121fb5cb87"::bytes, o33);
+  Try("😀ab a😀€€😀aZaZZb😀Zb€Z", "c1eb9705e5c62197961d3c5edc4367e63843fed82099967c45ced4b5c32fb5ceffa348"::bytes, 152, 2, 5, "50271d5efca42c538e3ffeb793113f6b8a7497bfb4c5767f25c2431e2a6d74cc"::bytes, o63);
+  Try("Zbéé😀 €bZé😀aZZ éba😀€Zé€éaé€€Z€€éa Zéab 😀😀😀a€aZ €😀 Z€😀€€ €é€Z€é€😀€ é b€é€b€Zb 😀aé😀😀€a éé 😀Z😀aaaZaé é ZZ 😀😀ZéZ ééZaé bébabZ  Zb€Z é € 😀é😀 é Zé", "f9b728b78b0a62d454daca7db85d08f321e0b3f866"::bytes, 257, 1, 5, "61c28b5a6792673136d9e97224500cac7ae321dc9f3c4069f3b844aa937a60e8"::bytes, o64);
+  Try("bbb", "65936f1a8c45d34027"::bytes, 253, 1, 1, "a7b1fac0352fe5034d9d2bcababf8fc12125f8223c167e00224601e46ec550fd"::bytes, o65);
+  Try("Zaa", "6ef3a49cddd66ef448b9ebfe82f9050d4452b28c5503e1371a16d488f446006c7fc158"::bytes, 56, 1, 4, "3503b4d0a4d61da6529b5bcf894f189f0ab6c835d735ebca395e0dc444497096"::bytes, o96);
+  Old("password", "4e61436c"::bytes, 1024, 8, 16, "0b63fa0f5a73ce0600f92c13d02c85982c2e32ed216140ab60b060e38334823a"::bytes, o64);
+  Old("x", ""::bytes, 2, 1, 1, "503eaaecdc669f8cda25934ebf93414404bcd2ee6055f55e05945e6827632fbc"::bytes, o32);
+  Old("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "908ec0fef2ec43"::bytes, 32, 2, 4, "b3662b832a3400f03b40f6b7f7441185229e61983316348faa7743541aae8701"::bytes, o4);
+  Old("pleaseletmein", "693643ad8dffeea4bd435216dd"::bytes, 128, 1, 4, "68154cfddc740d73973c09894325ce53c0beaaa63f8bfe71827c0fb7f55701d1"::bytes, o31);
+  Old("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "83657a7f3437b3e77711a164ac77bc1db01b2a9b17a997daa23fac7a54a7171b"::bytes, 8, 7, 2, "29d2de4f8c2ef415dcdc71361daae8d9e6acc22c2658bc603be0279e4bf314e4"::bytes, o32);
+  Old("été", "f3b2f241db8fa66af3d940be5f8350e3f8f065efa1f3f7fdd2316689b033e149de"::bytes, 256, 32, 2, "8f96e593d9f7593571b4c2ef497957bc99d54b577a4a54f72774c676712074e5"::bytes, o33);
+  Old("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "c6fe541aea1c3102009efdc1a3f12cfd9341b2ba23a843a81b09cd581202ed"::bytes, 32, 1, 4, "9c68a8fafd36e6a5c47f2c4c570e23e02aa1eb96c74ee89e24a96aca992d1130"::bytes, o63);
+  Old("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "36eb823a0d82"::bytes, 32, 3, 2, "312eb93b665d023f1c89f81130b138c8880bf46f5c6c7741de96adc9908c1dcf"::bytes, o64);
+  Old("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "54e3542182ef9d4131"::bytes, 128, 8, 1, "1eb258fbec18e6c993eafc4b3f8f801801f98fce17e14b6553b0b7f6238f5e8f"::bytes, o65);
+  Old("été", "cf592945e366a0472ee9ea7a393b07b220b7484e25dd5d44c77d"::bytes, 16, 7, 3, "2ed770a43f8cfc7b09b5cb6c0ba49bf97e5bc2220fb9f2c8df895fd151226e76"::bytes, o96);
+  Old("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "9b0da1562fbe182d3243119b5e48c2"::bytes, 8, 32, 4, "d649394108a87cc2fcba377f7bcfa857041fed73af1cc1ce20786b68fd1b3275"::bytes, o97);
+  Old("été", "a20281"::bytes, 64, 8, 2, "d6ced7aa1962dfce06270e0020bdec8e56d8e3e5f8dab9075eb8597fb657b57d"::bytes, o128);
+  Old("été", "b4485f9f4222657e58f3fb7a709b7d544ced4f1e"::bytes, 8, 2, 3, "a9b911eebbd96a5530c4bd62b138df17885c8c1a0dbad62daddc6ca3a70967c7"::bytes, o200);
+  Old(long, "salt"::bytes, 16, 1, 1, "ce7a38fb461953fb23ad9ac25970962e90aa5d819315a88a11745e2db3ed9e8b"::bytes, o32);
+  Try(long, "30313233343536373839"::bytes, 64, 1, 1, "a1954dc038f099ba4c08eaa705e543bf66695863218f54a4224c68e0c7cee50a"::bytes, o32);
+  cost.memory := 64; cost.passes := 2; cost.lanes := 2;
+  ASSERT(A.Derive("password", "somesalt"::bytes, cost, a) = A.Ok); ASSERT(A.DeriveArray("password"::bytes, "somesalt"::bytes, cost, b) = A.Ok);
+  ASSERT(Bytes.Equal(a, b)); ASSERT(Same(a, "f277942872b2e332626226ec9d9c36672c284367fa556c07fc69cf09bf4e33fdcd9748f520312727"::bytes))
+END Values;
+
+PROCEDURE Refuse(memory, passes, lanes, expected: INTEGER);
+VAR cost: A.Cost; output: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO output[i] := 85 END;
+  cost.memory := memory; cost.passes := passes; cost.lanes := lanes; ASSERT(A.Check(cost) = expected);
+  IF expected # A.Ok THEN ASSERT(A.Derive("password", "somesalt"::bytes, cost, output) = expected) END;
+  FOR i := 0 TO 31 DO ASSERT(output[i] = 85) END
+END Refuse;
+
+PROCEDURE RefuseOld(n, block, lanes, expected: INTEGER);
+VAR cost: S.Cost; output: ARRAY 32 OF BYTE;
+BEGIN
+  cost.n := n; cost.block := block; cost.lanes := lanes; ASSERT(S.Check(cost) = expected);
+  IF expected # S.Ok THEN ASSERT(S.Derive("password", "salt"::bytes, cost, output) = expected) END; ASSERT(output[0] = 0)
+END RefuseOld;
+
+PROCEDURE Refusals;
+CONST Max = 9223372036854775807;
+VAR cost: A.Cost; old: S.Cost; output: ARRAY 32 OF BYTE; few: ARRAY 3 OF BYTE;
+BEGIN
+  A.Defaults(cost); ASSERT((cost.memory = 19456) & (cost.passes = 2) & (cost.lanes = 1)); cost.memory := 0; cost.passes := 0; cost.lanes := 0;
+  Password.Defaults(cost); ASSERT((cost.memory = 19456) & (cost.passes = 2) & (cost.lanes = 1)); ASSERT(A.Check(cost) = A.Ok);
+  Refuse(8, 1, 1, A.Ok); Refuse(7, 1, 1, A.InvalidRange); Refuse(15, 1, 2, A.InvalidRange); Refuse(16, 1, 2, A.Ok);
+  Refuse(8, 0, 1, A.InvalidRange); Refuse(8, 1, 0, A.InvalidRange); Refuse(-Max, 1, 1, A.InvalidRange); Refuse(8, -1, 1, A.InvalidRange);
+  Refuse(262144, 4, 1, A.Ok); Refuse(262144, 5, 1, A.TooLarge); Refuse(262145, 1, 1, A.TooLarge); Refuse(Max, Max, Max, A.TooLarge);
+  Refuse(1024, 1024, 64, A.Ok); Refuse(1024, 1025, 1, A.TooLarge); Refuse(8, Max, 1, A.TooLarge); Refuse(1024, 1, 65, A.TooLarge);
+  cost.memory := 8; cost.passes := 1;
+  ASSERT(A.Derive("", "somesalt"::bytes, cost, output) = A.InvalidKey); ASSERT(A.DeriveArray(""::bytes, "somesalt"::bytes, cost, output) = A.InvalidKey);
+  ASSERT(A.Derive("password", "7 bytes"::bytes, cost, output) = A.InvalidRange); ASSERT(A.Derive("password", "somesalt"::bytes, cost, few) = A.InvalidRange);
+  ASSERT(A.DeriveRange("password", output, 33, cost, output) = A.InvalidRange); ASSERT(A.DeriveRange("password", output, -1, cost, output) = A.InvalidRange);
+  RefuseOld(2, 1, 1, S.Ok); RefuseOld(1, 1, 1, S.InvalidRange); RefuseOld(0, 1, 1, S.InvalidRange); RefuseOld(-4, 1, 1, S.InvalidRange);
+  RefuseOld(-Max - 1, 1, 1, S.InvalidRange); RefuseOld(24, 1, 1, S.InvalidRange); RefuseOld(16, 0, 1, S.InvalidRange); RefuseOld(16, 1, 0, S.InvalidRange);
+  RefuseOld(16, 33, 1, S.TooLarge); RefuseOld(16, Max, Max, S.TooLarge); RefuseOld(262144, 8, 1, S.Ok); RefuseOld(524288, 8, 1, S.TooLarge);
+  RefuseOld(262144, 8, 4, S.Ok); RefuseOld(262144, 8, 5, S.TooLarge); RefuseOld(4611686018427387904, 1, 1, S.TooLarge);
+  old.n := 2; old.block := 1; old.lanes := 1; ASSERT(S.Derive("", "salt"::bytes, old, output) = S.InvalidKey);
+  ASSERT(S.DeriveArray(""::bytes, "salt"::bytes, old, output) = S.InvalidKey); ASSERT(output[0] = 0);
+  ASSERT(S.DeriveArray("password"::bytes, "salt"::bytes, old, output) = S.Ok);
+  ASSERT(Same(output, "6d1bb878eee9ce4a7b77d7a44103574d4cbfe3c15ae3940f0ffe75cd5e1e0afa"::bytes))
+END Refusals;
+
+PROCEDURE Stored(text: STRING; expected: INTEGER);
+BEGIN
+  ASSERT(Password.CheckPassword("open sesame", text) = expected); IF expected # Password.Ok THEN ASSERT(Password.NeedsRehash(text)) END
+END Stored;
+
+(* Change, drop and double every character. Nothing may open the door and nothing may trap. *)
+PROCEDURE Damage(good: STRING);
+VAR i, j: INTEGER; before, after, one, text: STRING;
+BEGIN
+  before := "";
+  FOR i := 0 TO LEN(good) - 1 DO
+    after := ""; FOR j := i + 1 TO LEN(good) - 1 DO after := after + STR(good[j]) END;
+    one := STR(good[i]);
+    text := before + after; IF text # good THEN ASSERT(Password.CheckPassword("open sesame", text) # Password.Ok) END;
+    text := before + one + one + after; ASSERT(Password.CheckPassword("open sesame", text) # Password.Ok);
+    IF one = "2" THEN text := before + "3" + after ELSE text := before + "2" + after END;
+    ASSERT(Password.CheckPassword("open sesame", text) # Password.Ok);
+    text := before + "\u{E9}" + after; ASSERT(Password.CheckPassword("open sesame", text) # Password.Ok);
+    before := before + one
+  END
+END Damage;
+
+(* A new hash is never old for the cost that it was made with, and always for another one. *)
+PROCEDURE Fresh(memory, passes, lanes: INTEGER);
+VAR cost, other: Password.Cost; text: STRING;
+BEGIN
+  cost.memory := memory; cost.passes := passes; cost.lanes := lanes;
+  ASSERT(Password.HashPasswordWith("open sesame", cost, text) = Password.Ok); ASSERT(~Password.NeedsRehashWith(text, cost)); (* the same cost *)
+  other := cost; INC(other.memory); ASSERT(Password.NeedsRehashWith(text, other)); other := cost; DEC(other.memory); ASSERT(Password.NeedsRehashWith(text, other)); (* another memory *)
+  other := cost; INC(other.passes); ASSERT(Password.NeedsRehashWith(text, other)); other := cost; DEC(other.passes); ASSERT(Password.NeedsRehashWith(text, other)); (* other passes *)
+  other := cost; INC(other.lanes); ASSERT(Password.NeedsRehashWith(text, other)) (* other lanes *)
+END Fresh;
+
+(* The cost in a text that was not computed here, up to the limits. *)
+PROCEDURE Written(numbers: STRING; memory, passes, lanes: INTEGER);
+VAR cost: Password.Cost;
+BEGIN
+  cost.memory := memory; cost.passes := passes; cost.lanes := lanes;
+  ASSERT(~Password.NeedsRehashWith("$argon2id$v=19$" + (numbers + "$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E"), cost))
+END Written;
+
+PROCEDURE Costs;
+VAR cost: Password.Cost;
+BEGIN
+  Fresh(8, 1, 1); Fresh(17, 2, 1); Fresh(33, 3, 4); Fresh(512, 1, 64); Fresh(47104, 1, 1);
+  Written("m=19456,t=2,p=1", 19456, 2, 1); Written("m=65536,t=3,p=4", 65536, 3, 4); Written("m=262144,t=4,p=64", 262144, 4, 64); Written("m=8,t=131072,p=1", 8, 131072, 1);
+  cost.memory := 16; cost.passes := 1; cost.lanes := 1;
+  ASSERT(Password.NeedsRehashWith("hello", cost)); ASSERT(Password.NeedsRehashWith("$argon2id$v=19$m=16,t=1,p=1$AAAAAAAAAAAAAAAAAAAA$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", cost)) (* a short salt *)
+END Costs;
+
+PROCEDURE Passwords;
+VAR cost: Password.Cost; first, second, text: STRING;
+BEGIN
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Ok); ASSERT(Password.NeedsRehash("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E"));
+  Stored("$argon2id$v=19$m=100,t=3,p=4$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+Pw$EUUeU+8DY/NjPgE8e+FTIEGQueUadfs+j4amPB7Q7RM", Password.Ok); Stored("$argon2id$v=19$m=33,t=2,p=1$OCBieXRlcyE$12dxGSOsgCDpyqZGJskZGGLRy7jN/Y4tPgWGZaLob1U", Password.Ok);
+  ASSERT(Password.CheckPassword("Open sesame", "$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E") = Password.NotAuthentic); ASSERT(Password.CheckPassword("open sesam", "$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E") = Password.NotAuthentic);
+  ASSERT(Password.CheckPassword("", "$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E") = Password.InvalidKey);
+  Stored("", Password.Syntax);
+  Stored("$", Password.Syntax);
+  Stored("open sesame", Password.Syntax);
+  Stored("argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored(" $argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E ", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E$", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E=", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=032,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=+32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=-32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$t=1,m=32,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1,keyid=a$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=0,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=0$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=7,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=5$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$!6o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$AAAAAAAAAA$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFych$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", Password.Syntax);
+  Stored("$2b$12$abcdefghijklmnopqrstuv", Password.Unsupported);
+  Stored("$argon2i$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Unsupported);
+  Stored("$argon2d$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Unsupported);
+  Stored("$argon2id$v=16$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Unsupported);
+  Stored("$argon2id$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Unsupported);
+  Stored("$scrypt$ln=15,r=8,p=1$YWJj$YWJj", Password.Unsupported);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA", Password.Unsupported);
+  Stored("$argon2id$v=19$m=262145,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=4294967295,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=99999999999999999999999999,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=32,t=32769,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=32,t=99999999999999999999,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=262144,t=5,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=32,t=1,p=65$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=32,t=1,p=4294967296$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Stored("$argon2id$v=19$m=99999999999999999999,t=99999999999999999999,p=99999999999999999999$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
+  Damage("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E");
+  ASSERT(~Password.NeedsRehash("$argon2id$v=19$m=19456,t=2,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E")); ASSERT(Password.NeedsRehash("$argon2id$v=19$m=19455,t=2,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E"));
+  ASSERT(Password.NeedsRehash("$argon2id$v=19$m=19456,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E")); ASSERT(~Password.NeedsRehash("$argon2id$v=19$m=65536,t=3,p=4$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E"));
+  ASSERT(Password.NeedsRehash("$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAA$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E"));
+  cost.memory := 40; cost.passes := 1; cost.lanes := 1;
+  ASSERT(Password.HashPasswordWith("p\u{E9}", cost, first) = Password.Ok); ASSERT(Password.HashPasswordWith("p\u{E9}", cost, second) = Password.Ok);
+  ASSERT(first # second); ASSERT(Password.CheckPassword("p\u{E9}", first) = Password.Ok); ASSERT(Password.CheckPassword("p\u{E9}", second) = Password.Ok);
+  ASSERT(Password.CheckPassword("pe", first) = Password.NotAuthentic);
+  text := "before"; ASSERT(Password.HashPassword("", text) = Password.InvalidKey);
+  cost.memory := 7; ASSERT(Password.HashPasswordWith("p", cost, text) = Password.InvalidRange);
+  cost.memory := 262145; ASSERT(Password.HashPasswordWith("p", cost, text) = Password.TooLarge); ASSERT(text = "before");
+  Costs;
+  ASSERT(Password.HashPassword("open sesame", text) = Password.Ok); ASSERT(LEN(text) = 97); ASSERT(~Password.NeedsRehash(text));
+  Stored(text, Password.Ok); ASSERT(Password.CheckPassword("open sesame!", text) = Password.NotAuthentic)
+END Passwords;
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  long := ""; FOR i := 1 TO 200 DO long := long + "a\u{E9}\u{20AC}\u{1F600}" END;
+  Values; Refusals; Passwords;
+  RETURN 0
+END main;
+END Main.

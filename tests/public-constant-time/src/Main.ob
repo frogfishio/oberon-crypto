@@ -1,0 +1,131 @@
+MODULE Main;
+(* Every operation on a secret, for tests/tools/public_constant_time.capt. The keys live in module
+   variables, so that what is left on the stack is only what the library left. *)
+IMPORT X := Crypto.Core.X25519, E := Crypto.Core.Ed25519, K := Crypto.Core.Keys, H := Crypto.Core.ECDH, S := Crypto.Core.ECDSA, M := Crypto.Core.MLKEM768, Y := Crypto.Core.X25519MLKEM768, R := Crypto.Core.Random, Bytes;
+
+VAR a: X.PrivateKey; b: X.PublicKey; secret: X.Secret;
+    key: E.PrivateKey; public: E.PublicKey; signature: E.Signature; message: ARRAY 200 OF BYTE;
+    pem: ARRAY K.Ed25519PrivatePEM OF BYTE; der: ARRAY K.Ed25519PrivateDER OF BYTE; part: Bytes.Range;
+    c: H.PrivateKey; d, e: H.PublicKey; short: H.Secret256; long: H.Secret384;
+    own: S.PrivateKey; verifier: S.PublicKey; fixed: ARRAY 64 OF BYTE; plain: ARRAY S.MaxSignature OF BYTE;
+    ones: ARRAY 48 OF BYTE; other: H.PrivateKey;
+    lattice, theirs: M.PrivateKey; sent, answer: M.PublicKey; ciphertext: ARRAY M.CiphertextSize OF BYTE; agreed: M.Secret;
+    pair: Y.PrivateKey; share: Y.PublicKey; both: Y.Secret; reply: ARRAY Y.CiphertextSize OF BYTE;
+    half: ARRAY 32 OF BYTE; number: INTEGER; whole: ARRAY M.ExpandedSize OF BYTE; seed, again: ARRAY M.SeedSize OF BYTE;
+
+(* sysconf of the system, which does nothing here. The tool looks at the stack at each point, right after a call. *)
+EXTERN "C" PROCEDURE Point(number: INT32) ["sysconf"];
+
+(* Key agreement on P-256 and P-384, then signing on P-256. The peers' keys are those of the private keys whose
+   bytes are all 1. They are public, so nothing marks them. *)
+PROCEDURE Peer(curve: INTEGER): INTEGER;
+VAR one: ARRAY 32 OF BYTE; i, status: INTEGER;
+BEGIN
+  FOR i := 0 TO 47 DO ones[i] := 1 END; FOR i := 0 TO 31 DO one[i] := 1 END;
+  IF curve = H.P256 THEN status := H.ImportPrivate(one, other) ELSE status := H.ImportPrivate(ones, other) END;
+  IF status = H.Ok THEN status := H.PublicOf(other, d); Point(1) END;
+  RETURN status
+END Peer;
+
+PROCEDURE Curves(): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := H.Generate(H.P256, c); Point(2);
+  IF status = H.Ok THEN status := H.PublicOf(c, e); Point(3) END;
+  IF status = H.Ok THEN status := Peer(H.P256) END;
+  IF status = H.Ok THEN status := H.Agree(c, d, short); Point(4) END;
+  IF status = H.Ok THEN status := H.ImportPrivate(short, c); Point(5) END;
+  IF status = H.Ok THEN status := H.Generate(H.P384, c); Point(6) END;
+  IF status = H.Ok THEN status := H.PublicOf(c, e); Point(7) END;
+  IF status = H.Ok THEN status := Peer(H.P384) END;
+  IF status = H.Ok THEN status := H.Agree(c, d, long); Point(8) END;
+  IF status = H.Ok THEN status := S.Generate(S.P256, own); Point(9) END;
+  IF status = H.Ok THEN status := S.PublicOf(own, verifier); Point(10) END;
+  IF status = H.Ok THEN status := S.Sign(own, message, S.Fixed, fixed, part); Point(11) END;
+  IF status = H.Ok THEN status := S.Sign(own, message, S.DER, plain, part); Point(12) END;
+  IF status = H.Ok THEN status := S.ImportPrivate(short, own); Point(13) END;
+  RETURN status
+END Curves;
+
+(* ML-KEM. The peer's key is that of a seed whose bytes are all 1, so it is public. Our own public key is marked, since
+   it comes from the seed: that is why the branches of LatticePoly.Uniform are seen, which draws the matrix from it.
+   The damaged ciphertext goes the same way as the good one. *)
+PROCEDURE Lattice(): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  FOR i := 0 TO M.SeedSize - 1 DO seed[i] := 1 END; status := M.ImportPrivate(seed, theirs);
+  IF status = M.Ok THEN status := M.PublicOf(theirs, sent); Point(14) END;
+  IF status = M.Ok THEN status := M.Encapsulate(sent, agreed, ciphertext); Point(15) END;
+  IF status = M.Ok THEN status := M.Generate(lattice); Point(16) END;
+  IF status = M.Ok THEN status := M.PublicOf(lattice, answer); Point(17) END;
+  IF status = M.Ok THEN status := M.Encapsulate(answer, agreed, ciphertext); Point(18) END;
+  IF status = M.Ok THEN status := M.Decapsulate(lattice, ciphertext, agreed); Point(19) END;
+  IF status = M.Ok THEN ciphertext[7] := 255 - ciphertext[7]; status := M.Decapsulate(lattice, ciphertext, agreed); Point(20) END;
+  IF status = M.Ok THEN status := M.ExportPrivate(lattice, seed); Point(21) END;
+  IF status = M.Ok THEN status := M.ExportExpanded(lattice, whole); Point(22) END;
+  IF status = M.Ok THEN status := M.ImportExpanded(whole, lattice); Point(23) END;
+  IF status = M.Ok THEN status := Y.Generate(pair); Point(24) END;
+  IF status = M.Ok THEN status := Y.PublicOf(pair, share); Point(25) END;
+  IF status = M.Ok THEN status := Y.Encapsulate(share, both, reply); Point(26) END;
+  IF status = M.Ok THEN status := Y.Decapsulate(pair, reply, both); Point(27) END;
+  RETURN status
+END Lattice;
+
+(* The other calls that take or give a secret, and their refusals after they have read one. *)
+PROCEDURE Expect(status, want: INTEGER; VAR all: INTEGER);
+BEGIN IF (all = X.Ok) & (status # want) THEN all := 1000 + status END END Expect;
+
+PROCEDURE Empty(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+BEGIN IF at = 0 THEN part.count := 3; at := 1 END END Empty;
+
+PROCEDURE Others(): INTEGER;
+VAR all, i: INTEGER; source: E.Source;
+BEGIN
+  all := X.Ok;
+  Expect(R.Fill(plain), R.Ok, all); Point(41); Expect(R.Below(1000, number), R.Ok, all); Point(42);
+  Expect(X.ExportPrivate(a, half), X.Ok, all); Point(43); Expect(X.ImportPrivate(half, a), X.Ok, all); Point(44);
+  Expect(X.ExportPrivate(a, long), X.InvalidRange, all); Point(45); Expect(X.ImportPrivate(long, a), X.InvalidKey, all); Point(46);
+  FOR i := 0 TO 31 DO half[i] := 0 END; Expect(X.ImportPublic(half, b), X.Ok, all); Expect(X.Agree(a, b, secret), X.InvalidKey, all); Point(47);
+  Expect(E.ExportPrivate(key, half), E.Ok, all); Point(48); Expect(E.ImportPrivate(half, key), E.Ok, all); Point(49);
+  Expect(E.ImportPrivate(long, key), E.InvalidKey, all); Point(50); Expect(E.SignSource(key, Empty, source, signature), E.Ok, all); Point(51);
+  Expect(S.ExportPrivate(own, half), S.Ok, all); Point(52); Expect(S.SignDigest(own, half, S.DER, plain, part), S.Ok, all); Point(53);
+  Expect(S.SignDigest(own, half, S.DER, half, part), S.NoSpace, all); Point(54); Expect(S.ImportPrivate(long, own), S.InvalidKey, all); Point(55);
+  FOR i := 0 TO 15 DO half[i] := 255 END; Expect(S.ImportPrivate(half, own), S.InvalidKey, all); Point(56);
+  Expect(H.ExportPrivate(c, long), H.Ok, all); Point(57); Expect(H.ExportPrivate(c, half), H.InvalidRange, all); Point(58);
+  Expect(H.ImportPrivate(long, c), H.Ok, all); Point(59); Expect(H.Agree(c, d, short), H.InvalidRange, all); Point(60);
+  FOR i := 0 TO 31 DO long[i] := 255 END; Expect(H.ImportPrivate(long, c), H.InvalidKey, all); Point(61);
+  Expect(M.ExportPrivate(theirs, seed), M.Ok, all); Point(62); Expect(M.Generate(lattice), M.Ok, all); Expect(M.ExportPrivate(lattice, seed), M.Ok, all); Point(63);
+  Expect(M.ImportPrivate(seed, lattice), M.Ok, all); Point(64); Expect(M.ExportExpanded(lattice, whole), M.Ok, all);
+  whole[5] := 255 - whole[5]; Expect(M.ImportExpanded(whole, lattice), M.InvalidKey, all); Point(65);
+  Expect(M.Decapsulate(lattice, seed, agreed), M.InvalidRange, all); Point(66);
+  Expect(K.WriteEd25519Private(key, der), K.Ok, all); Point(67); Expect(K.WriteX25519Private(a, pem), K.Ok, all); Point(68);
+  part.start := 0; part.count := LEN(pem); Expect(K.ReadX25519Private(pem, part, a), K.Ok, all); Point(69); Expect(K.ReadEd25519Private(pem, part, key), K.Unsupported, all); Point(70);
+  part.count := LEN(der); Expect(K.ReadEd25519Private(der, part, key), K.Ok, all); Point(71);
+  pem[85] := 33; part.count := LEN(pem); Expect(K.ReadX25519Private(pem, part, a), K.Syntax, all); Point(72);
+  der[2] := 3; part.count := LEN(der); Expect(K.ReadEd25519Private(der, part, key), K.Syntax, all); Point(73);
+  (* Keys of zeros that only the program knows. *)
+  Expect(M.Generate(lattice), M.Ok, all); Expect(M.ExportPrivate(lattice, seed), M.Ok, all); again := seed;
+  FOR i := 0 TO M.SeedSize - 1 DO seed[i] := ORD(BITS(seed[i]) / BITS(again[i])) END; FOR i := 0 TO 31 DO half[i] := seed[i] END;
+  Expect(X.ImportPrivate(half, a), X.InvalidKey, all); Point(74); Expect(E.ImportPrivate(half, key), E.InvalidKey, all); Point(75); Expect(M.ImportPrivate(seed, lattice), M.InvalidKey, all); Point(76);
+  RETURN all
+END Others;
+
+PROCEDURE main(): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := X.Generate(a); Point(28);
+  IF status = X.Ok THEN status := X.PublicOf(a, b); Point(29) END;
+  IF status = X.Ok THEN status := X.Agree(a, b, secret); Point(30) END;
+  IF status = X.Ok THEN status := E.Generate(key); Point(31) END;
+  IF status = X.Ok THEN status := E.PublicOf(key, public); Point(32) END;
+  IF status = X.Ok THEN status := E.Sign(key, message, signature); Point(33) END;
+  IF status = X.Ok THEN status := K.WriteEd25519Private(key, pem); Point(34) END;
+  IF status = X.Ok THEN status := K.WriteX25519Private(a, der); Point(35) END;
+  IF status = X.Ok THEN part.count := LEN(pem); status := K.ReadEd25519Private(pem, part, key); Point(36) END;
+  IF status = X.Ok THEN part.count := LEN(der); status := K.ReadX25519Private(der, part, a); Point(37) END;
+  IF status = X.Ok THEN status := Curves() END;
+  IF status = X.Ok THEN status := Lattice() END;
+  IF status = X.Ok THEN status := Others() END;
+  RETURN status
+END main;
+END Main.

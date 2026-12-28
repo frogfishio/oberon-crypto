@@ -1,0 +1,26 @@
+MODULE Main;
+IMPORT Crypto, Crypto.SecretBox, IO, IO.Console;
+
+PROCEDURE Print(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Print;
+
+PROCEDURE main(): INTEGER;
+VAR key, other: SecretBox.Key; sealed: BYTES; text: STRING; status, wrong: INTEGER;
+BEGIN
+  (* Make a key once, keep it with SaveKey, and seal any number of messages with it. *)
+  status := SecretBox.NewKey(key);
+  IF status = SecretBox.Ok THEN status := SecretBox.SealText(key, "Meet at noon.", sealed) END;
+  IF status = SecretBox.Ok THEN status := SecretBox.OpenText(key, sealed, text) END;
+  Print("With the right key: " + Crypto.Describe(status));
+  IF status = SecretBox.Ok THEN
+    Print("The text: " + text);
+    (* Another key, or one changed bit, is refused. text stays as it was. *)
+    wrong := SecretBox.NewKey(other);
+    IF wrong = SecretBox.Ok THEN wrong := SecretBox.OpenText(other, sealed, text) END;
+    Print("With another key: " + Crypto.Describe(wrong));
+    IF wrong # SecretBox.NotAuthentic THEN status := 1 END
+  END;
+  SecretBox.WipeKey(key); SecretBox.WipeKey(other);
+  RETURN status
+END main;
+END Main.

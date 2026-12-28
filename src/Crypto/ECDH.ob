@@ -1,0 +1,89 @@
+(** Key agreement on P-256 and P-384, for protocols that ask for these curves. For anything new
+   Crypto.X25519 does the same with less to choose. Crypto.Core.ECDH is the same without BYTES. *)
+MODULE Crypto.ECDH;
+IMPORT SYSTEM, Core := Crypto.Core.ECDH, M := Crypto.Internal.CurveManaged;
+
+CONST
+  (** The curve P-256, also called secp256r1 and prime256v1. *)
+  P256* = Core.P256;
+  (** The curve P-384, also called secp384r1. *)
+  P384* = Core.P384;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = Core.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+
+TYPE
+  (** The key that stays with you. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as
+     well. *)
+  PrivateKey* = Core.PrivateKey;
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = Core.PublicKey;
+  (** What Agree gives on P-256. It is not a key yet. *)
+  Secret256* = Core.Secret256;
+  (** What Agree gives on P-384. It is not a key yet. *)
+  Secret384* = Core.Secret384;
+
+(** Make a new key on this curve, P256 or P384, from the operating system's random source. InvalidRange for another number, Unavailable
+   when the system gives nothing. On failure key is unchanged. *)
+PROCEDURE Generate*(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.Generate(curve, key) END Generate;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN RETURN Core.PublicOf(key, public) END PublicOf;
+
+(** The secret that both sides share, the x coordinate: secret is a Secret256 or a Secret384. DO NOT USE IT AS A KEY: make one from it
+   with Crypto.HKDF, and put both public keys into info. InvalidKey when a key is not set or the two are on different curves, and when
+   the secret would be all zeros. InvalidRange for a secret of the wrong length. On failure secret is unchanged. It does not tell who the
+   peer is: his public key has to come from a source you trust, or be signed. *)
+PROCEDURE Agree*(key: PrivateKey; peer: PublicKey; VAR secret: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.Agree(key, peer, secret) END Agree;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN Core.Wipe(key) END Wipe;
+
+(** Zero the secret as soon as a key has been made from it. *)
+PROCEDURE WipeSecret*(VAR secret: ARRAY OF BYTE);
+BEGIN SYSTEM.WIPE(secret) END WipeSecret;
+
+(** P256, P384, or 0 for a key that was never set. *)
+PROCEDURE CurveOf*(key: PublicKey): INTEGER;
+BEGIN RETURN Core.CurveOf(key) END CurveOf;
+
+(** Take what the peer sent, an uncompressed point: the byte 4, then x and y. InvalidKey for anything but a point on P-256 in 65 bytes or
+   on P-384 in 97. On failure key is unchanged. *)
+PROCEDURE ImportPublic*(data: BYTES; VAR key: PublicKey): INTEGER;
+VAR short: ARRAY 65 OF BYTE; long: ARRAY 97 OF BYTE; status: INTEGER; (* LIMITS.md#p-256-and-p-384 *)
+BEGIN
+  IF (LEN(data) = LEN(short)) & M.Fits(data, short) THEN status := Core.ImportPublic(short, key)
+  ELSIF (LEN(data) = LEN(long)) & M.Fits(data, long) THEN status := Core.ImportPublic(long, key)
+  ELSE status := InvalidKey END;
+  RETURN status
+END ImportPublic;
+
+(** Write the public key, to send it. InvalidKey when the key is not set. On failure data is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: BYTES): INTEGER;
+VAR short: ARRAY 65 OF BYTE; long: ARRAY 97 OF BYTE; status: INTEGER; (* LIMITS.md#p-256-and-p-384 *)
+BEGIN
+  IF CurveOf(key) = P384 THEN status := M.Give(Core.ExportPublic(key, long), long, data)
+  ELSE status := M.Give(Core.ExportPublic(key, short), short, data) END;
+  RETURN status
+END ExportPublic;
+
+(** Take a private key, the highest byte first: 32 bytes are one on P-256 and 48 one on P-384. InvalidKey for another length, for 0 and
+   for a number that is not below the group order. On failure key is unchanged. The bytes stay in an array because a BYTES value cannot
+   be wiped: wipe yours after the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.ImportPrivate(data, key) END ImportPrivate;
+
+(** Write the private key, to store it in a safe place. data must have 32 elements for P-256 and 48 for P-384, otherwise InvalidRange.
+   InvalidKey when the key is not set. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.ExportPrivate(key, data) END ExportPrivate;
+END Crypto.ECDH.

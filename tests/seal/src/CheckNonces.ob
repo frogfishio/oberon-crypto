@@ -1,0 +1,51 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE CheckNonces;
+IMPORT Bytes, H := Crypto.ExplicitNonce.AESGCM, D := Crypto.Core.SHA256, T := Common;
+
+PROCEDURE Try(size: INTEGER; nonce, hex: ARRAY OF BYTE);
+VAR k: H.Key; s: H.State; tag: H.Tag; data: ARRAY 200 OF BYTE; part: Bytes.Range; all: D.State; digest: D.Digest; i: INTEGER;
+BEGIN
+  part.start := 40; part.count := size; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
+  FOR i := 0 TO 199 DO data[i] := T.data[i] END;
+  ASSERT(H.OpenAnyNonce(s, k, nonce) = H.Ok); part.start := 200; part.count := 12; ASSERT(H.AssociateRange(s, T.data, part) = H.Ok);
+  part.start := 0; part.count := 200; ASSERT(H.Encrypt(s, data, part, tag) = H.Ok);
+  D.Open(all); ASSERT((D.Update(all, data) = D.Ok) & (D.Update(all, tag) = D.Ok) & (D.Finish(all, digest) = D.Ok));
+  ASSERT(T.Same(digest, hex));
+  ASSERT(H.OpenAnyNonce(s, k, nonce) = H.Ok); part.start := 200; part.count := 12; ASSERT(H.AssociateRange(s, T.data, part) = H.Ok);
+  part.start := 0; part.count := 200; ASSERT(H.Decrypt(s, data, part, tag) = H.Ok);
+  FOR i := 0 TO 199 DO ASSERT(data[i] = T.data[i]) END
+END Try;
+
+PROCEDURE Run*;
+VAR k: H.Key; s: H.State; part: Bytes.Range; n0: ARRAY 1 OF BYTE; n1: ARRAY 8 OF BYTE; n2: ARRAY 11 OF BYTE; n3: ARRAY 13 OF BYTE; n4: ARRAY 15 OF BYTE; n5: ARRAY 16 OF BYTE; n6: ARRAY 17 OF BYTE; n7: ARRAY 32 OF BYTE; n8: ARRAY 60 OF BYTE; n9: ARRAY 128 OF BYTE; n10: ARRAY 16 OF BYTE; n11: ARRAY 1 OF BYTE; n12: ARRAY 8 OF BYTE; n13: ARRAY 11 OF BYTE; n14: ARRAY 13 OF BYTE; n15: ARRAY 15 OF BYTE; n16: ARRAY 16 OF BYTE; n17: ARRAY 17 OF BYTE; n18: ARRAY 32 OF BYTE; n19: ARRAY 60 OF BYTE; n20: ARRAY 128 OF BYTE; n21: ARRAY 16 OF BYTE;
+BEGIN
+  T.Put("52"::bytes, n0); Try(16, n0, "0393126afc1760f9e93ab240f15deade0091e5c760a8ca26fcff09bd7828df86"::bytes);
+  T.Put("52d3529d069feab5"::bytes, n1); Try(16, n1, "0efc8b0c0c98446fac8f08839fcdec32855993990ca3c2cefb8a73ed7571b973"::bytes);
+  T.Put("52d3529d069feab5c20613"::bytes, n2); Try(16, n2, "1b2681eacb904feac24276845d99cb8b290f6a51639d70909cedacee7cf36ff0"::bytes);
+  T.Put("52d3529d069feab5c206139849"::bytes, n3); Try(16, n3, "dcd4306d000a55ab0fa3aa069bdd8422e97ffd614f63aff4ee076673ef3bf503"::bytes);
+  T.Put("52d3529d069feab5c206139849b201"::bytes, n4); Try(16, n4, "bcacbaaa848fb8a11da266fe87b89f89b36ceb247f2412592b56af6c6e992abe"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011e"::bytes, n5); Try(16, n5, "8d2939a38c2842fc977fa8c9c96664b92df2be65e3a497fe8547585f6bb0fb91"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac"::bytes, n6); Try(16, n6, "8c5751650efee9f2337b7410fc15335f0c15e3386ee8d0022b334c89e242350e"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac3288319c52469571368f57f6391d16"::bytes, n7); Try(16, n7, "fae37919cc53baec18f37f1b2263bfa48e9bd75704ef187514cb46425014c0ad"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac3288319c52469571368f57f6391d16fa8874f5987c175c41bb6d718e0f7059c7011b2f333d91c01da50d0d"::bytes, n8); Try(16, n8, "98cbc88400535f2de22ce15f290cde39fbc8e9f225b9d8a086f03f8fadee36d2"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac3288319c52469571368f57f6391d16fa8874f5987c175c41bb6d718e0f7059c7011b2f333d91c01da50d0dab338d7e5e8f3ee66874a63ab1c39311a864c7dbcae060e1f3bf090067a2e325a0213187d562c5a84f7e2e096b949fb06da99e5a0b467080b6cf470ca6a52ad8acfba0eb"::bytes, n9); Try(16, n9, "62860b2b26076b1abcfb967af54c0c20284ab5924af38580d5c5728b4f652dd6"::bytes);
+  T.Put("440d8311ea8da9c61f77f8fff5de0f7e"::bytes, n10); Try(16, n10, "77be9c9badc919f07c088ea6ca45ac5cf7435fecebba2b5207feab43bccc81fe"::bytes);
+  T.Put("52"::bytes, n11); Try(32, n11, "c4e40457ab24779e423dc35646e77217703c8463d0f16c7d76dc7f7f0628fbd9"::bytes);
+  T.Put("52d3529d069feab5"::bytes, n12); Try(32, n12, "6ac63e21e3b1a132bca532b77add159ca0a3b010bfa6f130c4a0f83e5a54521f"::bytes);
+  T.Put("52d3529d069feab5c20613"::bytes, n13); Try(32, n13, "cee8631dc7b9dc03352f58a413675e2a6c5b85571a1b3e56a54c0fbad9cc9b2e"::bytes);
+  T.Put("52d3529d069feab5c206139849"::bytes, n14); Try(32, n14, "ef6a6197789cf105857a324a4e34a976cf580f86e7005f7dd88e0d0b1a28977a"::bytes);
+  T.Put("52d3529d069feab5c206139849b201"::bytes, n15); Try(32, n15, "8146e217b0efb79ffb9bd155013bd9a75661c3d7f0e246f91044ce9730e5584b"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011e"::bytes, n16); Try(32, n16, "8c2e4afd5c3d9ee066bbd1690b01230b4a30082655045601d32b983f87887b01"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac"::bytes, n17); Try(32, n17, "d657bcdc2f565d9a4acff2957f30c7c8351995a51d12ac3d3f9a37d55d0ee2d7"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac3288319c52469571368f57f6391d16"::bytes, n18); Try(32, n18, "b8b051bccf3bbb4ee435114645c667c2ff27a275d0df2746e36c13bede75474c"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac3288319c52469571368f57f6391d16fa8874f5987c175c41bb6d718e0f7059c7011b2f333d91c01da50d0d"::bytes, n19); Try(32, n19, "27f5b4ac59825f8474b367c74dc40c83f5f6d5b87cd8610af6a75e99bdb95a54"::bytes);
+  T.Put("52d3529d069feab5c206139849b2011eac3288319c52469571368f57f6391d16fa8874f5987c175c41bb6d718e0f7059c7011b2f333d91c01da50d0dab338d7e5e8f3ee66874a63ab1c39311a864c7dbcae060e1f3bf090067a2e325a0213187d562c5a84f7e2e096b949fb06da99e5a0b467080b6cf470ca6a52ad8acfba0eb"::bytes, n20); Try(32, n20, "db6d5ba2e6564ffe8adbf2668c61b2bf99bab1d4f2fc4bf9c4b40a5b3ec6c892"::bytes);
+  T.Put("7eac8b15860f42e7b5ba020534ecac82"::bytes, n21); Try(32, n21, "d610ce2ffe29f47defd6e08e707a21a0711f2e7cb1fb1ebb7c90e51e0006f2b3"::bytes);
+  (* 2^39 - 256 bits, from SP 800-38D. *)
+  ASSERT(H.MaxText = 68719476704);
+  ASSERT(H.OpenAnyNonce(s, k, n0) = H.InvalidKey);
+  part.start := 40; part.count := 16; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
+  ASSERT(H.OpenAnyNonce(s, k, ""::bytes) = H.InvalidRange); ASSERT(H.Associate(s, n0) = H.Closed);
+  part.count := 24; ASSERT(H.LoadKeyRange(k, T.data, part) = H.InvalidKey)
+END Run;
+END CheckNonces.

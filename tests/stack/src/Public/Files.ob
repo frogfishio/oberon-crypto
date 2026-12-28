@@ -1,0 +1,40 @@
+MODULE Public.Files;
+(* Key files that hold a private key. *)
+IMPORT L := Look, Bytes, M := Bytes.Managed, K := Crypto.Keys, C := Crypto.Core.Keys, E := Crypto.Core.Ed25519, X := Crypto.Core.X25519;
+
+VAR tiny: ARRAY 32 OF BYTE;
+  ek, ei: E.PrivateKey; xk, xi: X.PrivateKey; ef, xf, room, bad: ARRAY C.Ed25519PrivatePEM OF BYTE; ed, xd, small: ARRAY C.Ed25519PrivateDER OF BYTE; letters: ARRAY C.Ed25519PrivatePEM + 1 OF CHAR;
+  et, xt, text: STRING; pem, der: Bytes.Range; status, taken: INTEGER;
+
+PROCEDURE Prepare*;
+BEGIN
+  pem.start := 0; pem.count := C.Ed25519PrivatePEM; der.start := 0; der.count := C.Ed25519PrivateDER;
+  ASSERT((E.ImportPrivate(L.key, ek) = E.Ok) & (X.ImportPrivate(L.key, xk) = X.Ok)); ei := ek; xi := xk;
+  ASSERT((C.WriteEd25519Private(ek, ef) = C.Ok) & (C.WriteEd25519Private(ek, ed) = C.Ok) & (C.WriteX25519Private(xk, xf) = C.Ok) & (C.WriteX25519Private(xk, xd) = C.Ok));
+  ASSERT((K.WriteEd25519PrivateText(ek, et) = K.Ok) & (K.WriteX25519PrivateText(xk, xt) = K.Ok)); bad := ef; bad[80] := 33
+END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.Makes("Crypto.Keys.ReadEd25519PrivateText") THEN status := K.ReadEd25519PrivateText(et, ei)
+  ELSIF L.At("Crypto.Keys.ReadEd25519Private") THEN status := K.ReadEd25519Private(ef, ei)
+  ELSIF L.Makes("Crypto.Keys.WriteEd25519PrivateText") THEN status := K.WriteEd25519PrivateText(ek, text)
+  ELSIF L.At("Crypto.Keys.WriteEd25519Private") THEN status := K.WriteEd25519Private(ek, room)
+  ELSIF L.Makes("Crypto.Keys.ReadX25519PrivateText") THEN status := K.ReadX25519PrivateText(xt, xi)
+  ELSIF L.At("Crypto.Keys.ReadX25519Private") THEN status := K.ReadX25519Private(xd, xi)
+  ELSIF L.Makes("Crypto.Keys.WriteX25519PrivateText") THEN status := K.WriteX25519PrivateText(xk, text)
+  ELSIF L.At("Crypto.Keys.WriteX25519Private") THEN status := K.WriteX25519Private(xk, small)
+  ELSIF L.At("Crypto.Core.Keys.ReadEd25519Private") THEN status := C.ReadEd25519Private(ef, pem, ei)
+  ELSIF L.At("Crypto.Core.Keys.ReadEd25519Private, DER") THEN status := C.ReadEd25519Private(ed, der, ei)
+  ELSIF L.At("Crypto.Core.Keys.ReadEd25519Private, damaged") THEN status := C.ReadEd25519Private(bad, pem, ei)
+  ELSIF L.At("Crypto.Core.Keys.ReadEd25519Private, another kind") THEN status := C.ReadEd25519Private(xf, pem, ei)
+  ELSIF L.At("Crypto.Core.Keys.WriteEd25519Private") THEN status := C.WriteEd25519Private(ek, room)
+  ELSIF L.At("Crypto.Core.Keys.WriteEd25519Private, DER") THEN status := C.WriteEd25519Private(ek, small)
+  ELSIF L.At("Crypto.Core.Keys.ReadX25519Private") THEN status := C.ReadX25519Private(xf, pem, xi)
+  ELSIF L.At("Crypto.Core.Keys.ReadX25519Private, DER") THEN status := C.ReadX25519Private(xd, der, xi)
+  ELSIF L.At("Crypto.Core.Keys.WriteX25519Private") THEN status := C.WriteX25519Private(xk, room)
+  ELSIF L.At("Crypto.Core.Keys.WriteX25519Private, no room") THEN status := C.WriteX25519Private(xk, tiny)
+  END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END Public.Files.

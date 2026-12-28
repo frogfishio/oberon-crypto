@@ -1,0 +1,30 @@
+MODULE Main;
+(* A signature with any one bit of it or of the message changed, and a key with any one bit changed. *)
+IMPORT R := Crypto.Core.RSA, T := Vectors, Cases;
+
+PROCEDURE Flip(VAR data: ARRAY OF BYTE; bit: INTEGER);
+BEGIN data[bit DIV 8] := ORD(BITS(data[bit DIV 8]) / {bit MOD 8}) END Flip;
+
+PROCEDURE main(): INTEGER;
+VAR modulus, signature: ARRAY 256 OF BYTE; exponent: ARRAY 3 OF BYTE; message: ARRAY 6 OF BYTE; key, other: R.PublicKey;
+    at, i, scheme, status: INTEGER;
+BEGIN
+  at := 0; T.Take(Cases.table, at, modulus); T.Take(Cases.table, at, exponent); message := "sample"::bytes;
+  ASSERT(R.ImportPublic(modulus, exponent, key) = R.Ok);
+  FOR scheme := R.RS256 TO R.PS256 BY R.PS256 - R.RS256 DO
+    T.Take(Cases.table, at, signature); ASSERT(R.Verify(key, message, signature, scheme) = R.Ok);
+    FOR i := 0 TO 2047 DO
+      Flip(signature, i); ASSERT(R.Verify(key, message, signature, scheme) = R.NotAuthentic); Flip(signature, i)
+    END;
+    FOR i := 0 TO 47 DO Flip(message, i); ASSERT(R.Verify(key, message, signature, scheme) = R.NotAuthentic); Flip(message, i) END;
+    FOR i := 0 TO 2047 BY 7 DO
+      Flip(modulus, i); status := R.ImportPublic(modulus, exponent, other);
+      ASSERT((status = R.InvalidKey) = (i = 7));
+      IF status = R.Ok THEN ASSERT(R.Verify(other, message, signature, scheme) = R.NotAuthentic) END;
+      Flip(modulus, i)
+    END;
+    ASSERT(R.Verify(key, message, signature, scheme) = R.Ok)
+  END;
+  RETURN 0
+END main;
+END Main.

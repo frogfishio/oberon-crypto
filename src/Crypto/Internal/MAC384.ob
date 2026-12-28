@@ -1,0 +1,123 @@
+MODULE Crypto.Internal.MAC384;
+
+(* Private to this package. HMAC-SHA-384 of RFC 2104 and FIPS 198-1, without zeroing the stack: whoever a program calls does that
+   once, as its last act. Crypto.Core.HMAC384, Crypto.HKDF and Crypto.Core.PBKDF2 are made of this.
+   No branch or index depends on the key, the message or the tag, only on their lengths. *)
+IMPORT SYSTEM, Bytes, C := Crypto.Core, H := Crypto.Core.SHA384, E := Crypto.Internal.Wide;
+
+CONST
+  Size* = H.Size; MinKey* = 16; (* LIMITS.md#key-of-hmac *)
+  Block = 128; (* LIMITS.md#hmac *)
+  Ok* = C.Ok; InvalidRange* = C.InvalidRange; Closed* = C.Closed; TooLarge* = C.TooLarge;
+  InvalidKey* = C.InvalidKey;
+
+TYPE
+  Tag* = H.Digest;
+  (* The two hash states that have taken in the padded key. A zeroed key is not loaded. *)
+  Key* = RECORD loaded: INTEGER; inner, outer: E.State END;
+  (* outer waits with the key for the inner digest. A zeroed state is closed. *)
+  State* = RECORD inner, outer: E.State END;
+
+(* The whole array. *)
+PROCEDURE Take(VAR s: E.State; data: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN E.Update(s, data, part)
+END Take;
+
+PROCEDURE WipeKey*(VAR k: Key);
+BEGIN E.Wipe(k.inner); E.Wipe(k.outer); k.loaded := 0 END WipeKey;
+
+PROCEDURE Wipe*(VAR s: State);
+BEGIN E.Wipe(s.inner); E.Wipe(s.outer) END Wipe;
+
+(* For protocols and old secrets that dictate a short key. Any key of at least one byte is taken. *)
+PROCEDURE LoadShortKey*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR block: ARRAY Block OF BYTE; digest: H.Digest; i, status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(secret), part.start, part.count) THEN status := InvalidRange
+  ELSIF part.count = 0 THEN status := InvalidKey
+  ELSE
+    IF part.count > Block THEN
+      (* k.inner serves as scratch, so that no copy of the key stays elsewhere. *)
+      E.Open(k.inner, Size);
+      ASSERT((E.Update(k.inner, secret, part) = Ok) & (E.Finish(k.inner, digest) = Ok));
+      FOR i := 0 TO Size - 1 DO block[i] := digest[i] END;
+      SYSTEM.WIPE(digest)
+    ELSE
+      FOR i := 0 TO part.count - 1 DO block[i] := secret[part.start + i] END
+    END;
+    FOR i := 0 TO Block - 1 DO block[i] := ORD(BITS(block[i]) / BITS(36H)) END;
+    E.Open(k.inner, Size); ASSERT(Take(k.inner, block) = Ok);
+    FOR i := 0 TO Block - 1 DO block[i] := ORD(BITS(block[i]) / BITS(6AH)) END;
+    E.Open(k.outer, Size); ASSERT(Take(k.outer, block) = Ok);
+    SYSTEM.WIPE(block);
+    k.loaded := 1; status := Ok
+  END;
+  RETURN status
+END LoadShortKey;
+
+(* At least MinKey bytes. On failure the old key stays. *)
+PROCEDURE LoadKeyRange*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(secret), part.start, part.count) & (part.count < MinKey) THEN status := InvalidKey
+  ELSE status := LoadShortKey(k, secret, part) END;
+  RETURN status
+END LoadKeyRange;
+
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(secret);
+  RETURN LoadKeyRange(k, secret, part)
+END LoadKey;
+
+PROCEDURE Open*(VAR s: State; k: Key): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF k.loaded # 1 THEN status := InvalidKey
+  ELSE s.inner := k.inner; s.outer := k.outer; status := Ok END;
+  RETURN status
+END Open;
+
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN E.Update(s.inner, data, part) END UpdateRange;
+
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Take(s.inner, data) END Update;
+
+(* Give the tag, then wipe and close the state. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: Tag): INTEGER;
+VAR digest: H.Digest; status: INTEGER;
+BEGIN
+  status := E.Finish(s.inner, digest);
+  IF status = Ok THEN
+    ASSERT((Take(s.outer, digest) = Ok) & (E.Finish(s.outer, tag) = Ok));
+    SYSTEM.WIPE(digest); Wipe(s)
+  END;
+  RETURN status
+END Finish;
+
+(* Replace tag by the tag of tag. For PBKDF2, which does this many thousand times with one
+   state. The key must be loaded, and the caller wipes s after the last call. *)
+PROCEDURE Chain*(k: Key; VAR s: State; VAR tag: Tag);
+BEGIN
+  s.inner := k.inner; s.outer := k.outer;
+  ASSERT((Take(s.inner, tag) = Ok) & (E.Finish(s.inner, tag) = Ok));
+  ASSERT((Take(s.outer, tag) = Ok) & (E.Finish(s.outer, tag) = Ok))
+END Chain;
+
+(* The whole of it in one call. *)
+PROCEDURE Make*(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  status := Open(s, k);
+  IF status = Ok THEN
+    status := UpdateRange(s, data, part);
+    IF status = Ok THEN status := Finish(s, tag) ELSE Wipe(s) END
+  END;
+  RETURN status
+END Make;
+END Crypto.Internal.MAC384.

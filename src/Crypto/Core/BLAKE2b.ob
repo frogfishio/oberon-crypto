@@ -1,0 +1,114 @@
+(** BLAKE2b of RFC 7693, plain and keyed. The heap-free core of Crypto.BLAKE2b.
+   No branch or index depends on the key or the message, so secrets may pass through it.
+   The README tells under "How it is checked" what this does not promise. *)
+MODULE Crypto.Core.BLAKE2b;
+IMPORT Bytes, C := Crypto.Core, I := Crypto.Internal.BLAKE2b, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = I.Size;
+  (** The longest key for OpenKeyed, in bytes. *)
+  MaxKey* = I.MaxKey;
+  (** The longest message, in bytes. *)
+  MaxBytes* = I.MaxBytes;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+
+TYPE
+  (** The full digest. It is public. To compare one that depends on a secret, use Crypto.Core.Equal.Same. *)
+  Digest* = I.Digest;
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = I.State;
+
+(** Begin a message for a digest of size bytes, 1 through Size. It is not the beginning of the full one. End with FinishTo. InvalidRange
+   for another size, and the state is then unchanged. *)
+PROCEDURE OpenSize*(VAR s: State; size: INTEGER): INTEGER;
+BEGIN RETURN I.OpenSize(s, size) END OpenSize;
+
+(** Begin a new message for the full digest, without a key. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+BEGIN I.Open(s) END Open;
+
+PROCEDURE OpenKeyedWork(VAR s: State; key: ARRAY OF BYTE; size: INTEGER): INTEGER;
+BEGIN RETURN I.OpenKeyed(s, key, size) END OpenKeyedWork;
+
+(** Begin a MAC with a key of 1 through MaxKey bytes and a tag of size bytes, 1 through Size. End with FinishTo. InvalidRange for another
+   size. InvalidKey for another length of the key and for a key of all zero, which is an array that nobody filled. On failure the state
+   is unchanged, so an open one stays open with what it held before. Wipe the state after use and compare tags with
+   Crypto.Core.Equal.Same, never with =. *)
+PROCEDURE OpenKeyed*(VAR s: State; key: ARRAY OF BYTE; size: INTEGER): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; key: ARRAY OF BYTE; size: INTEGER): INTEGER;
+BEGIN
+  work := OpenKeyedWork; IF Scrub.never THEN work := OpenKeyed END;
+  status := work(s, key, size); Scrub.Stack;
+  RETURN status
+END OpenKeyed;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN I.UpdateRange(s, data, part) END UpdateRange;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN I.Update(s, data) END Update;
+
+(** Give a digest or tag of the size chosen in OpenSize or OpenKeyed, and close the state. output must have exactly that size, otherwise
+   InvalidRange. Closed when the state is not open. On failure nothing changes. After a key or a message that holds a secret call Wipe
+   too. *)
+PROCEDURE FinishTo*(VAR s: State; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN I.FinishTo(s, output) END FinishTo;
+
+(** Give the full digest and close the state. Closed when the state is not open, InvalidRange when it was opened for another size than
+   Size. On failure nothing changes. After a key or a message that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+BEGIN RETURN I.Finish(s, digest) END Finish;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN I.Wipe(s) END WipeWork;
+
+(** Zero and close the state, and zero the stack that it used. For keys and messages that are secret. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE HashRangeWork(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  I.Open(s); status := I.UpdateRange(s, data, part);
+  IF status = Ok THEN status := I.Finish(s, digest) END;
+  I.Wipe(s);
+  RETURN status
+END HashRangeWork;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+BEGIN
+  work := HashRangeWork; IF Scrub.never THEN work := HashRange END;
+  status := work(data, part, digest); Scrub.Stack;
+  RETURN status
+END HashRange;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  ASSERT(HashRange(data, part, digest) = Ok)
+END Hash;
+
+END Crypto.Core.BLAKE2b.

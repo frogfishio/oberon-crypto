@@ -1,0 +1,170 @@
+MODULE Crypto.Internal.Argon2;
+
+(* Private to this package. The memory of Argon2id, RFC 9106, version 19, one lane after the other.
+   In the first half of the first pass the addresses follow from public numbers. After that they follow
+   from the memory itself, so from the password. That is the design of Argon2id. *)
+IMPORT SYSTEM, B := Crypto.Internal.BLAKE2b, P := Crypto.Internal.Pages, W := Crypto.Internal.Words;
+
+CONST Size = 128; PerPage = 64; Low = 100000000H; (* LIMITS.md#work-space *)
+
+TYPE
+  Block = ARRAY Size OF INTEGER;
+  Work = RECORD
+    memory, passes, lanes, length, segment: INTEGER;
+    r, z, input, addresses: Block;
+    space: P.Space
+  END;
+
+(* a + b + 2*(low half of a)*(low half of b) *)
+PROCEDURE Mix(a, b: INTEGER): INTEGER;
+VAR x, y: UINT64;
+BEGIN
+  x := SYSTEM.VAL(UINT64, W.And(a, Low - 1)); y := SYSTEM.VAL(UINT64, W.And(b, Low - 1));
+  x := SYSTEM.MUL64(x, y);
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.ADD64(SYSTEM.ADD64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)), SYSTEM.ADD64(x, x)))
+END Mix;
+
+PROCEDURE G(VAR v: Block; a, b, c, d: INTEGER);
+VAR va, vb, vc, vd: INTEGER;
+BEGIN
+  va := v[a]; vb := v[b]; vc := v[c]; vd := v[d];
+  va := Mix(va, vb); vd := ROR(W.Xor(vd, va), 32); vc := Mix(vc, vd); vb := ROR(W.Xor(vb, vc), 24);
+  va := Mix(va, vb); vd := ROR(W.Xor(vd, va), 16); vc := Mix(vc, vd); vb := ROR(W.Xor(vb, vc), 63);
+  v[a] := va; v[b] := vb; v[c] := vc; v[d] := vd
+END G;
+
+(* The BLAKE2b round on eight pairs of words, from first onwards with a distance of step. *)
+PROCEDURE Round(VAR v: Block; first, step: INTEGER);
+VAR a, b, c, d, e, f, g, h: INTEGER;
+BEGIN
+  a := first; b := a + step; c := b + step; d := c + step; e := d + step; f := e + step; g := f + step; h := g + step;
+  G(v, a, c, e, g); G(v, a + 1, c + 1, e + 1, g + 1); G(v, b, d, f, h); G(v, b + 1, d + 1, f + 1, h + 1);
+  G(v, a, c + 1, f, h + 1); G(v, a + 1, d, f + 1, g); G(v, b, d + 1, e, g + 1); G(v, b + 1, c, e + 1, h)
+END Round;
+
+(* w.z := the compression of w.r, which is the sum of two blocks. *)
+PROCEDURE Compress(VAR w: Work);
+VAR i: INTEGER;
+BEGIN
+  w.z := w.r;
+  FOR i := 0 TO 7 DO Round(w.z, 16*i, 2) END; (* LIMITS.md#argon2id *)
+  FOR i := 0 TO 7 DO Round(w.z, 2*i, 16) END; (* LIMITS.md#argon2id *)
+  FOR i := 0 TO Size - 1 DO w.z[i] := W.Xor(w.z[i], w.r[i]) END
+END Compress;
+
+PROCEDURE Put(VAR data: ARRAY OF BYTE; at, value: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO 3 DO data[at + i] := ASR(value, 8*i) MOD 256 END END Put; (* LIMITS.md#argon2id *)
+
+(* The long hash of the RFC: any number of bytes from input. *)
+PROCEDURE Expand(input: ARRAY OF BYTE; VAR output: ARRAY OF BYTE);
+VAR s: B.State; v: B.Digest; length: ARRAY 4 OF BYTE; at, size, i: INTEGER; (* LIMITS.md#argon2id *)
+BEGIN
+  size := LEN(output); IF size > B.Size THEN size := B.Size END;
+  Put(length, 0, LEN(output));
+  ASSERT((B.OpenSize(s, size) = B.Ok) & (B.Update(s, length) = B.Ok) & (B.Update(s, input) = B.Ok)); at := 0;
+  WHILE LEN(output) - at > B.Size DO
+    ASSERT(B.Finish(s, v) = B.Ok);
+    FOR i := 0 TO 31 DO output[at + i] := v[i] END; INC(at, 32); (* LIMITS.md#argon2id *)
+    size := LEN(output) - at; IF size > B.Size THEN size := B.Size END;
+    ASSERT((B.OpenSize(s, size) = B.Ok) & (B.Update(s, v) = B.Ok))
+  END;
+  ASSERT(B.FinishAt(s, output, at) = B.Ok); B.Wipe(s); SYSTEM.WIPE(v)
+END Expand;
+
+(* The next 128 pseudo-random numbers for the part that must not depend on the password. *)
+PROCEDURE NextAddresses(VAR w: Work);
+VAR i: INTEGER;
+BEGIN
+  INC(w.input[6]); w.r := w.input; Compress(w);
+  w.r := w.z; Compress(w); w.addresses := w.z;
+  FOR i := 0 TO Size - 1 DO w.r[i] := 0 END
+END NextAddresses;
+
+(* The number of the block that joins the one before at (pass, lane, slice, index). *)
+PROCEDURE Reference(w: Work; pass, lane, slice, index, random: INTEGER): INTEGER;
+VAR from, area, x, start: INTEGER;
+BEGIN
+  from := W.Shift64(random, 32) MOD w.lanes;
+  IF (pass = 0) & (slice = 0) THEN from := lane END;
+  IF pass = 0 THEN area := slice*w.segment; start := 0
+  ELSE area := w.length - w.segment; start := (slice + 1) MOD 4*w.segment END;
+  IF from = lane THEN area := area + index - 1 ELSIF index = 0 THEN DEC(area) END;
+  x := W.And(random, Low - 1);
+  x := W.Shift64(SYSTEM.VAL(INTEGER, SYSTEM.MUL64(SYSTEM.VAL(UINT64, x), SYSTEM.VAL(UINT64, x))), 32);
+  x := area - 1 - area*x DIV Low;
+  RETURN from*w.length + (start + x) MOD w.length
+END Reference;
+
+PROCEDURE Segment(VAR w: Work; pass, lane, slice: INTEGER);
+VAR index, first, at, before, other, random, i, a, b, c: INTEGER; public: BOOLEAN;
+BEGIN
+  public := (pass = 0) & (slice < 2); first := 0; (* LIMITS.md#argon2id *)
+  IF public THEN
+    FOR i := 0 TO Size - 1 DO w.input[i] := 0 END;
+    w.input[0] := pass; w.input[1] := lane; w.input[2] := slice; w.input[3] := w.memory; w.input[4] := w.passes;
+    w.input[5] := 2
+  END;
+  IF (pass = 0) & (slice = 0) THEN first := 2; NextAddresses(w) END;
+  FOR index := first TO w.segment - 1 DO
+    at := lane*w.length + slice*w.segment + index;
+    IF slice*w.segment + index = 0 THEN before := at + w.length - 1 ELSE before := at - 1 END;
+    b := before MOD PerPage*Size;
+    IF public THEN
+      IF index MOD Size = 0 THEN NextAddresses(w) END;
+      random := w.addresses[index MOD Size]
+    ELSE random := w.space.page[before DIV PerPage].word[b] END;
+    other := Reference(w, pass, lane, slice, index, random);
+    c := other MOD PerPage*Size;
+    FOR i := 0 TO Size - 1 DO
+      w.r[i] := W.Xor(w.space.page[before DIV PerPage].word[b + i], w.space.page[other DIV PerPage].word[c + i])
+    END;
+    Compress(w); a := at MOD PerPage*Size;
+    IF pass = 0 THEN FOR i := 0 TO Size - 1 DO w.space.page[at DIV PerPage].word[a + i] := w.z[i] END
+    ELSE
+      FOR i := 0 TO Size - 1 DO
+        w.space.page[at DIV PerPage].word[a + i] := W.Xor(w.space.page[at DIV PerPage].word[a + i], w.z[i])
+      END
+    END
+  END
+END Segment;
+
+(* The first two blocks of a lane. seed holds the first hash and room for two numbers. *)
+PROCEDURE Begin(VAR w: Work; VAR seed: ARRAY OF BYTE; lane: INTEGER);
+VAR bytes: ARRAY 1024 OF BYTE; at, i, j, word: INTEGER; (* LIMITS.md#argon2id *)
+BEGIN
+  FOR at := 0 TO 1 DO
+    Put(seed, 64, at); Put(seed, 68, lane); Expand(seed, bytes);
+    FOR i := 0 TO Size - 1 DO
+      word := 0; FOR j := 7 TO 0 BY -1 DO word := ORD(BITS(LSL(word, 8)) + BITS(bytes[8*i + j])) END;
+      w.space.page[(lane*w.length + at) DIV PerPage].word[(lane*w.length + at) MOD PerPage*Size + i] := word
+    END
+  END;
+  SYSTEM.WIPE(bytes)
+END Begin;
+
+(* seed is the first hash in 72 bytes. The numbers are checked: at least one pass and lane, at least eight
+   blocks a lane, at most P.MaxKiB. FALSE if there is no memory. *)
+PROCEDURE Run*(VAR seed: ARRAY OF BYTE; memory, passes, lanes: INTEGER; VAR output: ARRAY OF BYTE): BOOLEAN;
+VAR w: Work; pass, slice, lane, i, j, last: INTEGER; bytes: ARRAY 1024 OF BYTE; ok: BOOLEAN; (* LIMITS.md#argon2id *)
+BEGIN
+  w.passes := passes; w.lanes := lanes; w.segment := memory DIV (4*lanes); w.length := 4*w.segment; w.memory := w.length*lanes;
+  ok := P.Allocate(w.space, w.memory);
+  IF ok THEN
+    FOR lane := 0 TO lanes - 1 DO Begin(w, seed, lane) END;
+    FOR pass := 0 TO passes - 1 DO
+      FOR slice := 0 TO 3 DO FOR lane := 0 TO lanes - 1 DO Segment(w, pass, lane, slice) END END (* LIMITS.md#argon2id *)
+    END;
+    FOR i := 0 TO Size - 1 DO w.r[i] := 0 END;
+    FOR lane := 0 TO lanes - 1 DO
+      last := lane*w.length + w.length - 1;
+      FOR i := 0 TO Size - 1 DO w.r[i] := W.Xor(w.r[i], w.space.page[last DIV PerPage].word[last MOD PerPage*Size + i]) END
+    END;
+    FOR i := 0 TO Size - 1 DO FOR j := 0 TO 7 DO bytes[8*i + j] := ASR(w.r[i], 8*j) MOD 256 END END; (* LIMITS.md#argon2id *)
+    Expand(bytes, output); SYSTEM.WIPE(bytes);
+    P.Release(w.space);
+    SYSTEM.FILL(SYSTEM.ADR(w.r), 0, SYSTEM.SIZE(Block)); SYSTEM.FILL(SYSTEM.ADR(w.z), 0, SYSTEM.SIZE(Block))
+  END;
+  RETURN ok
+END Run;
+END Crypto.Internal.Argon2.

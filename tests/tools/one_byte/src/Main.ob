@@ -1,0 +1,26 @@
+MODULE Main;
+(* A control for tests/tools/public_constant_time.capt. One secret byte is copied among 15 others, as one vector of 16 bytes, and then the
+   program branches on one byte of the copy. With Look = 3 that is not the secret one, and the tool must find nothing. With Look = Secret
+   it must find exactly one branch, in ob.entry, where the compiler puts Main.main. *)
+IMPORT E := Crypto.Internal.Entropy, X := Crypto.Core.X25519, H := Crypto.Core.ECDH;
+
+CONST Secret = 6; Look = 3;
+
+TYPE Block = RECORD data: ARRAY 16 OF BYTE END;
+
+VAR from, copy: Block; one: ARRAY 1 OF BYTE; key: X.PrivateKey; curve: H.PrivateKey;
+
+EXTERN "C" PROCEDURE Point(number: INT32) ["sysconf"];
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO from.data[i] := i END;
+  ASSERT(E.Fetch(one)); from.data[Secret] := one[0]; copy := from;
+  IF copy.data[Look] = 77 THEN ASSERT(E.Fetch(one)) END;
+  (* The tool starts at ob.entry, which the compiler dissolves in a program as small as this would be. *)
+  ASSERT(X.Generate(key) = X.Ok); ASSERT(H.Generate(H.P256, curve) = H.Ok);
+  Point(1);
+  RETURN 0
+END main;
+END Main.

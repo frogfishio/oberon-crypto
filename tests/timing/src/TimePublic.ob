@@ -1,0 +1,102 @@
+MODULE TimePublic;
+(* ECDH and ECDSA take too many steps to record. tests/public-constant-time follows them, and TimeLoad searches the stack after each of their steps. *)
+IMPORT T := Trace, X := Crypto.Core.X25519, E := Crypto.Core.Ed25519, K := Crypto.Core.Keys, M := Crypto.Core.MLKEM768, L := Crypto.Internal.LatticeKEM, Bytes;
+
+VAR whole, other: ARRAY M.ExpandedSize OF BYTE; public: ARRAY M.PublicSize OF BYTE; ciphertext: ARRAY M.CiphertextSize OF BYTE; half: ARRAY 1152 OF BYTE;
+
+PROCEDURE Clear(VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(data) - 1 DO data[i] := 0 END; T.Use(data) END Clear;
+
+(* A key with one byte that is not zero, each time another one. The look for a key of zeros must not stop at it. *)
+PROCEDURE Only(round: INTEGER; VAR key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(key) - 1 DO key[i] := 0 END; key[round MOD LEN(key)] := 1 END Only;
+
+PROCEDURE Exchange;
+VAR secret, output: ARRAY 32 OF BYTE; shared: X.Secret; key: X.PrivateKey; public, peer: X.PublicKey; round: INTEGER;
+BEGIN
+  secret[0] := 1; ASSERT(X.ImportPrivate(secret, key) = X.Ok); ASSERT(X.PublicOf(key, peer) = X.Ok);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); secret[0] := ORD(BITS(secret[0]) + {0}); T.Begin("X25519"::cstr);
+    ASSERT(X.ImportPrivate(secret, key) = X.Ok); ASSERT(X.PublicOf(key, public) = X.Ok);
+    ASSERT(X.Agree(key, peer, shared) = X.Ok); ASSERT(X.ExportPrivate(key, output) = X.Ok);
+    T.End; X.Wipe(key)
+  END;
+  T.Report(0); Clear(output); T.Residue(secret, 0); T.Residue(shared, 0);
+  FOR round := 0 TO T.Rounds DO
+    Only(round, secret); T.Begin("X25519 key, one byte not zero"::cstr); ASSERT(X.ImportPrivate(secret, key) = X.Ok); T.End; X.Wipe(key)
+  END;
+  T.Report(0)
+END Exchange;
+
+(* The message is the same in every run. Its first hash takes the secret prefix with it. *)
+PROCEDURE Signing;
+VAR secret: ARRAY 32 OF BYTE; message: ARRAY 150 OF BYTE; key: E.PrivateKey; public: E.PublicKey;
+    signature: E.Signature; round: INTEGER;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); secret[0] := ORD(BITS(secret[0]) + {0}); T.Begin("Ed25519.ImportPrivate"::cstr); ASSERT(E.ImportPrivate(secret, key) = E.Ok); T.End;
+    E.Wipe(key)
+  END;
+  T.Report(0); T.Residue(secret, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); secret[0] := ORD(BITS(secret[0]) + {0}); ASSERT(E.ImportPrivate(secret, key) = E.Ok);
+    T.Begin("Ed25519.Sign"::cstr); ASSERT(E.Sign(key, message, signature) = E.Ok); T.End;
+    ASSERT(E.PublicOf(key, public) = E.Ok); ASSERT(E.Verify(public, message, signature) = E.Ok); E.Wipe(key)
+  END;
+  T.Report(0); T.Residue(secret, 0);
+  FOR round := 0 TO T.Rounds DO
+    Only(round, secret); T.Begin("Ed25519 key, one byte not zero"::cstr); ASSERT(E.ImportPrivate(secret, key) = E.Ok); T.End; E.Wipe(key)
+  END;
+  T.Report(0)
+END Signing;
+
+(* Key files: PEM and DER around the secret, written and read. *)
+PROCEDURE Files;
+VAR secret, output: ARRAY 32 OF BYTE; pem: ARRAY K.X25519PrivatePEM OF BYTE; der: ARRAY K.X25519PrivateDER OF BYTE; key: X.PrivateKey; part: Bytes.Range; round: INTEGER;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); secret[0] := ORD(BITS(secret[0]) + {0}); ASSERT(X.ImportPrivate(secret, key) = X.Ok);
+    T.Begin("Keys write and read"::cstr);
+    ASSERT(K.WriteX25519Private(key, pem) = K.Ok); ASSERT(K.WriteX25519Private(key, der) = K.Ok);
+    part.count := LEN(pem); ASSERT(K.ReadX25519Private(pem, part, key) = K.Ok);
+    part.count := LEN(der); ASSERT(K.ReadX25519Private(der, part, key) = K.Ok);
+    T.End;
+    ASSERT(X.ExportPrivate(key, output) = X.Ok); ASSERT(Bytes.Equal(output, secret))
+  END;
+  X.Wipe(key); Clear(output); Clear(pem); Clear(der); T.Report(0); T.Residue(secret, 0)
+END Files;
+
+(* The bits of three bytes that keep both of their numbers of 12 bits below 2048, and so in range. *)
+PROCEDURE Low(which: INTEGER): INTEGER;
+VAR bits: INTEGER;
+BEGIN IF which = 0 THEN bits := 255 ELSIF which = 1 THEN bits := 247 ELSE bits := 127 END; RETURN bits END Low;
+
+(* The matrix is public and drawn with branches, so its seed must be the same in every run. That leaves out making a key, which
+   tests/public-constant-time follows. Every other run opens a ciphertext that the key did not make, and later
+   the private halves differ, which makes each ciphertext a foreign one. *)
+PROCEDURE Lattice;
+VAR seed: ARRAY M.SeedSize OF BYTE; key: M.PrivateKey; peer: M.PublicKey; message, secret: M.Secret; round, i: INTEGER;
+BEGIN
+  seed[0] := 1; ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.ExportExpanded(key, whole) = M.Ok); ASSERT(M.PublicOf(key, peer) = M.Ok); ASSERT(M.ExportPublic(peer, public) = M.Ok);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, message); T.Begin("ML-KEM-768 encapsulate"::cstr); L.Seal(public, message, secret, ciphertext); T.End
+  END;
+  T.Report(0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, message); L.Seal(public, message, secret, ciphertext); IF ODD(round) THEN ciphertext[round] := 255 - ciphertext[round] END;
+    T.Begin("ML-KEM-768 good and bad"::cstr); ASSERT(M.Decapsulate(key, ciphertext, message) = M.Ok); T.End;
+    ASSERT(Bytes.Equal(secret, message) = ~ODD(round))
+  END;
+  T.Report(0); other := whole;
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, half); FOR i := 0 TO 1151 DO other[i] := ORD(BITS(half[i]) * BITS(Low(i MOD 3))) END;
+    T.Begin("ML-KEM-768 private half"::cstr); L.Unseal(other, ciphertext, secret); T.End
+  END;
+  T.Report(0)
+END Lattice;
+
+PROCEDURE Run*;
+BEGIN Exchange; Signing; Files; Lattice END Run;
+END TimePublic.

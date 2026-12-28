@@ -1,0 +1,9 @@
+(** Write zeros that the optimizer keeps, even when nothing reads the array again.
+   Copies made elsewhere, registers, and STRING or BYTES values are not reached. *)
+MODULE Crypto.Core.Wipe;
+IMPORT SYSTEM;
+
+(** Zero the whole array. Use it for each array that held a key, a password or an opened text. *)
+PROCEDURE Array*(VAR data: ARRAY OF BYTE);
+BEGIN SYSTEM.WIPE(data) END Array;
+END Crypto.Core.Wipe.

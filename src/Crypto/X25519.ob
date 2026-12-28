@@ -1,0 +1,72 @@
+(** Key agreement of RFC 7748. Crypto.Core.X25519 is the same without BYTES. *)
+MODULE Crypto.X25519;
+IMPORT SYSTEM, Core := Crypto.Core.X25519, M := Crypto.Internal.CurveManaged;
+
+CONST
+  (** The bytes of a private key, of a public key and of the secret. *)
+  Size* = Core.Size;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = Core.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+
+TYPE
+  (** The key that stays with you. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as
+     well. *)
+  PrivateKey* = Core.PrivateKey;
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = Core.PublicKey;
+  (** What Agree gives. It is not a key yet. Zero it as soon as you have made keys from it. *)
+  Secret* = Core.Secret;
+
+(** Make a new key from the operating system's random source. Unavailable when it gives nothing, and key is then unchanged. *)
+PROCEDURE Generate*(VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.Generate(key) END Generate;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN RETURN Core.PublicOf(key, public) END PublicOf;
+
+(** The secret that both sides share. DO NOT USE IT AS A KEY: make one from it with Crypto.HKDF, and put both public keys into info.
+   InvalidKey when a key is not set, or when the peer sent one of the few keys that give everyone the same secret of zeros. Then secret
+   is unchanged. It does not tell who the peer is: his public key has to come from a source you trust, or be signed. *)
+PROCEDURE Agree*(key: PrivateKey; peer: PublicKey; VAR secret: Secret): INTEGER;
+BEGIN RETURN Core.Agree(key, peer, secret) END Agree;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN Core.Wipe(key) END Wipe;
+
+(** Zero the secret as soon as a key has been made from it. *)
+PROCEDURE WipeSecret*(VAR secret: Secret);
+BEGIN SYSTEM.WIPE(secret) END WipeSecret;
+
+(** Take the 32 bytes that a peer sent. InvalidKey for any other length, and key is then unchanged. As the RFC demands, every value is
+   taken here. Agree refuses the ones that give no secret. *)
+PROCEDURE ImportPublic*(data: BYTES; VAR key: PublicKey): INTEGER;
+VAR block: ARRAY Size OF BYTE; status: INTEGER;
+BEGIN
+  IF (LEN(data) = Size) & M.Fits(data, block) THEN status := Core.ImportPublic(block, key)
+  ELSE status := InvalidKey END;
+  RETURN status
+END ImportPublic;
+
+(** Write the public key, to send it. InvalidKey when the key is not set. On failure data is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: BYTES): INTEGER;
+VAR block: ARRAY Size OF BYTE;
+BEGIN RETURN M.Give(Core.ExportPublic(key, block), block, data) END ExportPublic;
+
+(** Take the 32 bytes of a private key. InvalidKey for any other length, and for all zero, which is an array that nobody filled. On
+   failure key is unchanged. They stay in an array because a BYTES value cannot be wiped: wipe yours after the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN RETURN Core.ImportPrivate(data, key) END ImportPrivate;
+
+(** Write the private key, to store it in a safe place. data must have 32 elements, otherwise InvalidRange. InvalidKey when the key is
+   not set. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.ExportPrivate(key, data) END ExportPrivate;
+END Crypto.X25519.

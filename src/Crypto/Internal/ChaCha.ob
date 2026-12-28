@@ -1,0 +1,153 @@
+MODULE Crypto.Internal.ChaCha;
+
+(* Private to this package. The ChaCha20 stream of RFC 8439 and the HChaCha20 key step of XChaCha20.
+   No branch or index depends on the key or the data.
+   What a state keeps stands in byte arrays, low byte first, because SYSTEM.WIPE takes only those. A block is worked
+   out in local variables, whose copies on the stack Crypto.Internal.Scrub removes. *)
+IMPORT SYSTEM, Bytes;
+
+CONST Size = 64; (* LIMITS.md#chacha20-poly1305 *)
+
+TYPE
+  Block = ARRAY Size OF BYTE;
+  (* used bytes of block are spent. input has the constant, the key, the number of the next block and the nonce. *)
+  State* = RECORD
+    used: INTEGER;
+    input, block: Block
+  END;
+
+PROCEDURE Word(data: Block; at: INTEGER): INTEGER;
+BEGIN RETURN data[at] + data[at + 1]*100H + data[at + 2]*10000H + data[at + 3]*1000000H END Word;
+
+PROCEDURE Put(VAR data: Block; at, word: INTEGER);
+BEGIN
+  data[at] := word MOD 100H; data[at + 1] := word DIV 100H MOD 100H;
+  data[at + 2] := word DIV 10000H MOD 100H; data[at + 3] := word DIV 1000000H MOD 100H
+END Put;
+
+(* d := (d XOR a), turned left by 32 - n bits. *)
+PROCEDURE Mix(d, a, n: INTEGER): INTEGER;
+BEGIN RETURN SYSTEM.ROR32(ORD(BITS(d) / BITS(a)), n) END Mix;
+
+(* Combine count whole blocks of data, from at onwards, with the next blocks of the stream: twenty rounds over the
+   sixteen words of input, which are added in the end. *)
+PROCEDURE Stream(VAR input: Block; VAR data: ARRAY OF BYTE; at, count: INTEGER);
+VAR v, block: Block; a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3, i, k, n, number: INTEGER;
+BEGIN
+  ASSERT((at >= 0) & (count >= 0) & (count <= (LEN(data) - at) DIV Size)); v := input; number := Word(v, 48);
+  FOR n := 1 TO count DO
+    a0 := Word(v, 0); a1 := Word(v, 4); a2 := Word(v, 8); a3 := Word(v, 12);
+    b0 := Word(v, 16); b1 := Word(v, 20); b2 := Word(v, 24); b3 := Word(v, 28);
+    c0 := Word(v, 32); c1 := Word(v, 36); c2 := Word(v, 40); c3 := Word(v, 44);
+    d0 := number; d1 := Word(v, 52); d2 := Word(v, 56); d3 := Word(v, 60);
+    FOR i := 1 TO 10 DO (* LIMITS.md#chacha20-poly1305 *)
+      (* The columns, *)
+      a0 := SYSTEM.ADD32(a0, b0); a1 := SYSTEM.ADD32(a1, b1); a2 := SYSTEM.ADD32(a2, b2); a3 := SYSTEM.ADD32(a3, b3);
+      d0 := Mix(d0, a0, 16); d1 := Mix(d1, a1, 16); d2 := Mix(d2, a2, 16); d3 := Mix(d3, a3, 16);
+      c0 := SYSTEM.ADD32(c0, d0); c1 := SYSTEM.ADD32(c1, d1); c2 := SYSTEM.ADD32(c2, d2); c3 := SYSTEM.ADD32(c3, d3);
+      b0 := Mix(b0, c0, 20); b1 := Mix(b1, c1, 20); b2 := Mix(b2, c2, 20); b3 := Mix(b3, c3, 20);
+      a0 := SYSTEM.ADD32(a0, b0); a1 := SYSTEM.ADD32(a1, b1); a2 := SYSTEM.ADD32(a2, b2); a3 := SYSTEM.ADD32(a3, b3);
+      d0 := Mix(d0, a0, 24); d1 := Mix(d1, a1, 24); d2 := Mix(d2, a2, 24); d3 := Mix(d3, a3, 24);
+      c0 := SYSTEM.ADD32(c0, d0); c1 := SYSTEM.ADD32(c1, d1); c2 := SYSTEM.ADD32(c2, d2); c3 := SYSTEM.ADD32(c3, d3);
+      b0 := Mix(b0, c0, 25); b1 := Mix(b1, c1, 25); b2 := Mix(b2, c2, 25); b3 := Mix(b3, c3, 25);
+      (* then the diagonals. *)
+      a0 := SYSTEM.ADD32(a0, b1); a1 := SYSTEM.ADD32(a1, b2); a2 := SYSTEM.ADD32(a2, b3); a3 := SYSTEM.ADD32(a3, b0);
+      d3 := Mix(d3, a0, 16); d0 := Mix(d0, a1, 16); d1 := Mix(d1, a2, 16); d2 := Mix(d2, a3, 16);
+      c2 := SYSTEM.ADD32(c2, d3); c3 := SYSTEM.ADD32(c3, d0); c0 := SYSTEM.ADD32(c0, d1); c1 := SYSTEM.ADD32(c1, d2);
+      b1 := Mix(b1, c2, 20); b2 := Mix(b2, c3, 20); b3 := Mix(b3, c0, 20); b0 := Mix(b0, c1, 20);
+      a0 := SYSTEM.ADD32(a0, b1); a1 := SYSTEM.ADD32(a1, b2); a2 := SYSTEM.ADD32(a2, b3); a3 := SYSTEM.ADD32(a3, b0);
+      d3 := Mix(d3, a0, 24); d0 := Mix(d0, a1, 24); d1 := Mix(d1, a2, 24); d2 := Mix(d2, a3, 24);
+      c2 := SYSTEM.ADD32(c2, d3); c3 := SYSTEM.ADD32(c3, d0); c0 := SYSTEM.ADD32(c0, d1); c1 := SYSTEM.ADD32(c1, d2);
+      b1 := Mix(b1, c2, 25); b2 := Mix(b2, c3, 25); b3 := Mix(b3, c0, 25); b0 := Mix(b0, c1, 25)
+    END;
+    Put(block, 0, SYSTEM.ADD32(a0, Word(v, 0))); Put(block, 4, SYSTEM.ADD32(a1, Word(v, 4)));
+    Put(block, 8, SYSTEM.ADD32(a2, Word(v, 8))); Put(block, 12, SYSTEM.ADD32(a3, Word(v, 12)));
+    Put(block, 16, SYSTEM.ADD32(b0, Word(v, 16))); Put(block, 20, SYSTEM.ADD32(b1, Word(v, 20)));
+    Put(block, 24, SYSTEM.ADD32(b2, Word(v, 24))); Put(block, 28, SYSTEM.ADD32(b3, Word(v, 28)));
+    Put(block, 32, SYSTEM.ADD32(c0, Word(v, 32))); Put(block, 36, SYSTEM.ADD32(c1, Word(v, 36)));
+    Put(block, 40, SYSTEM.ADD32(c2, Word(v, 40))); Put(block, 44, SYSTEM.ADD32(c3, Word(v, 44)));
+    Put(block, 48, SYSTEM.ADD32(d0, number)); Put(block, 52, SYSTEM.ADD32(d1, Word(v, 52)));
+    Put(block, 56, SYSTEM.ADD32(d2, Word(v, 56))); Put(block, 60, SYSTEM.ADD32(d3, Word(v, 60)));
+    i := 0;
+    FOR k := at TO at + Size - 4 BY 4 DO
+      a0 := Word(block, i); INC(i, 4);
+      data[k] := ORD(BITS(data[k]) / BITS(a0 MOD 100H)); data[k + 1] := ORD(BITS(data[k + 1]) / BITS(a0 DIV 100H MOD 100H));
+      data[k + 2] := ORD(BITS(data[k + 2]) / BITS(a0 DIV 10000H MOD 100H)); data[k + 3] := ORD(BITS(data[k + 3]) / BITS(a0 DIV 1000000H))
+    END;
+    number := SYSTEM.ADD32(number, 1); INC(at, Size)
+  END;
+  Put(input, 48, number); SYSTEM.WIPE(v); SYSTEM.WIPE(block)
+END Stream;
+
+(* The next block of the stream itself. *)
+PROCEDURE Fill(VAR s: State);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO Size - 1 DO s.block[i] := 0 END;
+  Stream(s.input, s.block, 0, 1); s.used := 0
+END Fill;
+
+(* "expand 32-byte k", then the key. *)
+PROCEDURE Setup(VAR input: Block; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  Put(input, 0, 61707865H); Put(input, 4, 3320646EH); Put(input, 8, 79622D32H); Put(input, 12, 6B206574H);
+  FOR i := 0 TO 31 DO input[16 + i] := key[i] END (* LIMITS.md#chacha20-poly1305 *)
+END Setup;
+
+(* key has 32 bytes and nonce 12. The stream starts with block number zero. *)
+PROCEDURE Open*(VAR s: State; key, nonce: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  Setup(s.input, key); Put(s.input, 48, 0);
+  FOR i := 0 TO 11 DO s.input[52 + i] := nonce[i] END; (* LIMITS.md#chacha20-poly1305 *)
+  s.used := Size
+END Open;
+
+(* XChaCha20: key has 32 bytes and nonce 24. The first 16 bytes of the nonce stand where the number of the block and its
+   nonce do. Of that block, words 0 to 3 and 12 to 15 are the key of the stream, without the addition in the end. *)
+PROCEDURE OpenLong*(VAR s: State; key, nonce: ARRAY OF BYTE);
+VAR i: INTEGER; start: Block;
+BEGIN
+  Setup(s.input, key); FOR i := 0 TO 15 DO s.input[48 + i] := nonce[i] END; (* LIMITS.md#chacha20-poly1305 *)
+  start := s.input; Fill(s);
+  FOR i := 0 TO 3 DO (* LIMITS.md#chacha20-poly1305 *)
+    Put(s.block, 4*i, SYSTEM.SUB32(Word(s.block, 4*i), Word(start, 4*i)));
+    Put(s.block, 16 + 4*i, SYSTEM.SUB32(Word(s.block, 48 + 4*i), Word(start, 48 + 4*i)))
+  END;
+  SYSTEM.WIPE(start);
+  Setup(s.input, s.block); Put(s.input, 48, 0); Put(s.input, 52, 0);
+  FOR i := 0 TO 7 DO s.input[56 + i] := nonce[16 + i] END; (* LIMITS.md#chacha20-poly1305 *)
+  s.used := Size
+END OpenLong;
+
+(* Combine the range, which must be valid, with the next bytes of the stream. The caller keeps the
+   message below 2^32 blocks. *)
+PROCEDURE Xor*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range);
+VAR at, stop, blocks: INTEGER;
+
+  PROCEDURE Spend(VAR s: State; VAR data: ARRAY OF BYTE; stop: INTEGER; VAR at: INTEGER);
+  BEGIN
+    WHILE (s.used < Size) & (at < stop) DO
+      data[at] := ORD(BITS(data[at]) / BITS(s.block[s.used])); INC(at); INC(s.used)
+    END
+  END Spend;
+
+BEGIN
+  at := part.start; stop := part.start + part.count;
+  Spend(s, data, stop, at);
+  blocks := (stop - at) DIV Size; Stream(s.input, data, at, blocks); INC(at, blocks*Size);
+  IF at < stop THEN Fill(s); Spend(s, data, stop, at) END
+END Xor;
+
+(* Give the first bytes of the next block and drop the rest of it. *)
+PROCEDURE Take*(VAR s: State; VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  Fill(s); FOR i := 0 TO LEN(data) - 1 DO data[i] := s.block[i] END;
+  s.used := Size
+END Take;
+
+PROCEDURE Wipe*(VAR s: State);
+BEGIN SYSTEM.WIPE(s.input); SYSTEM.WIPE(s.block); s.used := 0 END Wipe;
+END Crypto.Internal.ChaCha.

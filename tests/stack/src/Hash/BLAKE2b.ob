@@ -1,0 +1,41 @@
+MODULE Hash.BLAKE2b;
+IMPORT L := Look, Bytes, H := Crypto.BLAKE2b, C := Crypto.Core.BLAKE2b;
+
+VAR s: H.State; out: H.Digest; part: Bytes.Range; status, taken: INTEGER; shown: STRING;
+
+PROCEDURE Prepare*;
+BEGIN part.start := 0; part.count := 170; H.Open(s); ASSERT(H.UpdateRange(s, L.data, part) = H.Ok) END Prepare;
+
+PROCEDURE Do*;
+BEGIN
+  IF L.Leaves("Crypto.BLAKE2b.Open", "Wipe zeros the stack, at the end of the message") THEN H.Open(s)
+  ELSIF L.At("Crypto.BLAKE2b.UpdateText") THEN status := H.UpdateText(s, L.text)
+  ELSIF L.At("Crypto.BLAKE2b.UpdateBytes") THEN status := H.UpdateBytes(s, L.bytes)
+  ELSIF L.Leaves("Crypto.BLAKE2b.Update", "Wipe zeros the stack, at the end of the message") THEN status := H.Update(s, L.data)
+  ELSIF L.Leaves("Crypto.BLAKE2b.UpdateRange", "Wipe zeros the stack, at the end of the message") THEN status := H.UpdateRange(s, L.data, part)
+  ELSIF L.Leaves("Crypto.BLAKE2b.Finish", "Wipe zeros the stack, at the end of the message") THEN status := H.Finish(s, out)
+  ELSIF L.At("Crypto.BLAKE2b.Wipe") THEN H.Wipe(s)
+  ELSIF L.At("Crypto.BLAKE2b.HashText") THEN H.HashText(L.text, out)
+  ELSIF L.At("Crypto.BLAKE2b.HashBytes") THEN H.HashBytes(L.bytes, out)
+  ELSIF L.At("Crypto.BLAKE2b.Hash") THEN H.Hash(L.data, out)
+  ELSIF L.At("Crypto.BLAKE2b.HashRange") THEN status := H.HashRange(L.data, part, out)
+  ELSIF L.Makes("Crypto.BLAKE2b.Hex") THEN shown := H.Hex(out)
+  ELSIF L.Leaves("Crypto.Core.BLAKE2b.Open", "Wipe zeros the stack, at the end of the message") THEN C.Open(s)
+  ELSIF L.Leaves("Crypto.Core.BLAKE2b.Update", "Wipe zeros the stack, at the end of the message") THEN status := C.Update(s, L.data)
+  ELSIF L.Leaves("Crypto.Core.BLAKE2b.UpdateRange", "Wipe zeros the stack, at the end of the message") THEN status := C.UpdateRange(s, L.data, part)
+  ELSIF L.Leaves("Crypto.Core.BLAKE2b.Finish", "Wipe zeros the stack, at the end of the message") THEN status := C.Finish(s, out)
+  ELSIF L.At("Crypto.Core.BLAKE2b.Wipe") THEN C.Wipe(s)
+  ELSIF L.At("Crypto.Core.BLAKE2b.Hash") THEN C.Hash(L.data, out)
+  ELSIF L.At("Crypto.Core.BLAKE2b.HashRange") THEN status := C.HashRange(L.data, part, out)
+  ELSIF L.Leaves("Crypto.BLAKE2b.OpenSize", "Wipe zeros the stack, at the end of the message") THEN status := H.OpenSize(s, 20)
+  ELSIF L.At("Crypto.BLAKE2b.OpenKeyed") THEN status := H.OpenKeyed(s, L.key, 32)
+  ELSIF L.Leaves("Crypto.BLAKE2b.FinishTo", "Wipe zeros the stack, at the end of the message") THEN status := H.FinishTo(s, out)
+  ELSIF L.Leaves("Crypto.Core.BLAKE2b.OpenSize", "Wipe zeros the stack, at the end of the message") THEN status := C.OpenSize(s, 20)
+  ELSIF L.At("Crypto.Core.BLAKE2b.OpenKeyed") THEN status := C.OpenKeyed(s, L.key, 32)
+  ELSIF L.Leaves("Crypto.Core.BLAKE2b.FinishTo", "Wipe zeros the stack, at the end of the message") THEN status := C.FinishTo(s, out)
+  ELSIF L.At("Crypto.BLAKE2b.Wipe, after a message") THEN status := H.Update(s, L.data); status := H.UpdateText(s, L.text); status := H.UpdateBytes(s, L.bytes); status := H.Finish(s, out); H.Wipe(s)
+  ELSIF L.At("Crypto.Core.BLAKE2b.Wipe, after a message") THEN status := C.Update(s, L.data); status := C.Finish(s, out); C.Wipe(s)
+  END;
+  taken := L.Move(L.to, L.low, L.All)
+END Do;
+END Hash.BLAKE2b.

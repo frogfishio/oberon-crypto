@@ -1,0 +1,64 @@
+MODULE Sealed;
+(* Encryption and signatures with one array for input and output. *)
+IMPORT Bytes, M := Bytes.Managed, T := Same, C := Crypto.Core.SecretBox, B := Crypto.SecretBox, P := Crypto.PasswordBox, F := Crypto.SealedFile,
+  Ed := Crypto.Core.Ed25519, EC := Crypto.Core.ECDSA, X := Crypto.ExplicitNonce.ChaCha20Poly1305, Y := Crypto.ExplicitNonce.XChaCha20Poly1305, Z := Crypto.ExplicitNonce.AESGCM;
+
+VAR start: T.Room; k: B.Key; secret: ARRAY 32 OF BYTE; file: F.State; head: BYTES;
+
+(* Seal a text that begins at any place of the array into the same array, and open it there. *)
+PROCEDURE InPlace;
+VAR a, b, label: T.Room; part, whole: Bytes.Range; at, i: INTEGER;
+BEGIN
+  whole.start := 0; whole.count := 90 + C.Overhead; part.count := 90;
+  FOR at := 0 TO 60 DO
+    a := start; part.start := at; ASSERT(C.SealRange(k, a, part, ""::bytes, a) = C.Ok);
+    ASSERT(C.OpenRange(k, a, whole, ""::bytes, b) = C.Ok);
+    FOR i := 0 TO 89 DO ASSERT(b[i] = start[at + i]) END; (* sealed in place *)
+    ASSERT(C.OpenRange(k, a, whole, ""::bytes, a) = C.Ok);
+    FOR i := 0 TO 89 DO ASSERT(a[i] = start[at + i]) END (* opened in place *)
+  END;
+  (* associated is taken in before anything is written. *)
+  label := start; ASSERT(C.SealRange(k, start, part, label, label) = C.Ok); ASSERT(C.OpenRange(k, label, whole, start, b) = C.Ok);
+  FOR i := 0 TO 89 DO ASSERT(b[i] = start[60 + i]) END;
+  b := start; ASSERT(C.OpenRange(k, label, whole, b, b) = C.Ok); FOR i := 0 TO 89 DO ASSERT(b[i] = start[60 + i]) END
+END InPlace;
+
+PROCEDURE Signed;
+VAR key: Ed.PrivateKey; one, two: Ed.Signature; ec: EC.PrivateKey; a, b: ARRAY 72 OF BYTE; part: Bytes.Range; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 63 DO one[i] := i END; ASSERT(Ed.ImportPrivate(secret, key) = Ed.Ok);
+  ASSERT((Ed.Sign(key, one, two) = Ed.Ok) & (Ed.Sign(key, one, one) = Ed.Ok) & T.Same(one, two)); (* Ed25519 *)
+  FOR i := 0 TO 71 DO a[i] := i; b[i] := 0 END; ASSERT(EC.ImportPrivate(secret, ec) = EC.Ok);
+  ASSERT((EC.Sign(ec, a, EC.Fixed, b, part) = EC.Ok) & (EC.Sign(ec, a, EC.Fixed, a, part) = EC.Ok)); FOR i := 0 TO 63 DO ASSERT(a[i] = b[i]) END (* ECDSA *)
+END Signed;
+
+(* STRING and BYTES in one variable. *)
+PROCEDURE Managed;
+VAR v, data: BYTES; word, text: STRING; cost: P.Cost;
+BEGIN
+  ASSERT(M.Freeze(start, 200, data) = M.Ok); cost.memory := 16; cost.passes := 1; cost.lanes := 1;
+  v := data; ASSERT((B.SealBytes(k, v, v) = B.Ok) & (B.OpenBytes(k, v, v) = B.Ok)); ASSERT(v = data); (* SecretBox, bytes *)
+  text := "note"; ASSERT((B.SealTextWith(k, "text", text, v) = B.Ok) & (B.OpenTextWith(k, v, text, text) = B.Ok)); ASSERT(text = "text"); (* SecretBox, text *)
+  v := data; ASSERT((P.SealBytesWith("word", v, "", cost, v) = P.Ok) & (P.OpenBytesWith("word", v, "", cost, v) = P.Ok)); ASSERT(v = data); (* PasswordBox, bytes *)
+  word := "word"; ASSERT((P.SealTextWith(word, "text", "", cost, v) = P.Ok) & (P.OpenTextWith(word, v, "", cost, word) = P.Ok)); ASSERT(word = "text"); (* PasswordBox, text *)
+  v := data; ASSERT(F.StartSealing(file, k, head) = F.Ok); ASSERT(F.Add(file, v, v) = F.Ok); ASSERT(LEN(v) = 0); ASSERT(F.Finish(file, v) = F.Ok);
+  v := head + v; ASSERT(F.StartOpening(file, k) = F.Ok); ASSERT(F.Add(file, v, v) = F.Ok); ASSERT(F.Finish(file, v) = F.Ok); ASSERT(v = data) (* SealedFile *)
+END Managed;
+
+(* A tag over the data that it belongs to is refused and nothing changes. *)
+PROCEDURE Tags;
+VAR x: X.State; y: Y.State; z: Z.State; xk: X.Key; yk: Y.Key; zk: Z.Key; n: X.Nonce; yn: Y.Nonce; zn: Z.Nonce; t, was: X.Tag; zt: Z.Tag; yt: Y.Tag; part: Bytes.Range; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO t[i] := i; was[i] := i; zt[i] := i; yt[i] := i END; part.start := 0; part.count := 16;
+  ASSERT((X.LoadKey(xk, secret) = X.Ok) & (X.Open(x, xk, n) = X.Ok) & (X.Encrypt(x, t, part, t) = X.InvalidRange)); ASSERT(T.Same(t, was)); (* tag over data, ChaCha20-Poly1305 *)
+  ASSERT((Y.LoadKey(yk, secret) = Y.Ok) & (Y.Open(y, yk, yn) = Y.Ok) & (Y.Encrypt(y, yt, part, yt) = Y.InvalidRange)); ASSERT(T.Same(yt, was)); (* tag over data, XChaCha20-Poly1305 *)
+  ASSERT((Z.LoadKey(zk, secret) = Z.Ok) & (Z.Open(z, zk, zn) = Z.Ok) & (Z.Encrypt(z, zt, part, zt) = Z.InvalidRange)); ASSERT(T.Same(zt, was)) (* tag over data, AES-GCM *)
+END Tags;
+
+PROCEDURE Check*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(start) - 1 DO start[i] := (7*i + 3) MOD 251 END; FOR i := 0 TO 31 DO secret[i] := i + 1 END; ASSERT(B.LoadKey(k, secret) = B.Ok);
+  InPlace; Signed; Managed; Tags
+END Check;
+END Sealed.

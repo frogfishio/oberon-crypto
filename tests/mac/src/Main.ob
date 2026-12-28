@@ -1,0 +1,6 @@
+MODULE Main;
+IMPORT Check256, Check384, Check512;
+
+PROCEDURE main(): INTEGER;
+BEGIN Check256.Run; Check384.Run; Check512.Run; RETURN 0 END main;
+END Main.

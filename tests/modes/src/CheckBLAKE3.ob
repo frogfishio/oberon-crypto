@@ -1,0 +1,94 @@
+(* Expected values: the BLAKE3 authors' C code, through tests/tools/oracle. *)
+MODULE CheckBLAKE3;
+IMPORT SYSTEM, Bytes, D := Crypto.Core.SHA256, T := Common, H := Crypto.Core.BLAKE3;
+
+VAR key: H.Digest;
+
+PROCEDURE All(VAR s: D.State; hex: ARRAY OF BYTE);
+VAR digest: D.Digest;
+BEGIN
+  ASSERT(D.Finish(s, digest) = D.Ok); ASSERT(T.Same(digest, hex))
+END All;
+
+PROCEDURE Add(VAR s: D.State; data: ARRAY OF BYTE; count: INTEGER);
+VAR part: Bytes.Range;
+BEGIN part.start := 0; part.count := count; ASSERT(D.UpdateRange(s, data, part) = D.Ok) END Add;
+
+PROCEDURE Mac(count, cut: INTEGER; VAR o: ARRAY OF BYTE);
+VAR s: H.State; part: Bytes.Range;
+BEGIN
+  ASSERT(H.OpenKeyed(s, key) = H.Ok); part.start := 0; part.count := cut; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  part.start := cut; part.count := count - cut; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishLong(s, o) = H.Ok)
+END Mac;
+
+PROCEDURE Derive(context: ARRAY OF BYTE; count, cut: INTEGER; VAR o: ARRAY OF BYTE);
+VAR s: H.State; part: Bytes.Range;
+BEGIN
+  H.OpenDerive(s, context); part.start := 0; part.count := cut; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  part.start := cut; part.count := count - cut; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishLong(s, o) = H.Ok)
+END Derive;
+
+PROCEDURE Values;
+VAR o, p: ARRAY 100 OF BYTE; long: ARRAY 300 OF BYTE; i: INTEGER;
+BEGIN
+  Mac(0, 0, o); ASSERT(T.Same(o, "582b0386969e45d8683d734115f50480e55fabf4f298d70d3ec803c9c378f8b779d41861b89bf243464c731c6d3c82b0f33f112d9cb2ecbf12905180b9d087939d361d98504c430e9896c47b8d5ee0e181330ec75d296696fda3e6ea2f208fea6610bab9"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 0, 0, o); ASSERT(T.Same(o, "c6ada7d1c4cf8e385f61c9062f3660f501dda8a94e7f6c57a3b128921090e7c1ea201212dc393cb6a7719f72f38b49eea541435b4da63cc24ce37a0e907896fa53404a9078ac020038c6718ca3deb1ec26ce448e7cf01d2258964cdbd2b7c09e518609bd"::bytes));
+  Mac(1, 0, o); ASSERT(T.Same(o, "a157e8dd11e5fd999fa3eaa59683bb77cf9ce1422a9d2c76858e490c7b6a35cdaa69923310e6e08ee166c9ba94d8d18d32288732262755b45cb4a5a16207e33c9296bdc83da713c2bf533e2dca96a20fc3694193afb3251264189e28fee7f2db91c11a03"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 1, 0, o); ASSERT(T.Same(o, "5927b9c7b6ce474527b8993d82ff381e51d88271c1331760e607dd18982efc8ac09d53139cd5e962d1ebdd0d21baef931fddd02d2e72809bb4294017bfd6ca57412e800705ca73e3ae10c1b8fbee5c57b30a22a4dcc085e549c146bf9159201ca6046fd8"::bytes));
+  Mac(63, 21, o); ASSERT(T.Same(o, "18d9a269a0d7fe5c0b8f800cef8a8e4fdced63a97dac313226cde33ddd2ba3c8f7d2fe8b05aa84e8834a500e5bcd3a10e11ad4ac0622824efc225e2b078dae2d968f9045f2fce8a8814ca5004de4657769daf65189e48b969669216238126ec565ed008a"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 63, 31, o); ASSERT(T.Same(o, "a7aa034b528bf65752a21b9bff4d3e553fce3b5aa696c260d4f5eb7c55f1f320e6b7a11008a189cb1ab00ba81c6fccdb62f5a793eb1776ce50e1cc91343569725ff25fa47cebaa0ee06de99e7206929b9756c86d913f371246e1234c81b858e3477cdd4b"::bytes));
+  Mac(64, 21, o); ASSERT(T.Same(o, "9efe0a9297866a886ce3feef3209754ffcc3067442458ec2e81e5e899215e16d6d8ad443919e6db424f787aebcac75081f3bcffe1a0173537a658bc719620b7cb771389fc0cdbe7dcf3d1b65ec521c8c0ec0683392f357c513a66fa276333b1d28af12b3"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 64, 32, o); ASSERT(T.Same(o, "49a22ab015f5b177d912f91eb122c6953ee32fef55fd3c5d1fa221b2900cc00de1286442adbeaf2a82cd6ef0f1731e266a457afa23cd6d8d911e4ce712dbc3d19a59ec0a8ea3b54469bb3debe51a4cf13ee6d60b05a6e67bd404cec614c5c0ed98de4050"::bytes));
+  Mac(65, 21, o); ASSERT(T.Same(o, "71a493afc00364a1e76b3dcec51c1ca8c8349901182029e8bc0c9bd72a8b11a7c1b4e1b9cb4a934beb95bf3d88d23f44e9e92d518b1038866233537f2bd70ba9b1c36dca875a684a86d5523015e0a46ff5aac3d0c118d03b41019b022bb9749bbfcb9bac"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 65, 32, o); ASSERT(T.Same(o, "d2fb4b92229e54aeae7f5f48b2586888b3d74dd3592a86a30b627efc22c1e63c81c733e7abafb19a87d80c8cab92308d63dadc85ad942bd6cfcc4906003dab1d16a2cffdcae7e2ecfca1ef89d3d6fc8a3f9a703ab730a649874a4959bffad5cc8ef26cb7"::bytes));
+  Mac(1023, 341, o); ASSERT(T.Same(o, "29676b785464c5b84e92ba194b5eac2b1b630a291a174644982702cc3c7c3447002ad23b197619defda738471422e7c175ed5d83d22e8cb32d30096164b1ca9550c8023884a691d2556d5b1f483e906cab8ebc7d776c0021bb3d7724c327c79bc3178cd1"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 1023, 511, o); ASSERT(T.Same(o, "ead1a0df36193c54cfa035d5f287c84b18d20580db93c392e897e6bdbe4631bb3a6a19773d9a7b153b25f61b0a27d83fc863e5f15cfe0a9ecfbc378f1018ffcd16f99847c38fb60b7e3cdf72c97f5dbc38fdf6029046ed1cc2e72bc342735208f9a1b620"::bytes));
+  Mac(1024, 341, o); ASSERT(T.Same(o, "4d5bfc420b73960e4a8acf97560ab01d48b47fc44e176792b2e88b967605daea6162b4e4fd2ae2655c396ecbd42199ef8284cadc9e43cad49f4918e336b7dfd6a5b0d5167b005618ac83bfd6d86029a585f7f1b09daed1d0928e2276c468b09b1b3147e4"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 1024, 512, o); ASSERT(T.Same(o, "d7b87a9646e49798fbdd21b4f0ee6a372cb27e59fbe2d2b6bc2050bc6c4132245e19a31c7fc6b362006279446feda1c5a9dba29e0c8921bc94d4ac20cd05779390fb4f08eed1f93aeab8c44c05dd180e2546d35b37c87d48da5c839d82d479d3640cac83"::bytes));
+  Mac(1025, 341, o); ASSERT(T.Same(o, "c1b5c0d83a6f3749fb3e9964021146d4b2f447b0f7d445750fae966bdca93b1cc0a033ecb1365134cd71a163be03b02f840efc9d8829e47a1932635531765136aa22681d666c7052e9fa51c9141127fdffcdeb29bf191581cc5f4e75a9a297e2ccc1e496"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 1025, 512, o); ASSERT(T.Same(o, "ae92e879cee77f07ed9cf0f578c65036c3e76d9207bc5ec11b3af0fa89334fc137a8ba26034139d2629dc1a8e89c87bc84f553fee76fe09f53ba916e9f0e8a36d5dec74f2f651e8f02f7ee31feb9f4d8eef9ea470abde8fbb980d79363a935d341d4d1f5"::bytes));
+  Mac(2048, 682, o); ASSERT(T.Same(o, "e701f9d01104829340db8063b1512a7f452710d6a3573fb6181f92f6ef910ea86939a51c8f579adad972066b81d8277bc7eecc04f3be6898d02d680e3e8b69efd10816746d4a306339153ebd996d1b5a5a5f3b3dcfdb13904adea17f0a62bac01a6ca213"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 2048, 1024, o); ASSERT(T.Same(o, "9c1ade0a341ad9c6cd7033f4afc596cd1e2e4b61a9884812ce8856f9982f646494fe54577d169f373ef5dfb676b6a5ae7f1d0bcb8204dd2187535a54b55f1419b5a9702f730b1a2f6aa9e58edefdfa1b32d681afb6204bf073fc42573f5f272eb6f59520"::bytes));
+  Mac(2049, 683, o); ASSERT(T.Same(o, "b969948928efb49de0b13da23e754a4c99612254e50b9132faebd49b676fab2b4445061b788c2d63eb9513642ad8a0bfd8785dc1dd0b81df702c15d23636f5a8d326acaa77ccfcafd8e9686a5d3a6d00142a9a03df8445747bc4c1481fda9cd490f22fb6"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 2049, 1024, o); ASSERT(T.Same(o, "959b4c41e174271e09d5e095f724a498132f5f27fd09bd11015bafde63f65d7fb29778523b302496251e677162745a87e53ce33ab6d5e3f4705cb6ece2f1c80c5e1b329bf035e75943b3e4155d2b5ad3b4a43b48afa089addcd5590246cbbd9f16b06de2"::bytes));
+  Mac(3072, 1024, o); ASSERT(T.Same(o, "ad974646cca7cc15a9ecd8e123a156700dc9f21832b413da435a312e624976a0354d4262df556499de595b048b1e703e223eca6bf7425b3cc0d4ef53fc654ab20db5cdbdbe66452c87fef4333c1d3e312ccf27b2101e8d916c770a2f7036bb0efb22b0b6"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 3072, 1536, o); ASSERT(T.Same(o, "4708a12606f9a74b397dd99bf1d777712a2c9e1a28e7d51575b4a88a7ed144358a6c4bf038681bc366fbe9e96b3d7ecacf414be7275bdb0e20581ed1d7457d800e379237bf230191539958f7d5d13f27a2e47abdc7e7cbcb3872b1b1d1edc8e6e054b46c"::bytes));
+  Mac(4097, 1365, o); ASSERT(T.Same(o, "8ec970c0079fc7c2a432408ac9cd890135d03bcc6031921fc7da8e3eae805f475b713bdd85010ab21d9c6a6ea55ef69142170b7153c84cfa8ae88deab75b2c94be94a733fccca433e12842faea990f71db07e9d6e726aba62c83dbd99e5398718cee2008"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 4097, 2048, o); ASSERT(T.Same(o, "2bd15556897f89c0e5f8b0052c809c54d8dfc115399dd6f0cf4257bbb02dabe7d27b7343a91e1a55fbb49f2cde70018a37ccf5bd4ce6b79c228d13d7f6f18c60f671249c7beccd018a529fb292b3f23eab7edf3b48a3c16f7c4854f8f3cb991c555e7ba5"::bytes));
+  Mac(5120, 1706, o); ASSERT(T.Same(o, "13563ba8cbc8dc7d57b2b0a393b75359597ec0720a1f502658d683840ce54ae00e58d543b79259af50645c378fee108fae021e1bb52e95d94a26cbe5b2115ea5c120f3fcd9d2b1ef6974502d309b759cb6fcfd3c1db57074dde966dc921952831ffad343"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 5120, 2560, o); ASSERT(T.Same(o, "e77a045266b1dba3c7668b5f0a9e4cd6381ccc3cc280eecea0b748146b98baa9a7251e11a6970a166998c52ed6d978e46f3fc103b40c0071778af332f15981cb70c2f0e0e86204c93f0c1e90adaf5cf6e475ce389c1fcc9863a74b5f531431118ef115a3"::bytes));
+  Mac(7169, 2389, o); ASSERT(T.Same(o, "5e57310a6895d16b09ad92babea83dc6b853b9a89b308ea4f70089b1e4a45c3e660682e80b8de64672b49bada9f072d2c0a235c439de61b5182fa6b86401aa50180897952e3901ec40933bce805acfd7179d64cd12daae694cedba3f7eb778674502b86f"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 7169, 3584, o); ASSERT(T.Same(o, "aeaf62a21ecbde91b158a6005c8cdb895e5aed006885b596c2ddc73ad4cb51a2ed344d6b4649629b9a8ad3572137065c2f1212f78807e38fa7488f02b581cee95dfa0364d4b42f5e6a669f6456592d81338582bae39675560114196001b8c6a1f6d3ba8f"::bytes));
+  Mac(8192, 2730, o); ASSERT(T.Same(o, "efc594d0ad5a64daf25843af7f0aa92ff19b22cadd1767b5e732b4a76767865a92538455f3912d4fc14069c54da72a2a980052caa66de445b9de5cf2b2ec2e2fc322f5ac0f18ee668e5bb76264882cdf0ed193de451b651ad4762f906327b10a5ea9ccbb"::bytes));
+  Derive("example.com 2026-01-01 session keys"::bytes, 8192, 4096, o); ASSERT(T.Same(o, "1a9e014160848970ae27b91d3b1556141d96b31a451f12ba4e0ca7edeb4d7c3c0cf130f9185f5c878aae6ac3f377004630cbe157ec064b2880beeb73ba2d68d0cb30300fb199e1dc47fd876d66293d849a4fce8fbc7a45f53e6baf9568e35e6838609481"::bytes));
+  Derive(""::bytes, 40, 0, o); ASSERT(T.Same(o, "25222cd265823d1270591c0b7e05ee68e4c3df545b0ed5a97ba14385c2888a542cea57aafd0e966071a25b0674dcbd4a39977f2f476a006285c2d5934846794d103cb9cb854c3843d922450d9858083c90bc0fb2258c0a796035132eb003e29229201595"::bytes));
+  FOR i := 0 TO 299 DO long[i] := T.data[i] END;
+  Derive(long, 40, 7, o); ASSERT(T.Same(o, "e915dcd8173afc1d9a344302493b3e4ed828e6ad4e3de0562e07da1e2b3cb96062099a78705b695860786d1757a28958fd106fe89beace816bf76b2a1b785c492a88794d6a124c25da73964c233917c468f98054b3b3e7147fe5fa5ee556979df5484de4"::bytes));
+  ASSERT(H.DeriveKey("example.com 2026-01-01 session keys"::bytes, long, p) = H.Ok);
+  ASSERT(T.Same(p, "7d3eaf8b536544e93cb00343e7371a1d50f58832b500ddfad58b7fffd6b652425f3a57868b3679a2ff363ea7aed424eafdd3e42bca3689fa60d4535aa7a79ad646f0b3a7ad0dd788949e03fc8b3ac7be1117f15ea16f1bc878c0c51579522912c9c09fbc"::bytes))
+END Values;
+
+PROCEDURE Refusals;
+VAR s: H.State; o: H.Digest; short: ARRAY 31 OF BYTE; long: ARRAY 33 OF BYTE; none: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(H.OpenKeyed(s, none) = H.InvalidKey); none[31] := 128; ASSERT(H.OpenKeyed(s, none) = H.Ok); H.Wipe(s); (* BLAKE3, a key of all zero *)
+  FOR i := 0 TO 30 DO short[i] := 1 END; FOR i := 0 TO 32 DO long[i] := 1 END;
+  ASSERT(H.OpenKeyed(s, short) = H.InvalidKey); ASSERT(H.OpenKeyed(s, long) = H.InvalidKey);
+  ASSERT(H.OpenKeyed(s, ""::bytes) = H.InvalidKey); ASSERT(H.Finish(s, o) = H.Closed);
+  FOR i := 0 TO 31 DO o[i] := 85 END;
+  ASSERT(H.DeriveKey("context"::bytes, ""::bytes, o) = H.InvalidKey);
+  FOR i := 0 TO 31 DO ASSERT(o[i] = 85) END;
+  (* A plain hash with the same state must not keep the key or the mode. *)
+  ASSERT(H.OpenKeyed(s, key) = H.Ok); H.Open(s); ASSERT(H.Finish(s, o) = H.Ok);
+  ASSERT(T.Same(o, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"::bytes))
+END Refusals;
+
+PROCEDURE Run*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO key[i] := T.data[100 + i] END;
+  Values; Refusals
+END Run;
+END CheckBLAKE3.

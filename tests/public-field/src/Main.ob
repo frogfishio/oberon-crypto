@@ -1,0 +1,118 @@
+MODULE Main;
+(* Field and scalar arithmetic on edge values and seeded values, against the large numbers of OpenSSL. *)
+IMPORT SHA := Crypto.Core.SHA256, F := Crypto.Internal.FieldPrime, L := Crypto.Internal.FieldLimbs,
+  T := Vectors, Cases;
+
+CONST Edges = 20;
+
+VAR hash: SHA.State; f: F.Field;
+
+PROCEDURE Put(data: ARRAY OF BYTE; count: INTEGER);
+VAR one: ARRAY 1 OF BYTE; i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO one[0] := data[i]; ASSERT(SHA.Update(hash, one) = SHA.Ok) END END Put;
+
+PROCEDURE Show(a: F.Element);
+VAR data: ARRAY 48 OF BYTE;
+BEGIN F.Store(f, a, TRUE, data, 0); Put(data, 4*f.n) END Show;
+
+(* Big-endian input. Little-endian input of the same number must be the same element. *)
+PROCEDURE Load(data: ARRAY OF BYTE; VAR a: F.Element): INTEGER;
+VAR turned: ARRAY 48 OF BYTE; b: F.Element; i, below: INTEGER;
+BEGIN
+  FOR i := 0 TO 4*f.n - 1 DO turned[i] := data[4*f.n - 1 - i] END;
+  below := F.Load(f, data, 0, FALSE, a);
+  ASSERT((F.Load(f, turned, 0, TRUE, b) = below) & (F.Same(f, a, b) = 1));
+  RETURN below
+END Load;
+
+PROCEDURE Pair(x, y: ARRAY OF BYTE);
+VAR a, b, c, d: F.Element; flags: ARRAY 4 OF BYTE; data: ARRAY 48 OF BYTE;
+BEGIN
+  flags[0] := Load(x, a); flags[1] := Load(y, b);
+  flags[2] := F.Same(f, a, b); flags[3] := F.IsZero(f, a);
+  Put(flags, 4); Show(a);
+  F.Add(f, a, b, c); Show(c);
+  d := a; F.Add(f, d, b, d); ASSERT(F.Same(f, c, d) = 1);
+  d := b; F.Add(f, a, d, d); ASSERT(F.Same(f, c, d) = 1);
+  F.Sub(f, a, b, c); Show(c);
+  d := a; F.Sub(f, d, b, d); ASSERT(F.Same(f, c, d) = 1);
+  d := b; F.Sub(f, a, d, d); ASSERT(F.Same(f, c, d) = 1);
+  F.Mul(f, a, b, c); Show(c);
+  d := a; F.Mul(f, d, b, d); ASSERT(F.Same(f, c, d) = 1);
+  d := b; F.Mul(f, a, d, d); ASSERT(F.Same(f, c, d) = 1);
+  F.Negate(f, a, c); Show(c);
+  F.Lift(f, a, c); Show(c);
+  F.Store(f, a, FALSE, data, 0); Put(data, 4*f.n);
+  (* Choose and Swap, both ways. *)
+  F.Choose(f, 1, a, b, c); ASSERT(F.Same(f, c, a) = 1);
+  F.Choose(f, 0, a, b, c); ASSERT(F.Same(f, c, b) = 1);
+  c := a; d := b; F.Swap(f, 0, c, d); ASSERT((F.Same(f, c, a) = 1) & (F.Same(f, d, b) = 1));
+  F.Swap(f, 1, c, d); ASSERT((F.Same(f, c, b) = 1) & (F.Same(f, d, a) = 1));
+  F.Square(f, a, c); F.Mul(f, a, a, d); ASSERT(F.Same(f, c, d) = 1)
+END Pair;
+
+(* 32 seeded bytes at the front of data. *)
+PROCEDURE Seeded(VAR seed: INTEGER; VAR data: ARRAY OF BYTE);
+VAR short: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN T.Fill(seed, short); FOR i := 0 TO 31 DO data[i] := short[i] END END Seeded;
+
+PROCEDURE Run(modulus, table: ARRAY OF BYTE; seed: INTEGER; prime: BOOLEAN);
+VAR empty: F.Field; edges: ARRAY Edges, 48 OF BYTE; expected, digest: SHA.Digest; x, y: ARRAY 48 OF BYTE;
+    exponent: ARRAY 10 OF BYTE; a, b: F.Element; i, j, at, count: INTEGER;
+BEGIN
+  f := empty; F.Open(f, modulus); SHA.Open(hash); at := 0;
+  T.Take(table, at, expected);
+  FOR i := 0 TO Edges - 1 DO ASSERT(T.Next(table, at, edges[i], count) & (count = 4*f.n)) END;
+  FOR i := 0 TO Edges - 1 DO FOR j := 0 TO Edges - 1 DO Pair(edges[i], edges[j]) END END;
+  FOR i := 1 TO 100 DO
+    IF f.n = 8 THEN Seeded(seed, x); Seeded(seed, y) ELSE T.Fill(seed, x); T.Fill(seed, y) END;
+    Pair(x, y)
+  END;
+  IF prime THEN
+    exponent := "\u{1}\u{23}\u{45}\u{67}"::bytes;
+    exponent[4] := 89H; exponent[5] := 0ABH; exponent[6] := 0CDH; exponent[7] := 0EFH; exponent[9] := 0FFH;
+    FOR i := 0 TO Edges - 1 DO
+      j := Load(edges[i], a); F.Invert(f, a, b); Show(b); F.Power(f, a, exponent, b); Show(b);
+      F.Power(f, a, exponent, a); ASSERT(F.Same(f, a, b) = 1)
+    END
+  END;
+  ASSERT(SHA.Finish(hash, digest) = SHA.Ok);
+  ASSERT(T.Same(digest, expected))
+END Run;
+
+(* The words themselves: full limbs, and the flags that become masks. *)
+PROCEDURE Words;
+VAR a, b, r: ARRAY 3 OF INTEGER; i: INTEGER;
+BEGIN
+  ASSERT((L.Zero(0) = 1) & (L.Zero(1) = 0) & (L.Zero(L.Mask) = 0) & (L.Zero(9223372036854775807) = 0));
+  ASSERT((L.High(-1) = L.Mask) & (L.High(L.Mask) = 0) & (L.High(ORD({63})) = 80000000H));
+  ASSERT(L.Add(L.Add(L.Mul(L.Mask, L.Mask), L.Mask), L.Mask) = -1);
+  FOR i := 1 TO 99999 BY 2 DO ASSERT(L.And(L.Mul(i, L.Inverse(i)), L.Mask) = L.Mask) END;
+  ASSERT(L.And(L.Mul(L.Mask, L.Inverse(L.Mask)), L.Mask) = L.Mask);
+  (* Less and IsZero look at every limb. *)
+  FOR i := 0 TO 2 DO
+    a[0] := 0; a[1] := 0; a[2] := 0; b := a; ASSERT((L.IsZero(3, a) = 1) & (L.Less(3, a, b) = 0));
+    b[i] := 1; ASSERT((L.IsZero(3, b) = 0) & (L.Less(3, a, b) = 1) & (L.Less(3, b, a) = 0));
+    b[i] := L.Mask; ASSERT((L.IsZero(3, b) = 0) & (L.Less(3, a, b) = 1) & (L.Less(3, b, a) = 0));
+    L.Choose(1, 3, a, b, r); ASSERT(L.IsZero(3, r) = 1);
+    L.Choose(0, 3, a, b, r); ASSERT(r[i] = L.Mask)
+  END
+END Words;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Words;
+  Run(Cases.p25519m, Cases.p25519, Cases.p25519s, Cases.p25519p);
+  Run(Cases.l25519m, Cases.l25519, Cases.l25519s, Cases.l25519p);
+  Run(Cases.p256m, Cases.p256, Cases.p256s, Cases.p256p);
+  Run(Cases.n256m, Cases.n256, Cases.n256s, Cases.n256p);
+  Run(Cases.p384m, Cases.p384, Cases.p384s, Cases.p384p);
+  Run(Cases.n384m, Cases.n384, Cases.n384s, Cases.n384p);
+  Run(Cases.ones8m, Cases.ones8, Cases.ones8s, Cases.ones8p);
+  Run(Cases.ones12m, Cases.ones12, Cases.ones12s, Cases.ones12p);
+  Run(Cases.threem, Cases.three, Cases.threes, Cases.threep);
+  Run(Cases.topm, Cases.top, Cases.tops, Cases.topp);
+  Run(Cases.gapm, Cases.gap, Cases.gaps, Cases.gapp);
+  RETURN 0
+END main;
+END Main.

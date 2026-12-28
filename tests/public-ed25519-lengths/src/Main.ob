@@ -1,0 +1,43 @@
+MODULE Main;
+(* Ed25519 on seeded keys and messages, with lengths around the block edges of SHA-512. *)
+IMPORT Bytes, SHA := Crypto.Core.SHA256, E := Crypto.Core.Ed25519, T := Vectors, Cases;
+
+CONST Seeded = 30;
+
+(* Gives its data in pieces of step bytes. *)
+TYPE Pieces = RECORD (E.Source) data: ARRAY 3000 OF BYTE; count, step: INTEGER END;
+
+PROCEDURE Read(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR n, i: INTEGER;
+BEGIN
+  n := source(Pieces).count - at; IF n > source(Pieces).step THEN n := source(Pieces).step END;
+  FOR i := 0 TO n - 1 DO block[7 + i] := source(Pieces).data[at + i] END;
+  part.start := 7; part.count := n; INC(at, n)
+END Read;
+
+PROCEDURE Lengths;
+VAR seed, public: ARRAY 32 OF BYTE; expected, digest: SHA.Digest; key: E.PrivateKey; p: E.PublicKey;
+    signature: E.Signature; hash: SHA.State; s: Pieces; i, j, n, x, at: INTEGER;
+BEGIN
+  SHA.Open(hash); at := 0;
+  FOR i := 0 TO Seeded - 1 DO
+    x := 898 + i;
+    IF i = 0 THEN   (* zeros alone are refused, and one bit is enough *)
+      FOR j := 0 TO 31 DO seed[j] := 0 END; ASSERT(E.ImportPrivate(seed, key) = E.InvalidKey); seed[0] := 1
+    ELSIF i = 1 THEN FOR j := 0 TO 31 DO seed[j] := 255 END
+    ELSE T.Fill(x, seed) END;
+    n := Cases.lengths[2*i]*128 + Cases.lengths[2*i + 1];
+    x := i; T.Fill(x, s.data); s.count := n; s.step := 1000;
+    ASSERT(E.ImportPrivate(seed, key) = E.Ok); ASSERT(E.PublicOf(key, p) = E.Ok);
+    ASSERT(E.SignSource(key, Read, s, signature) = E.Ok);
+    ASSERT(E.VerifySource(p, Read, s, signature) = E.Ok);
+    ASSERT(E.ExportPublic(p, public) = E.Ok);
+    ASSERT(SHA.Update(hash, public) = SHA.Ok); ASSERT(SHA.Update(hash, signature) = SHA.Ok)
+  END;
+  ASSERT(SHA.Finish(hash, digest) = SHA.Ok);
+  T.Take(Cases.seeded, at, expected); ASSERT(T.Same(digest, expected))
+END Lengths;
+
+PROCEDURE main(): INTEGER;
+BEGIN Lengths; RETURN 0 END main;
+END Main.

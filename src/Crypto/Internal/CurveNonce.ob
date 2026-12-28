@@ -1,0 +1,48 @@
+MODULE Crypto.Internal.CurveNonce;
+
+(* Private to this package. The secret nonce of a signature from the private key and the digest,
+   as in section 3.2 of RFC 6979 with HMAC-SHA-256, for a group order of 256 bits.
+   The RFC draws until a number is from 1 through the order less 1. Here four are always drawn and
+   the first good one is kept with a mask, so the time does not tell how many were bad. *)
+IMPORT SYSTEM, Bytes, H := Crypto.Core.HMAC256, F := Crypto.Internal.FieldPrime, L := Crypto.Internal.FieldLimbs;
+
+CONST Size* = 32; Tries = 4; (* LIMITS.md#tries-for-a-nonce *)
+
+TYPE Number* = ARRAY Size OF BYTE;
+
+(* K := HMAC(K, the first count bytes of data), then V := HMAC(K, V). *)
+PROCEDURE Step(VAR k, v: H.Tag; data: ARRAY OF BYTE; count: INTEGER);
+VAR key: H.Key; tag: H.Tag; part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := count;
+  ASSERT(H.LoadKey(key, k) = H.Ok); ASSERT(H.SignRange(key, data, part, tag) = H.Ok); k := tag;
+  ASSERT(H.LoadKey(key, k) = H.Ok); ASSERT(H.Sign(key, v, tag) = H.Ok); v := tag;
+  H.WipeKey(key); SYSTEM.WIPE(tag)
+END Step;
+
+(* digest has 32 bytes. For P-256 the nonce is 0 with a chance of about 1 in 2^128, when none of the four
+   is good. A signature with 0 has r = 0, which the caller refuses. *)
+PROCEDURE Make*(order: F.Field; scalar, digest: ARRAY OF BYTE; VAR nonce: Number);
+VAR k, v: H.Tag; data: ARRAY 3*Size + 1 OF BYTE; x: F.Element; key: H.Key; tag: H.Tag; chosen: Number; (* LIMITS.md#p-256-and-p-384 *)
+    i, try, take, done, ignored: INTEGER;
+BEGIN
+  FOR i := 0 TO Size - 1 DO v[i] := 1; data[Size + 1 + i] := scalar[i] END;
+  ignored := F.Load(order, digest, 0, FALSE, x); F.Store(order, x, FALSE, data, 2*Size + 1);
+  FOR try := 0 TO 1 DO
+    FOR i := 0 TO Size - 1 DO data[i] := v[i] END;
+    data[Size] := try; Step(k, v, data, LEN(data))
+  END;
+  done := 0; data[Size] := 0;
+  FOR try := 1 TO Tries DO
+    ASSERT(H.LoadKey(key, k) = H.Ok); ASSERT(H.Sign(key, v, tag) = H.Ok); v := tag;
+    take := F.Load(order, v, 0, FALSE, x);
+    take := L.And(L.And(take, 1 - F.IsZero(order, x)), 1 - done); done := L.Or(done, take);
+    FOR i := 0 TO Size - 1 DO
+      chosen[i] := L.Or(chosen[i], L.And(v[i], L.Sub(0, take))); data[i] := v[i]
+    END;
+    Step(k, v, data, Size + 1)
+  END;
+  nonce := chosen;
+  SYSTEM.WIPE(k); SYSTEM.WIPE(v); SYSTEM.WIPE(data); SYSTEM.WIPE(tag); SYSTEM.WIPE(chosen); H.WipeKey(key)
+END Make;
+END Crypto.Internal.CurveNonce.

@@ -1,0 +1,19 @@
+MODULE Main;
+(* A token for a link or a session, and a throw of a die. *)
+IMPORT Crypto, Crypto.Random, Crypto.SHA256, IO, IO.Console, Text;
+
+PROCEDURE Print(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Print;
+
+PROCEDURE main(): INTEGER;
+VAR token: SHA256.Digest; roll, status: INTEGER;
+BEGIN
+  (* A digest is an array of 32 bytes, and Hex shows any 32 bytes as text. Nothing is hashed here. *)
+  status := Random.Fill(token);
+  IF status = Random.Ok THEN status := Random.Below(6, roll) END;
+  IF status = Random.Ok THEN
+    Print("A token: " + SHA256.Hex(token)); Print("A die: " + Text.FromInt(roll + 1))
+  ELSE Print(Crypto.Describe(status)) END;
+  RETURN status
+END main;
+END Main.

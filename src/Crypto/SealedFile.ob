@@ -1,0 +1,184 @@
+(** Encrypt and authenticate data too long for memory. Give it in pieces of any size and write out what
+   comes back. A changed, reordered, cut or extended file is refused.
+   What Add gives while opening is genuine, but the file is whole only when Finish has given Ok. Do not act on
+   the text before that. The format is the payload of age-encryption.org/v1, see Crypto.Core.SealedFile.
+   STRING and BYTES values cannot be wiped. The core works on arrays, which can. *)
+MODULE Crypto.SealedFile;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, Core := Crypto.Core.SealedFile, Box := Crypto.Core.SecretBox, A := Crypto.Internal.ChaChaPoly,
+  B := Bytes.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of a key. *)
+  KeySize* = Core.KeySize; Room = Core.ChunkSize + Core.TagSize;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = C.NotAuthentic;
+  Shut = 0; Sealing = 1; Reading = 2; Opening = 3;
+
+TYPE
+  (** The same key as in Crypto.SecretBox. One never loaded, or wiped, is refused. Call WipeKey when you no longer need it. *)
+  Key* = Core.Key;
+  (** A file on its way. DO NOT COPY ONE THAT IS OPEN: both would go on with the same chunk numbers, and two texts under one number give
+     away both. Nothing can notice it. A state takes 64 KiB. *)
+  State* = RECORD phase, used: INTEGER; key: Core.Key; core: Core.State; chunk: ARRAY Room OF BYTE END;
+
+(** Make a key from the system's random source. Crypto.SecretBox takes the same keys. Unavailable when it gives nothing. On failure the
+   old key stays. *)
+PROCEDURE NewKey*(VAR k: Key): INTEGER;
+BEGIN RETURN Box.NewKey(k) END NewKey;
+
+(** Load a key of exactly KeySize bytes. InvalidKey for another length, and for all zero, which is an array that nobody filled. On
+   failure the old key stays. Wipe secret after the call. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.LoadKey(k, secret) END LoadKey;
+
+(** The bytes for LoadKey, to store in a safe place. secret must have KeySize elements, otherwise InvalidRange. InvalidKey when the key
+   is not loaded. On failure secret is unchanged. Wipe it after use. To store the key under a password take Crypto.PasswordBox.SealKey. *)
+PROCEDURE SaveKey*(k: Key; VAR secret: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Box.SaveKey(k, secret) END SaveKey;
+
+(** Zero the key. It is refused until it is loaded again. *)
+PROCEDURE WipeKey*(VAR k: Key);
+BEGIN Core.WipeKey(k) END WipeKey;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN
+  SYSTEM.WIPE(s.chunk); Core.Wipe(s.core); Core.WipeKey(s.key); s.phase := Shut; s.used := 0
+END WipeWork;
+
+(** Zero and close the state, to give it up early. Finish does it too. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Deep
+END Wipe;
+
+PROCEDURE StartSealingWork(VAR s: State; k: Key; VAR sealed: BYTES): INTEGER;
+VAR header: Core.Header; status: INTEGER;
+BEGIN
+  status := Core.StartSealing(s.core, k, header);
+  IF status = Ok THEN ASSERT(B.Freeze(header, LEN(header), sealed) = B.Ok); s.phase := Sealing; s.used := 0 END;
+  RETURN status
+END StartSealingWork;
+
+(** Begin to encrypt. sealed gets the start of the file: write it out first. InvalidKey when the key is not loaded, Unavailable without
+   random bytes. On failure nothing changes. *)
+PROCEDURE StartSealing*(VAR s: State; k: Key; VAR sealed: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; k: Key; VAR sealed: BYTES): INTEGER;
+BEGIN
+  work := StartSealingWork; IF Scrub.never THEN work := StartSealing END;
+  status := work(s, k, sealed); Scrub.Deep;
+  RETURN status
+END StartSealing;
+
+PROCEDURE StartOpeningWork(VAR s: State; k: Key): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~A.Loaded(k) THEN status := InvalidKey
+  ELSE s.key := k; s.phase := Reading; s.used := 0; status := Ok END;
+  RETURN status
+END StartOpeningWork;
+
+(** Begin to decrypt. Give the file from its first byte to Add. InvalidKey when the key is not loaded, and the state is then unchanged. *)
+PROCEDURE StartOpening*(VAR s: State; k: Key): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; k: Key): INTEGER;
+BEGIN
+  work := StartOpeningWork; IF Scrub.never THEN work := StartOpening END;
+  status := work(s, k); Scrub.Deep;
+  RETURN status
+END StartOpening;
+
+(* Work on the waiting chunk and put the result behind output. *)
+PROCEDURE Turn(VAR s: State; last: BOOLEAN; VAR output: BYTES): INTEGER;
+VAR piece: BYTES; header: Core.Header; i, count, status: INTEGER;
+BEGIN
+  count := 0;
+  IF s.phase = Reading THEN
+    FOR i := 0 TO Core.HeaderSize - 1 DO header[i] := s.chunk[i] END;
+    status := Core.StartOpening(s.core, s.key, header); Core.WipeKey(s.key); s.phase := Opening
+  ELSIF s.phase = Sealing THEN
+    status := Core.SealChunk(s.core, s.chunk, s.used, last); count := s.used + Core.TagSize
+  ELSE
+    status := Core.OpenChunk(s.core, s.chunk, s.used, last); count := s.used - Core.TagSize
+  END;
+  IF status = Ok THEN
+    s.used := 0;
+    IF count > 0 THEN ASSERT(B.Freeze(s.chunk, count, piece) = B.Ok); output := output + piece END
+  END;
+  RETURN status
+END Turn;
+
+(* How many bytes wait before more may come. *)
+PROCEDURE Limit(s: State): INTEGER;
+VAR limit: INTEGER;
+BEGIN
+  IF s.phase = Sealing THEN limit := Core.ChunkSize ELSIF s.phase = Reading THEN limit := Core.HeaderSize ELSE limit := Room END;
+  RETURN limit
+END Limit;
+
+PROCEDURE AddWork(VAR s: State; data: BYTES; VAR output: BYTES): INTEGER;
+VAR result: BYTES; part: Bytes.Range; status: INTEGER;
+BEGIN
+  IF s.phase = Shut THEN status := Closed
+  ELSE
+    status := Ok; part.start := 0;
+    WHILE (status = Ok) & (part.start < LEN(data)) DO
+      IF s.used = Limit(s) THEN status := Turn(s, FALSE, result) END;
+      IF status = Ok THEN
+        part.count := LEN(data) - part.start;
+        IF part.count > Limit(s) - s.used THEN part.count := Limit(s) - s.used END;
+        ASSERT(B.CopyFrom(data, part, s.chunk, s.used)); INC(s.used, part.count); INC(part.start, part.count)
+      END
+    END;
+    IF status = Ok THEN output := result ELSE Wipe(s) END
+  END;
+  RETURN status
+END AddWork;
+
+(** Give the next piece, of any size. output gets what is ready, often nothing: write it out. NotAuthentic for a wrong key or a changed
+   file, which wipes and closes the state. Closed when the state is not open. On failure output is unchanged. *)
+PROCEDURE Add*(VAR s: State; data: BYTES; VAR output: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; data: BYTES; VAR output: BYTES): INTEGER;
+BEGIN
+  work := AddWork; IF Scrub.never THEN work := Add END;
+  status := work(s, data, output); Scrub.Deep;
+  RETURN status
+END Add;
+
+PROCEDURE FinishWork(VAR s: State; VAR output: BYTES): INTEGER;
+VAR result: BYTES; status: INTEGER;
+BEGIN
+  IF s.phase = Shut THEN status := Closed
+  ELSE
+    status := Ok;
+    IF s.phase = Reading THEN
+      IF s.used < Core.HeaderSize THEN status := NotAuthentic ELSE status := Turn(s, FALSE, result) END
+    END;
+    IF status = Ok THEN status := Turn(s, TRUE, result) END;
+    IF status = Ok THEN output := result END;
+    Wipe(s)
+  END;
+  RETURN status
+END FinishWork;
+
+(** Say that the input has ended. output gets the rest: write it out. The state is wiped and closed in any case. While opening ONLY OK
+   MEANS THAT THE FILE IS WHOLE: throw away what you have written if it is NotAuthentic. Closed when the state is not open. On failure
+   output is unchanged. *)
+PROCEDURE Finish*(VAR s: State; VAR output: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; VAR output: BYTES): INTEGER;
+BEGIN
+  work := FinishWork; IF Scrub.never THEN work := Finish END;
+  status := work(s, output); Scrub.Deep;
+  RETURN status
+END Finish;
+END Crypto.SealedFile.

@@ -1,0 +1,352 @@
+;; Check that the optimized arm64 code of the secret-handling procedures does not follow the secrets.
+;;
+;;   captain build trace.capt -o trace.capb
+;;   captain run trace.capb trace client=CLIENT work=WORK tools=TOOLS heap=none --allow-write WORK
+;;                                             (macOS arm64 with oberon and clang)
+;;
+;; CLIENT is a workspace member made from tests/timing, or from tests/timing-heap with heap=native. WORK is an
+;; empty folder for the output. TOOLS is the folder of this file. All three are whole paths.
+;; A Captain that says so also wants --allow-exec, because this starts oberon, clang and the client.
+;; The verdict is in WORK/report.txt, and the status is 1 if anything is wrong.
+;; The tool takes the assembly that `oberon inspect --asm --release` prints and puts a recording call in front
+;; of every load, store and division, at every label and after every conditional branch. The client runs each
+;; operation many times with the same public input and new secrets: all zeros, all ones, then random. Every run
+;; must give the same record, which means the same branches, the same addresses and the same operands of every
+;; division.
+;;
+;; A second, unchanged build searches the stack after an operation for pieces of the key, to show that the
+;; optimizer kept the wiping. With a heap, every freed record must be all zero.
+;;
+;; tests/timing/src/TimeLoad.ob searches after every single step with a key. That this finds a copy that was not wiped is
+;; shown by faults in a copy of the library. caught takes the arguments of trace and the step where it must be found:
+;;   captain run trace.capb caught client=CLIENT work=WORK tools=TOOLS heap=none expect="AES-GCM, step by step" --allow-write WORK
+;; Two things clear such a copy, its own SYSTEM.WIPE and the sweep of Scrub.Stack. Where both are named, either alone is enough, and
+;; nothing is found while one of them stands. That the sweep alone is needed as well show the faults stack-aes, stack-mac,
+;; stack-chacha and others, where the wipes stay.
+;;     src/Crypto/Internal/AES.ob without SYSTEM.WIPE(w) and src/Crypto/ExplicitNonce/AESGCM.ob without every Scrub.Stack: AES-GCM, step by step
+;;     src/Crypto/Internal/MAC256.ob without SYSTEM.WIPE(block) and src/Crypto/Core/HMAC256.ob without every Scrub.Stack: HMAC256, step by step
+;;     src/Crypto/Core/X25519.ob without SYSTEM.WIPE(data): X25519, step by step
+;;     src/Crypto/Core/Ed25519.ob without SYSTEM.WIPE(seed): Ed25519, step by step
+;;     src/Crypto/Internal/ChaChaPoly.ob with Open giving S.Open a copy of k.bytes, and src/Crypto/ExplicitNonce/ChaCha20Poly1305.ob without every Scrub.Stack: ChaCha20-Poly1305, step by step
+;; A copy inside ChaCha.Open is not found and does not remain: the next step of the same call writes over it.
+;;     src/Crypto/ExplicitNonce/ChaCha20Poly1305.ob without the Scrub.Stack in Open: ChaCha20-Poly1305, step by step
+;;     src/Crypto/Internal/Keccak.ob without s := empty: SHAKE256.Wipe
+;; The last one is for TimeWipe.ob, which looks at whole states after their Wipe.
+;; trace itself must end with status 1 for these, too:
+;;     src/Crypto/Internal/Poly1305.ob with IF ODD(h0) THEN SYSTEM.WIPE(s.block) END behind keep := 1 - g4 DIV Limb: the ciphers
+;;     with heap=native, src/Crypto/Internal/Argon2.ob or src/Crypto/Scrypt.ob without one SYSTEM.FILL, and
+;;     src/Crypto/Internal/Pages.ob without the zeros in Release
+;;
+;; stack is that second half alone. It also runs on Linux x86-64, where the compiler lays out its frames in another way:
+;;   captain run trace.capb stack client=CLIENT work=WORK tools=TOOLS heap=none --allow-write WORK
+;; It finds only pieces of the key as they are. Whether anything else that depends on the secret is left on the stack, and how deep, tests/stack shows
+;; after every single call.
+;;
+;; What this shows: no branch, address or division followed the secrets that were tried.
+;; What it does not show: a rare event that no run hit, such as keep := 1; IF g4 >= Limb THEN keep := 0; s.used := s.used + 1 END
+;; in Poly1305.Finish (public_constant_time.capt found that one), the timing of multiplications and other instructions on
+;; a given processor, or the code of another compiler version or target.
+module Crypto::Trace.
+
+struct Place { base: i32, index: i32, extend: i32, shift: i32 }.
+struct Traced { code: Text, table: Text, sites: i32 }.
+
+;; Pieces of text as one.
+cat parts: List[Text] -> Text [ ret parts join: "" ].
+
+fail message: Text -> Err [ ret Err { kind: #TraceFailed, message: message }. ].
+
+isLabel name: Text -> bool [
+  (name isEmpty) ifTrue: [ ret false ].
+  (name characters) forEach: [ :c |
+    ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.\"" contains: c) ifFalse: [ ret false ].
+  ].
+  ret true.
+].
+
+;; x0 to x30, 31 for sp, 32 for the register that is always zero, and -1 for what is no register.
+number register: Text -> i32 [
+  (register = "sp") ifTrue: [ ret 31 ].
+  ((register = "xzr") | (register = "wzr")) ifTrue: [ ret 32 ].
+  (register = "fp") ifTrue: [ ret 29 ].
+  (register = "lr") ifTrue: [ ret 30 ].
+  ((register startsWith: "x") | (register startsWith: "w")) ifFalse: [ ret 0 - 1 ].
+  digits := (register characters). text := "". i := 1.
+  [ i < (digits count) ] whileTrue: [ text := text append: (digits at: i). i := i + 1. ].
+  (Int parse: text) ifOk: [ :n | ((n >= 0) & (n <= 30)) ifTrue: [ ret n ] ].
+  ret 0 - 1.
+].
+
+;; The last bracket of an operand list: [base], [base, #n], [base, index] or [base, index, lsl #n].
+address operands: Text -> Result[Place] [
+  wrong := fail message: ("no address in " append: operands).
+  opened := operands splitOn: "[".
+  ((opened count) < 2) ifTrue: [ ret Fail { err: wrong } ].
+  parts := (((opened at: (opened count) - 1) splitOn: "]") at: 0) splitOn: ", ".
+  base := number register: (parts at: 0). index := 32. extend := 0. shift := 0.
+  (((parts count) > 1) and: (((parts at: 1) startsWith: "x") | ((parts at: 1) startsWith: "w"))) ifTrue: [
+    index := number register: (parts at: 1).
+    ((parts count) > 2) ifTrue: [
+      how := (parts at: 2) splitOn: " #".
+      ((how at: 0) = "uxtw") ifTrue: [ extend := 1 ].
+      ((how at: 0) = "sxtw") ifTrue: [ extend := 2 ].
+      (#( "uxtw", "sxtw", "lsl", "sxtx" ) includes: (how at: 0)) ifFalse: [ ret Fail { err: wrong } ].
+      ((how count) > 1) ifTrue: [ (Int parse: (how at: 1)) ifOk: [ :n | shift := n ] ifFail: [ :e | ret Fail { err: wrong } ] ].
+    ].
+  ].
+  ((base < 0) | (index < 0)) ifTrue: [ ret Fail { err: wrong } ].
+  ret Ok { v: (Place { base: base, index: index, extend: extend, shift: shift }) }.
+].
+
+;; The call that records site n. The registers it uses are kept on the stack.
+call n: i32 -> Text [
+  high := n / 65536.
+  ret cat parts: #( "\tsub sp, sp, #144\n\tstp x16, x30, [sp]\n\tmovz w16, #", (Text from: n - (high * 65536)), "\n\tmovk w16, #", (Text from: high),
+    ", lsl #16\n\tbl _ct_site\n\tldp x16, x30, [sp]\n\tadd sp, sp, #144" ).
+].
+
+;; One row of the table in sites.h.
+row kind: i32 at: Place text: Text -> Text [
+  quoted := (text replace: "\\" with: "\\\\") replace: "\"" with: "\\\"".
+  ret cat parts: #( "{", (Text from: kind), ",", (Text from: (at base)), ",", (Text from: (at index)), ",", (Text from: (at extend)), ",",
+    (Text from: (at shift)), ",\"", quoted, "\"},\n" ).
+].
+
+;; The two labels of a jump table entry such as .byte (A-B)>>2, or nothing.
+entry word: Text -> List[Text] [
+  none := List empty: Text.
+  (((word startsWith: ".byte") | (word startsWith: ".short")) & (word contains: ")>>2")) ifFalse: [ ret none ].
+  inside := (((word splitOn: "(") at: 1) splitOn: ")") at: 0.
+  ret inside splitOn: "-".
+].
+
+;; A jump table holds distances too short for the stretched code. It gets the distance to a row of plain branches
+;; instead, one for each target A of the table with base B. The row stands behind the indirect branch.
+island base: Text of: List[Text] -> Text [
+  out := cat parts: #( "Lct_from_", base, ":" ). done := List empty: Text.
+  of forEach: [ :word |
+    ab := entry word: word.
+    (((ab at: 1) = base) & ((done includes: (ab at: 0)) not)) ifTrue: [
+      done := done push: (ab at: 0).
+      out := out append: (cat parts: #( "\nLct_to_", base, "_", (ab at: 0), ":\n\tb\t", (ab at: 0) )).
+    ].
+  ].
+  ret out.
+].
+
+instrument assembly: Text -> Result[Traced] [
+  ;; Long lists are slow to grow, so every few hundred rows become one piece of text.
+  out := List empty: Text. rows := List empty: Text. codes := List empty: Text. tables := List empty: Text. flushed := 0.
+  procedure := "". code := false. skips := 0. entries := List empty: Text. bases := List empty: Text. open := List empty: Text. made := List empty: Text.
+  (assembly lines) forEach: [ :line |
+    ab := entry word: (line trimmed).
+    ((ab count) = 2) ifTrue: [
+      entries := entries push: (line trimmed).
+      (bases includes: (ab at: 1)) ifFalse: [ bases := bases push: (ab at: 1) ].
+    ].
+  ].
+  nowhere := Place { base: 32, index: 32, extend: 0, shift: 0 }.
+  (assembly lines) forEach: [ :line |
+    ((rows count) >= 300) ifTrue: [
+      codes := codes push: (out join: "\n"). tables := tables push: (rows join: ""). flushed := flushed + (rows count).
+      out := List empty: Text. rows := List empty: Text.
+    ].
+    word := (line trimmed).
+    ((word startsWith: ".section") | (word = ".data") | (word = ".text") | (word = ".const"))
+      ifTrue: [ code := (word contains: "__text") | (word = ".text") ].
+    ((word startsWith: ".loh") | (word startsWith: ".cfi") | (word startsWith: ".subsections_via_symbols")) ifFalse: [
+      name := (line splitOn: ":") at: 0.
+      ((line contains: ":") & (isLabel name: name)) ifTrue: [
+        out := out push: line.
+        (code & ((name startsWith: "Lloh") not) & ((name startsWith: "Ltmp") not) & ((name startsWith: "l_") not)) ifTrue: [
+          (name startsWith: "L") ifFalse: [ procedure := name ].
+          out := out push: (call n: flushed + (rows count)).
+          rows := rows push: (row kind: 0 at: nowhere text: (cat parts: #( procedure, " | ", name ))).
+        ].
+      ] ifFalse: [
+        ab := entry word: word.
+        ((ab count) = 2) ifTrue: [
+          out := out push: (cat parts: #( ((line splitOn: "(") at: 0), "(Lct_to_", (ab at: 1), "_", (ab at: 0), "-Lct_from_", (ab at: 1), ")>>2" )).
+        ] ifFalse: [
+        ((code not) | (word isEmpty) | (word startsWith: ".") | (word startsWith: ";") | (word startsWith: "#")) ifTrue: [
+          out := out push: line.
+        ] ifFalse: [
+          pieces := word splitOn: "\t".
+          op := pieces at: 0.
+          rest := "".
+          ((pieces count) > 1) ifTrue: [ rest := ((pieces at: 1) splitOn: ";") at: 0. rest := (rest trimmed) ].
+          text := cat parts: #( procedure, " | ", (word replace: "\t" with: " ") ).
+          ((op startsWith: "ld") | (op startsWith: "st") | (op startsWith: "prfm") | (op startsWith: "cas") | (op startsWith: "swp")) ifTrue: [
+            (address operands: rest) ifOk: [ :a |
+              out := out push: (call n: flushed + (rows count)).
+              rows := rows push: (row kind: 1 at: a text: text).
+            ] ifFail: [ :e | ret Fail { err: e } ].
+            out := out push: line.
+          ] ifFalse: [
+          ((op = "udiv") | (op = "sdiv")) ifTrue: [
+            operands := (rest replace: " " with: "") splitOn: ",".
+            a := number register: (operands at: 1). b := number register: (operands at: 2).
+            ((a < 0) | (b < 0)) ifTrue: [ ret Fail { err: (fail message: text) } ].
+            out := out push: (call n: flushed + (rows count)).
+            rows := rows push: (row kind: 2 at: (Place { base: a, index: b, extend: 0, shift: 0 }) text: text).
+            out := out push: line.
+          ] ifFalse: [
+          ((op = "bl") & (#( "_bzero", "_memcpy", "_memmove", "_memset", "_memset_pattern16" ) includes: rest)) ifTrue: [
+            out := out push: (call n: flushed + (rows count)).
+            rows := rows push: (row kind: 3 at: (Place { base: 0, index: 1, extend: 2, shift: 0 }) text: text).
+            out := out push: line.
+          ] ifFalse: [
+          ((op = "br") | (op = "blr")) ifTrue: [
+            to := number register: rest.
+            (to < 0) ifTrue: [ ret Fail { err: (fail message: text) } ].
+            out := out push: (call n: flushed + (rows count)).
+            rows := rows push: (row kind: 1 at: (Place { base: to, index: 32, extend: 0, shift: 0 }) text: text).
+            out := out push: line.
+            open forEach: [ :base | out := out push: (island base: base of: entries) ].
+            open := List empty: Text.
+          ] ifFalse: [
+          (((op = "adr") and: (((rest splitOn: ", ") count) = 2)) and: (bases includes: ((rest splitOn: ", ") at: 1))) ifTrue: [
+            base := (rest splitOn: ", ") at: 1.
+            (made includes: base) ifFalse: [ open := open push: base. made := made push: base ].
+            out := out push: (cat parts: #( "\tadr\t", ((rest splitOn: ", ") at: 0), ", Lct_from_", base )).
+          ] ifFalse: [
+          ((op startsWith: "b.") | (#( "cbz", "cbnz", "tbz", "tbnz" ) includes: op)) ifTrue: [
+            ;; The recording calls stretch the code, so reach the target with a plain branch.
+            operands := rest splitOn: ",".
+            target := operands at: (operands count) - 1.
+            head := "". i := 0.
+            [ i < ((operands count) - 1) ] whileTrue: [
+              (i > 0) ifTrue: [ head := head append: "," ].
+              head := head append: (operands at: i). i := i + 1.
+            ].
+            (head isEmpty) ifFalse: [ head := head append: ", " ].
+            skips := skips + 1. k := Text from: skips.
+            out := out push: (cat parts: #( "\t", op, "\t", head, "Lct_take", k, "\n\tb\tLct_fall", k, "\nLct_take", k, ":\n\tb\t", (target trimmed), "\nLct_fall", k, ":" )).
+            out := out push: (call n: flushed + (rows count)).
+            rows := rows push: (row kind: 0 at: nowhere text: (cat parts: #( procedure, " | not taken: ", (word replace: "\t" with: " ") ))).
+          ] ifFalse: [ out := out push: line ].
+          ]. ]. ]. ]. ].
+        ].
+        ].
+      ].
+    ].
+  ].
+  (((made count) = (bases count)) & (open isEmpty)) ifFalse: [ ret Fail { err: (fail message: "a jump table of a form that this tool does not know") } ].
+  codes := codes push: (out join: "\n"). tables := tables push: (rows join: "").
+  ret Ok { v: (Traced { code: ((codes join: "\n") append: "\n"), table: (tables join: ""), sites: flushed + (rows count) }) }.
+].
+
+;; Write a new file into the work folder.
+write name: Text folder: Text content: Text -> Result[bool] [
+  (Path parse: (cat parts: #( folder, "/", name ))) ifOk: [ :p |
+    done := createFileText path: p content: content.
+    ret Ok { v: true }.
+  ] ifFail: [ :e | ret Fail { err: e } ].
+].
+
+;; Run a program that may fail, say what it says, and tell whether it ended with 0.
+runs program: Text folder: Text -> Result[Text] [
+  (Path parse: (cat parts: #( folder, "/", program ))) ifOk: [ :p |
+    r := exec program: p args: (List empty: Text) timeout: 30min checkExit: false.
+    said := (r stdout) append: (r stderr).
+    (r success) ifTrue: [ ret Ok { v: said } ].
+    ret Fail { err: (fail message: (cat parts: #( program, " ended with ", (Text from: (r exitCode)), "\n", said ))) }.
+  ] ifFail: [ :e | ret Fail { err: e } ].
+].
+
+;; How often does the machine code of one procedure call the runtime's fill?
+fills assembly: Text of: Text name: Text -> i32 [
+  inside := false. n := 0.
+  (assembly lines) forEach: [ :line |
+    (line startsWith: "_") ifTrue: [
+      label := (line splitOn: ":") at: 0.
+      inside := (label startsWith: (cat parts: #( "_", of, "_" ))) & (label endsWith: ("." append: name)).
+    ].
+    (inside & ((line trimmed) = "bl\t_rt_fill")) ifTrue: [ n := n + 1 ].
+  ].
+  ret n.
+].
+
+;; Argon2id and scrypt fill arrays of numbers in the frame of Run. Nothing outside can look at them after that, so count
+;; the calls that wipe them: the compiler cannot see into the runtime, and a call that stands is made.
+working assembly: Text heap: Text -> Result[Text] [
+  (heap = "none") ifTrue: [ ret Ok { v: "" } ].
+  a := fills assembly: assembly of: "Crypto.Internal.Argon2" name: "Run". s := fills assembly: assembly of: "Crypto.Scrypt" name: "Run".
+  said := cat parts: #( "Calls that wipe the working arrays: Argon2id ", (Text from: a), " of 2, scrypt ", (Text from: s), " of 4\n" ).
+  ((a = 2) & (s = 4)) ifTrue: [ ret Ok { v: said } ].
+  ret Fail { err: (fail message: ("UNEXPECTED  " append: said)) }.
+].
+
+plain recorder: Text folder: Text -> i32 [
+  r := exec program: "clang"#path args: #( "-O1", "-DPLAIN", "-pthread", (folder append: "/plain.s"), recorder, "-o", (folder append: "/plain") ) timeout: 10min.
+  ret (r exitCode).
+].
+
+search client: Path work: Path tools: Path heap: Text -> Result[Text] [
+  folder := Text from: work.
+  shown := exec program: "oberon"#path args: #( "inspect", (Text from: client), "--asm", "--release", "--heap", heap )
+    timeout: 10min stdoutLimit: 16MiB stderrLimit: 1MiB.
+  (write name: "plain.s" folder: folder content: (shown stdout)) ifFail: [ :e | ret Fail { err: e } ].
+  built := plain recorder: ((Text from: tools) append: "/trace.c") folder: folder.
+  ret (runs program: "plain" folder: folder).
+].
+
+check client: Path
+ work: Path tools: Path heap: Text -> Result[Text] [
+  folder := Text from: work. recorder := (Text from: tools) append: "/trace.c".
+  shown := exec program: "oberon"#path args: #( "inspect", (Text from: client), "--asm", "--release", "--heap", heap )
+    timeout: 10min stdoutLimit: 16MiB stderrLimit: 1MiB.
+  sites := 0.
+  (instrument assembly: (shown stdout)) ifOk: [ :t |
+    sites := (t sites).
+    (sites = 0) ifTrue: [ ret Fail { err: (fail message: "nothing in this assembly can be recorded") } ].
+    table := cat parts: #( "static const struct site sites[] = {\n", (t table), "};\n" ).
+    (write name: "traced.s" folder: folder content: (t code)) ifFail: [ :e | ret Fail { err: e } ].
+    (write name: "sites.h" folder: folder content: table) ifFail: [ :e | ret Fail { err: e } ].
+    (write name: "plain.s" folder: folder content: (shown stdout)) ifFail: [ :e | ret Fail { err: e } ].
+  ] ifFail: [ :e | ret Fail { err: e } ].
+  a := exec program: "clang"#path args: #( "-O1", "-I", folder, (folder append: "/traced.s"), recorder, "-o", (folder append: "/traced") ) timeout: 10min.
+  b := plain recorder: recorder folder: folder.
+  first := "". second := "". good := true.
+  (runs program: "traced" folder: folder) ifOk: [ :t | first := t ] ifFail: [ :e | good := false. first := (e message) ].
+  (runs program: "plain" folder: folder) ifOk: [ :t | second := t ] ifFail: [ :e | good := false. second := (e message) ].
+  third := "". (working assembly: (shown stdout) heap: heap) ifOk: [ :t | third := t ] ifFail: [ :e | good := false. third := (e message) ].
+  report := cat parts: #( (Text from: sites), " recording sites\n", first, "Search of the stack for secrets that should be gone\n", second, third ).
+  good ifTrue: [ ret Ok { v: report } ].
+  ret Fail { err: (fail message: report) }.
+].
+
+;; Write the verdict into the work folder. What is not a pass ends the run with status 1.
+settle outcome: Result[Text] work: Path -> Text [
+  said := "". good := false.
+  outcome ifOk: [ :t | said := t. good := true ] ifFail: [ :e | said := (e message) ].
+  (Path parse: ((Text from: work) append: "/report.txt")) ifOk: [ :p | done := createFileText path: p content: (said append: "\n") ] ifFail: [ :e | good := false ].
+  ;; A Fail as the answer would leave the status at 0. A program that fails does not.
+  good ifFalse: [ stopped := exec program: "false"#path args: #() ].
+  ret said.
+].
+
+export trace client: Path work: Path tools: Path heap: Text -> Text [
+  ret settle outcome: (check client: client work: work tools: tools heap: heap) work: work.
+].
+
+export stack client: Path work: Path tools: Path heap: Text -> Text [
+  ret settle outcome: (search client: client work: work tools: tools heap: heap) work: work.
+].
+
+;; Only the search of the stack, for a client whose copy of the library has a planted fault.
+searched client: Path work: Path tools: Path heap: Text expect: Text -> Result[Text] [
+  folder := Text from: work. recorder := (Text from: tools) append: "/trace.c".
+  shown := exec program: "oberon"#path args: #( "inspect", (Text from: client), "--asm", "--release", "--heap", heap )
+    timeout: 10min stdoutLimit: 16MiB stderrLimit: 1MiB.
+  (write name: "plain.s" folder: folder content: (shown stdout)) ifFail: [ :e | ret Fail { err: e } ].
+  built := exec program: "clang"#path args: #( "-O1", "-DPLAIN", (folder append: "/plain.s"), recorder, "-o", (folder append: "/plain") ) timeout: 10min.
+  said := "".
+  (runs program: "plain" folder: folder) ifOk: [ :t | said := t ] ifFail: [ :e | said := (e message) ].
+  (said contains: (cat parts: #( "UNEXPECTED  ", expect, " left " ))) ifTrue: [ ret Ok { v: ("Caught, as it must be:\n" append: said) } ].
+  ret Fail { err: (fail message: ("NOT caught:\n" append: said)) }.
+].
+
+export caught client: Path work: Path tools: Path heap: Text expect: Text -> Text [
+  ret settle outcome: (searched client: client work: work tools: tools heap: heap expect: expect) work: work.
+].

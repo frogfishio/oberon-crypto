@@ -1,0 +1,185 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE Check384;
+IMPORT SYSTEM, Bytes, H := Crypto.Core.HMAC384, D := Crypto.Core.SHA384, K := Crypto.HKDF, P := Crypto.Core.PBKDF2, T := Common;
+
+PROCEDURE All(VAR s: D.State; hex: ARRAY OF BYTE);
+VAR digest: D.Digest;
+BEGIN
+  ASSERT(D.Finish(s, digest) = D.Ok); ASSERT(T.Same(digest, hex))   (* fault hkdf-info *)
+END All;
+
+PROCEDURE Fill(VAR a: ARRAY OF BYTE; value: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(a) - 1 DO a[i] := value END END Fill;
+
+(* Keys and data of RFC 4231. *)
+PROCEDURE Published;
+VAR k: H.Key; tag: H.Tag; part: Bytes.Range; long: ARRAY 131 OF BYTE; twenty: ARRAY 20 OF BYTE;
+    fifty: ARRAY 50 OF BYTE; count: ARRAY 25 OF BYTE; i: INTEGER;
+BEGIN
+  Fill(twenty, 0BH); ASSERT(H.LoadKey(k, twenty) = H.Ok); ASSERT(H.Sign(k, "Hi There"::bytes, tag) = H.Ok);
+  ASSERT(T.Same(tag, "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"::bytes));
+  part.start := 0; part.count := 4; ASSERT(H.LoadShortKey(k, "Jefe"::bytes, part) = H.Ok);
+  ASSERT(H.Sign(k, "what do ya want for nothing?"::bytes, tag) = H.Ok);
+  ASSERT(T.Same(tag, "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"::bytes));
+  Fill(twenty, 0AAH); Fill(fifty, 0DDH); ASSERT(H.LoadKey(k, twenty) = H.Ok); ASSERT(H.Sign(k, fifty, tag) = H.Ok);
+  ASSERT(T.Same(tag, "88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27"::bytes));
+  FOR i := 0 TO 24 DO count[i] := i + 1 END;
+  Fill(fifty, 0CDH); ASSERT(H.LoadKey(k, count) = H.Ok); ASSERT(H.Sign(k, fifty, tag) = H.Ok);
+  ASSERT(T.Same(tag, "3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb"::bytes));
+  Fill(long, 0AAH); ASSERT(H.LoadKey(k, long) = H.Ok);
+  ASSERT(H.Sign(k, "Test Using Larger Than Block-Size Key - Hash Key First"::bytes, tag) = H.Ok);
+  ASSERT(T.Same(tag, "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952"::bytes));
+  ASSERT(H.Sign(k, "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."::bytes, tag) = H.Ok);
+  ASSERT(T.Same(tag, "6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e"::bytes))
+END Published;
+
+(* Every key length from 1 and every message length from 0 through 262. The expected value is the
+   digest of all tags in order. *)
+PROCEDURE Lengths;
+VAR k: H.Key; tag: H.Tag; all: D.State; part: Bytes.Range; i: INTEGER;
+BEGIN
+  D.Open(all);
+  FOR i := 1 TO 262 DO
+    part.start := i MOD 5; part.count := i; ASSERT(H.LoadShortKey(k, T.data, part) = H.Ok);
+    part.start := 0; part.count := i*3 MOD 200; ASSERT(H.SignRange(k, T.data, part, tag) = H.Ok);
+    ASSERT(D.Update(all, tag) = D.Ok)
+  END;
+  All(all, "5f6d0d4b159a958da351951bb6ab1e8016416c79785b299e59ef8f93c613524dbf67df998349387c06cb8a68d8c1cb66"::bytes);
+  D.Open(all); part.start := 7; part.count := 32; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
+  FOR i := 0 TO 262 DO
+    part.start := i MOD 7; part.count := i; ASSERT(H.SignRange(k, T.data, part, tag) = H.Ok);
+    ASSERT(H.VerifyRange(k, T.data, part, tag));
+    ASSERT(D.Update(all, tag) = D.Ok)
+  END;
+  All(all, "6f0ecfd4c4272ed31d47cc8f29be56122ec2144d48c03cd81d3855d9303e1f446b599dfa953f2ec500771087e3652a93"::bytes)
+END Lengths;
+
+PROCEDURE Flip(VAR a: ARRAY OF BYTE; bit: INTEGER);
+BEGIN a[bit DIV 8] := ORD(BITS(a[bit DIV 8]) / {bit MOD 8}) END Flip;
+
+(* One changed bit anywhere in the key, the message or the tag. Tags of every other length. *)
+PROCEDURE Changes;
+VAR secret: ARRAY 40 OF BYTE; data: ARRAY 20 OF BYTE; tag: H.Tag; k, other: H.Key; s: H.State; i: INTEGER;
+    short: ARRAY 47 OF BYTE; long: ARRAY 49 OF BYTE; one: ARRAY 1 OF BYTE;
+BEGIN
+  FOR i := 0 TO 39 DO secret[i] := T.data[i] END; FOR i := 0 TO 19 DO data[i] := T.data[50 + i] END;
+  ASSERT(H.LoadKey(k, secret) = H.Ok); ASSERT(H.Sign(k, data, tag) = H.Ok);
+  ASSERT(H.Verify(k, data, tag));
+  FOR i := 0 TO 8*H.Size - 1 DO Flip(tag, i); ASSERT(~H.Verify(k, data, tag)); Flip(tag, i) END;
+  FOR i := 0 TO 159 DO Flip(data, i); ASSERT(~H.Verify(k, data, tag)); Flip(data, i) END;
+  FOR i := 0 TO 319 DO
+    Flip(secret, i); ASSERT(H.LoadKey(other, secret) = H.Ok); ASSERT(~H.Verify(other, data, tag)); Flip(secret, i)
+  END;
+  FOR i := 0 TO LEN(short) - 1 DO short[i] := tag[i] END; FOR i := 0 TO H.Size - 1 DO long[i] := tag[i] END;
+  one[0] := tag[0];
+  ASSERT(~H.Verify(k, data, short)); ASSERT(~H.Verify(k, data, long)); ASSERT(~H.Verify(k, data, one));
+  ASSERT(~H.Verify(k, data, ""::bytes));
+  ASSERT((H.Open(s, k) = H.Ok) & (H.Update(s, data) = H.Ok)); ASSERT(H.FinishVerify(s, tag));
+  ASSERT(~H.FinishVerify(s, tag));
+  ASSERT((H.Open(s, k) = H.Ok) & (H.Update(s, data) = H.Ok)); Flip(tag, 9); ASSERT(~H.FinishVerify(s, tag))
+END Changes;
+
+PROCEDURE Splits;
+VAR k: H.Key; s, fork: H.State; whole, tag: H.Tag; part: Bytes.Range; at: INTEGER;
+BEGIN
+  part.start := 0; part.count := 40; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
+  part.count := 137; ASSERT(H.SignRange(k, T.data, part, whole) = H.Ok);
+  FOR at := 0 TO 137 DO
+    ASSERT(H.Open(s, k) = H.Ok);
+    part.start := 0; part.count := at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok); fork := s;
+    ASSERT(H.Update(fork, "x"::bytes) = H.Ok);
+    part.start := at; part.count := 137 - at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    ASSERT(H.Finish(s, tag) = H.Ok); ASSERT(Bytes.Equal(tag, whole))
+  END
+END Splits;
+
+(* Is every byte of the storage zero? *)
+PROCEDURE Clean(a: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; clean: BOOLEAN;
+BEGIN
+  clean := TRUE; FOR i := 0 TO LEN(a) - 1 DO IF a[i] # 0 THEN clean := FALSE END END;
+  RETURN clean
+END Clean;
+
+PROCEDURE Refusals;
+VAR k, none: H.Key; s: H.State; tag, same: H.Tag; part: Bytes.Range; left: ARRAY SYSTEM.SIZE(H.State) OF BYTE;
+    leftKey: ARRAY SYSTEM.SIZE(H.Key) OF BYTE;
+BEGIN
+  Fill(tag, 85); same := tag;
+  ASSERT(H.Open(s, none) = H.InvalidKey); ASSERT(H.Sign(none, T.data, tag) = H.InvalidKey);
+  ASSERT(~H.Verify(none, T.data, tag));
+  ASSERT(H.Update(s, T.data) = H.Closed); ASSERT(H.Finish(s, tag) = H.Closed); ASSERT(~H.FinishVerify(s, tag));
+  part.start := 0; part.count := 0; ASSERT(H.LoadShortKey(k, T.data, part) = H.InvalidKey);
+  part.count := H.MinKey - 1; ASSERT(H.LoadKeyRange(k, T.data, part) = H.InvalidKey);
+  ASSERT(H.LoadKey(k, "15 bytes long.."::bytes) = H.InvalidKey);
+  part.start := LEN(T.data); part.count := 1; ASSERT(H.LoadKeyRange(k, T.data, part) = H.InvalidRange);
+  part.count := 30; ASSERT(H.LoadShortKey(k, T.data, part) = H.InvalidRange);
+  ASSERT(H.Sign(k, T.data, tag) = H.InvalidKey);
+  part.start := 0; part.count := H.MinKey; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
+  part.start := -1; ASSERT(H.SignRange(k, T.data, part, tag) = H.InvalidRange);
+  ASSERT(~H.VerifyRange(k, T.data, part, tag)); ASSERT(Bytes.Equal(tag, same));
+  (* A finished or wiped state and a wiped key hold nothing. *)
+  ASSERT((H.Open(s, k) = H.Ok) & (H.Update(s, T.data) = H.Ok) & (H.Finish(s, tag) = H.Ok));
+  SYSTEM.COPY(SYSTEM.ADR(left), SYSTEM.ADR(s), LEN(left)); ASSERT(Clean(left));
+  ASSERT((H.Open(s, k) = H.Ok) & (H.Update(s, T.data) = H.Ok)); H.Wipe(s);
+  SYSTEM.COPY(SYSTEM.ADR(left), SYSTEM.ADR(s), LEN(left)); ASSERT(Clean(left));
+  H.WipeKey(k); SYSTEM.COPY(SYSTEM.ADR(leftKey), SYSTEM.ADR(k), LEN(leftKey)); ASSERT(Clean(leftKey));
+  ASSERT(H.Sign(k, T.data, tag) = H.InvalidKey)
+END Refusals;
+
+PROCEDURE Derivations;
+VAR secret: ARRAY 22 OF BYTE; salt: ARRAY 13 OF BYTE; info: ARRAY 10 OF BYTE; i: INTEGER;
+    a: ARRAY 42 OF BYTE; b: ARRAY 48 OF BYTE; c: ARRAY 12240 OF BYTE; d: ARRAY 12241 OF BYTE; e: ARRAY 1 OF BYTE; f: ARRAY 101 OF BYTE;
+    s: D.State; prk: H.Tag; part: Bytes.Range;
+BEGIN
+  (* RFC 5869 test case 1. *)
+  Fill(secret, 0BH); FOR i := 0 TO 12 DO salt[i] := i END; FOR i := 0 TO 9 DO info[i] := 0F0H + i END;
+  ASSERT(K.SHA384(secret, salt, info, a) = K.Ok);
+  ASSERT(T.Same(a, "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5"::bytes));
+  ASSERT(K.SHA384(secret, ""::bytes, ""::bytes, b) = K.Ok);
+  ASSERT(T.Same(b, "c8c96e710f89b0d7990bca68bcdec8cf854062e54c73a7abc743fade9b242daacc1cea5670415b52849c97c4e787c1f2"::bytes));
+  ASSERT(K.SHA384(T.data, T.data, info, e) = K.Ok);
+  ASSERT(T.Same(e, "a4"::bytes));
+  ASSERT(K.SHA384(secret, salt, info, c) = K.Ok); D.Open(s); ASSERT(D.Update(s, c) = D.Ok);
+  All(s, "9da5d498b6e1e3aca885727547c9438cf8b4fc001a96c8157cc81045a93705e54904bf243c76f7fe33c49bc2d02ed633"::bytes);
+  ASSERT(K.Extract384(secret, salt, prk) = K.Ok); ASSERT(K.Expand384(prk, info, d) = K.TooLarge); ASSERT(Clean(d));
+  ASSERT(K.SHA384(secret, salt, info, d) = K.TooLarge); ASSERT(Clean(d));
+  Fill(b, 9); ASSERT(K.SHA384(""::bytes, salt, info, b) = K.InvalidKey); ASSERT(b[0] = 9);
+  (* PBKDF2: the passwords and salts of RFC 6070, then longer than a block. *)
+  ASSERT(P.SHA384("password"::bytes, "salt"::bytes, 1, b) = P.Ok);
+  ASSERT(T.Same(b, "c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676b38fc800cc53ddb642f5c74442e62be4"::bytes));
+  ASSERT(P.SHA384("password"::bytes, "salt"::bytes, 2, f) = P.Ok);
+  ASSERT(T.Same(f, "54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c806ad1bbf43ebdc9d047904bf7ceafe1ebeeba01a91d12a600a7606046edeaaae8d02e87146e3fc7f2fda3596dbbe6112ad599912e5"::bytes));
+  ASSERT(P.SHA384("passwordPASSWORDpassword"::bytes, "saltSALTsaltSALTsaltSALTsaltSALTsalt"::bytes, 4096, a) = P.Ok);
+  ASSERT(T.Same(a, "819143ad66df9a552559b9e131c52ae6c5c1b0eed18f4d283b8c5c9eaeb92b392c147cc2d2869d58ffe2"::bytes));
+  ASSERT(P.SHA384(T.data, ""::bytes, 3, e) = P.Ok);
+  ASSERT(T.Same(e, "43"::bytes));
+  (* Salts inside an array: none, one byte, one that fills a block with the counter, longer than a block, and up to the end. *)
+  part.start := 3; part.count := 0; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "cebcff2f90a1d1b586d0667191f3ba1217866acc88ab8d7c74149a3113925cf12a793a08fd743347dccdb0eabdd6db0f"::bytes));   (* fault pbkdf2-salt *)
+  part.start := 512; part.count := 0; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "cebcff2f90a1d1b586d0667191f3ba1217866acc88ab8d7c74149a3113925cf12a793a08fd743347dccdb0eabdd6db0f"::bytes));
+  part.start := 7; part.count := 1; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "1b29ac810b16e2cfc83ee095ac08857205f3b45d7e70968a16f1cf93c73a914ca51328686c6808e5d41ff68904c75bc7"::bytes));
+  part.start := 5; part.count := 115; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "30cefa34e531d08a56639c65c0804b0ee863c469bb280c82731419cd12db258e223343cf07d9bceb3a4e9439fd290a92"::bytes));
+  part.start := 5; part.count := 116; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "6b5e917e02ef7f725d29a2b84f5c2d6e47c69e93357fac9f12ce84238d8ba264e8b10cf97f8ae722dd13fa95767f9832"::bytes));
+  part.start := 9; part.count := 129; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "88be1daec3b643550049d81524050c9f979fbc6806baf05fa4cb2b2b3cce920bc815e133dd02331be5b31b568b6034c8"::bytes));
+  part.start := 253; part.count := 259; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "0cae5566a6f1880025a5b5b4d185db1186e8b71c0304d03227741ffd0c99eb385d5a29ce592ed44fff04a6569d9e8063"::bytes));
+  part.start := 0; part.count := 512; ASSERT(P.SHA384Range(secret, T.data, part, 2, b) = P.Ok);
+  ASSERT(T.Same(b, "bb45c485e9ee0cc41d226d774d86b5c9fe1329113b8965269753e598adbe8d5e0e510a5bd79bff31bca9c8c7d0af2984"::bytes));
+  Fill(b, 9); part.start := 500; part.count := 13; ASSERT(P.SHA384Range(secret, T.data, part, 1, b) = P.InvalidRange);
+  part.start := -1; part.count := 1; ASSERT(P.SHA384Range(secret, T.data, part, 1, b) = P.InvalidRange);
+  part.start := 0; part.count := -1; ASSERT(P.SHA384Range(secret, T.data, part, 1, b) = P.InvalidRange);
+  ASSERT(P.SHA384(""::bytes, salt, 1, b) = P.InvalidKey); ASSERT(P.SHA384(secret, salt, 0, b) = P.InvalidRange);
+  ASSERT(P.SHA384(secret, salt, P.MaxIterations + 1, b) = P.TooLarge);
+  FOR i := 0 TO 48 - 1 DO ASSERT(b[i] = 9) END
+END Derivations;
+
+PROCEDURE Run*;
+BEGIN Published; Lengths; Changes; Splits; Refusals; Derivations END Run;
+END Check384.

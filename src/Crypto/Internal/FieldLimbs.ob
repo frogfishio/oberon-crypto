@@ -1,0 +1,148 @@
+MODULE Crypto.Internal.FieldLimbs;
+
+(* Private to this package. Numbers as limbs of 32 bits, the lowest first, each held in one
+   INTEGER as 0 through 2^32 - 1. The number of limbs n is public. The time and the memory
+   accesses of every procedure here depend on n only, never on the numbers:
+   no IF, WHILE, &, OR or index looks at a limb, and the arithmetic cannot trap because
+   it is the modular arithmetic of SYSTEM. docs/PUBLIC-KEY.md tells how to check the machine code. *)
+IMPORT SYSTEM;
+
+CONST Mask* = 4294967295;
+
+PROCEDURE Add*(a, b: INTEGER): INTEGER;
+BEGIN
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.ADD64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Add;
+
+PROCEDURE Sub*(a, b: INTEGER): INTEGER;
+BEGIN
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.SUB64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Sub;
+
+PROCEDURE Mul*(a, b: INTEGER): INTEGER;
+BEGIN
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.MUL64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Mul;
+
+PROCEDURE And*(a, b: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(a) * BITS(b)) END And;
+
+PROCEDURE Or*(a, b: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(a) + BITS(b)) END Or;
+
+PROCEDURE Xor*(a, b: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(a) / BITS(b)) END Xor;
+
+(* The upper half of an unsigned word. *)
+PROCEDURE High*(a: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(ASR(a, 32)) * {0..31}) END High;
+
+(* 1 when value is 0, otherwise 0. Value is 0 through 2^63 - 1. *)
+PROCEDURE Zero*(value: INTEGER): INTEGER;
+BEGIN RETURN And(ASR(Sub(value, 1), 63), 1) END Zero;
+
+(* r := a when bit is 1, r := b when it is 0. *)
+PROCEDURE Choose*(bit, n: INTEGER; a, b: ARRAY OF INTEGER; VAR r: ARRAY OF INTEGER);
+VAR mask, i: INTEGER;
+BEGIN
+  mask := Sub(0, bit);
+  FOR i := 0 TO n - 1 DO
+    r[i] := ORD(BITS(b[i]) / (BITS(mask) * (BITS(a[i]) / BITS(b[i]))))
+  END
+END Choose;
+
+(* 1 when every limb is 0, otherwise 0. *)
+PROCEDURE IsZero*(n: INTEGER; a: ARRAY OF INTEGER): INTEGER;
+VAR all, i: INTEGER;
+BEGIN
+  all := 0;
+  FOR i := 0 TO n - 1 DO all := Or(all, a[i]) END;
+  RETURN Zero(all)
+END IsZero;
+
+(* 1 when a < b, otherwise 0. *)
+PROCEDURE Less*(n: INTEGER; a, b: ARRAY OF INTEGER): INTEGER;
+VAR carry, i: INTEGER;
+BEGIN
+  carry := 0;
+  FOR i := 0 TO n - 1 DO carry := ASR(Add(Sub(a[i], b[i]), carry), 32) END;
+  RETURN And(carry, 1)
+END Less;
+
+(* Each of the next three finds the final carry first, 0 or -1, and then computes the result
+   once with m or 0 according to it. So r may be the same array as a or b. Carries are signed. *)
+
+(* r := (top * 2^(32n) + a) mod m, for a value below 2m. *)
+PROCEDURE Reduce*(n, top: INTEGER; a, m: ARRAY OF INTEGER; VAR r: ARRAY OF INTEGER);
+VAR carry, keep, i, x: INTEGER;
+BEGIN
+  carry := 0;
+  FOR i := 0 TO n - 1 DO carry := ASR(Add(Sub(a[i], m[i]), carry), 32) END;
+  keep := ASR(Add(top, carry), 63); carry := 0;
+  FOR i := 0 TO n - 1 DO
+    x := Add(Sub(a[i], ORD(BITS(m[i]) - BITS(keep))), carry);
+    r[i] := And(x, Mask); carry := ASR(x, 32)
+  END
+END Reduce;
+
+(* r := (a + b) mod m, for a and b below m. *)
+PROCEDURE AddMod*(n: INTEGER; a, b, m: ARRAY OF INTEGER; VAR r: ARRAY OF INTEGER);
+VAR carry, keep, i, x: INTEGER;
+BEGIN
+  carry := 0;
+  FOR i := 0 TO n - 1 DO carry := ASR(Add(Sub(Add(a[i], b[i]), m[i]), carry), 32) END;
+  keep := ASR(carry, 63); carry := 0;
+  FOR i := 0 TO n - 1 DO
+    x := Add(Sub(Add(a[i], b[i]), ORD(BITS(m[i]) - BITS(keep))), carry);
+    r[i] := And(x, Mask); carry := ASR(x, 32)
+  END
+END AddMod;
+
+(* r := (a - b) mod m, for a and b below m. *)
+PROCEDURE SubMod*(n: INTEGER; a, b, m: ARRAY OF INTEGER; VAR r: ARRAY OF INTEGER);
+VAR carry, wrap, i, x: INTEGER;
+BEGIN
+  carry := 0;
+  FOR i := 0 TO n - 1 DO carry := ASR(Add(Sub(a[i], b[i]), carry), 32) END;
+  wrap := carry; carry := 0;
+  FOR i := 0 TO n - 1 DO
+    x := Add(Add(Sub(a[i], b[i]), And(m[i], wrap)), carry);
+    r[i] := And(x, Mask); carry := ASR(x, 32)
+  END
+END SubMod;
+
+(* -1/m mod 2^32 for an odd lowest limb m. Each step doubles the number of right bits. *)
+PROCEDURE Inverse*(m: INTEGER): INTEGER;
+VAR x, i: INTEGER;
+BEGIN
+  x := 1;
+  FOR i := 1 TO 5 DO x := And(Mul(x, Sub(2, Mul(m, x))), Mask) END; (* LIMITS.md#work-space *)
+  RETURN And(Sub(0, x), Mask)
+END Inverse;
+
+(* Montgomery's product r := a * b / 2^(32n) mod m. Here m is odd, k = Inverse(m[0]),
+   b < m and a < 2^(32n). Then the sum before Reduce is below 2m.
+   t is scratch of n + 2 limbs. r may be the same array as a or b.
+   No step overflows: (2^32-1) + (2^32-1)^2 + (2^32-1) = 2^64 - 1. *)
+PROCEDURE Montgomery*(n: INTEGER; a, b, m: ARRAY OF INTEGER; k: INTEGER; VAR t, r: ARRAY OF INTEGER);
+VAR i, j, x, q, carry: INTEGER;
+BEGIN
+  FOR i := 0 TO n + 1 DO t[i] := 0 END;
+  FOR i := 0 TO n - 1 DO
+    carry := 0;
+    FOR j := 0 TO n - 1 DO
+      x := Add(Add(t[j], Mul(a[i], b[j])), carry);
+      t[j] := And(x, Mask); carry := High(x)
+    END;
+    x := Add(t[n], carry); t[n] := And(x, Mask); t[n+1] := High(x);
+    q := And(Mul(t[0], k), Mask);
+    carry := High(Add(t[0], Mul(q, m[0])));
+    FOR j := 1 TO n - 1 DO
+      x := Add(Add(t[j], Mul(q, m[j])), carry);
+      t[j-1] := And(x, Mask); carry := High(x)
+    END;
+    x := Add(t[n], carry); t[n-1] := And(x, Mask); t[n] := Add(t[n+1], High(x))
+  END;
+  Reduce(n, t[n], t, m, r)
+END Montgomery;
+END Crypto.Internal.FieldLimbs.

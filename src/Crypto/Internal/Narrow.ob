@@ -1,0 +1,120 @@
+MODULE Crypto.Internal.Narrow;
+
+(* Private to this package. The 32-bit half of FIPS 180-4, shared by SHA-224 and SHA-256.
+   No branch or index depends on the message, so secrets may pass through it. *)
+IMPORT SYSTEM, Bytes, C := Crypto.Core, I := Crypto.Internal.Input, W := Crypto.Internal.Words;
+
+CONST
+  MaxBytes* = 2305843009213693951; (* LIMITS.md#sha-2 *)
+  Rounds = """
+    428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5
+    d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174
+    e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da
+    983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967
+    27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85
+    a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070
+    19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3
+    748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2
+    """::bytes;
+  Start224 = """
+    c1059ed8 367cd507 3070dd17 f70e5939 ffc00b31 68581511 64f98fa7 befa4fa4
+    """::bytes;
+  Start256 = """
+    6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19
+    """::bytes;
+
+TYPE
+  Words = ARRAY 8 OF INTEGER; (* LIMITS.md#sha-2 *)
+  (* The first field is the number of message bytes so far. The last length MOD 64 of
+     them wait in block. w is scratch, kept here so that Wipe reaches it. A zeroed state is closed. *)
+  State* = RECORD
+    length, open: INTEGER;
+    h: Words;
+    block: ARRAY 64 OF BYTE; (* LIMITS.md#sha-2 *)
+    w: ARRAY 64 OF INTEGER (* LIMITS.md#sha-2 *)
+  END;
+
+VAR
+  (* All zero, for wiping. The FILL after the assignment is a call the compiler cannot see into, so the assignment
+     stays. SYSTEM.WIPE takes only bytes. *)
+  empty: State;
+  (* Written once by the module body. *)
+  k: ARRAY 64 OF INTEGER; start224, start256: Words; (* LIMITS.md#sha-2 *)
+
+PROCEDURE Compress(VAR s: State);
+VAR i, t1, t2, a, b, c, d, e, f, g, h: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO (* LIMITS.md#sha-2 *)
+    s.w[i] := ((s.block[4*i]*256 + s.block[4*i + 1])*256 + s.block[4*i + 2])*256 + s.block[4*i + 3]
+  END;
+  FOR i := 16 TO 63 DO (* LIMITS.md#sha-2 *)
+    t1 := s.w[i-15]; t1 := W.Xor(W.Xor(SYSTEM.ROR32(t1, 7), SYSTEM.ROR32(t1, 18)), ASR(t1, 3));
+    t2 := s.w[i-2]; t2 := W.Xor(W.Xor(SYSTEM.ROR32(t2, 17), SYSTEM.ROR32(t2, 19)), ASR(t2, 10));
+    s.w[i] := SYSTEM.ADD32(SYSTEM.ADD32(s.w[i-16], t1), SYSTEM.ADD32(s.w[i-7], t2))
+  END;
+  a := s.h[0]; b := s.h[1]; c := s.h[2]; d := s.h[3];
+  e := s.h[4]; f := s.h[5]; g := s.h[6]; h := s.h[7];
+  FOR i := 0 TO 63 DO (* LIMITS.md#sha-2 *)
+    t1 := W.Xor(W.Xor(SYSTEM.ROR32(e, 6), SYSTEM.ROR32(e, 11)), SYSTEM.ROR32(e, 25));
+    t1 := SYSTEM.ADD32(SYSTEM.ADD32(h, t1), W.Xor(W.And(e, f), W.NotAnd(e, g)));
+    t1 := SYSTEM.ADD32(t1, SYSTEM.ADD32(k[i], s.w[i]));
+    t2 := W.Xor(W.Xor(SYSTEM.ROR32(a, 2), SYSTEM.ROR32(a, 13)), SYSTEM.ROR32(a, 22));
+    t2 := SYSTEM.ADD32(t2, W.Xor(W.Xor(W.And(a, b), W.And(a, c)), W.And(b, c)));
+    h := g; g := f; f := e; e := SYSTEM.ADD32(d, t1);
+    d := c; c := b; b := a; a := SYSTEM.ADD32(t1, t2)
+  END;
+  s.h[0] := SYSTEM.ADD32(s.h[0], a); s.h[1] := SYSTEM.ADD32(s.h[1], b);
+  s.h[2] := SYSTEM.ADD32(s.h[2], c); s.h[3] := SYSTEM.ADD32(s.h[3], d);
+  s.h[4] := SYSTEM.ADD32(s.h[4], e); s.h[5] := SYSTEM.ADD32(s.h[5], f);
+  s.h[6] := SYSTEM.ADD32(s.h[6], g); s.h[7] := SYSTEM.ADD32(s.h[7], h)
+END Compress;
+
+(* The digest size, 28 or 32, selects the algorithm. *)
+PROCEDURE Open*(VAR s: State; size: INTEGER);
+BEGIN
+  s.length := 0; s.open := 1;
+  IF size = 28 THEN s.h := start224 ELSE s.h := start256 END
+END Open;
+
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status, used, i: INTEGER;
+BEGIN
+  status := I.Check(s.open = 1, s.length, MaxBytes, LEN(data), part);
+  IF status = C.Ok THEN
+    used := s.length MOD 64;
+    FOR i := part.start TO part.start + part.count - 1 DO
+      s.block[used] := data[i]; INC(used);
+      IF used = 64 THEN Compress(s); used := 0 END
+    END;
+    INC(s.length, part.count)
+  END;
+  RETURN status
+END Update;
+
+(* Pad with 80H, zeros and the bit count, then close the state. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: ARRAY OF BYTE): INTEGER;
+VAR status, used, bits, i: INTEGER;
+BEGIN
+  IF s.open # 1 THEN status := C.Closed
+  ELSE
+    used := s.length MOD 64; bits := LSL(s.length, 3);
+    s.block[used] := 128; INC(used);
+    IF used > 56 THEN (* LIMITS.md#sha-2 *)
+      WHILE used < 64 DO s.block[used] := 0; INC(used) END; (* LIMITS.md#sha-2 *)
+      Compress(s); used := 0
+    END;
+    WHILE used < 56 DO s.block[used] := 0; INC(used) END; (* LIMITS.md#sha-2 *)
+    FOR i := 0 TO 7 DO s.block[56 + i] := ASR(bits, 56 - 8*i) MOD 256 END; (* LIMITS.md#sha-2 *)
+    Compress(s);
+    FOR i := 0 TO LEN(digest) - 1 DO digest[i] := ASR(s.h[i DIV 4], 24 - 8*(i MOD 4)) MOD 256 END;
+    s.open := 0; status := C.Ok
+  END;
+  RETURN status
+END Finish;
+
+PROCEDURE Wipe*(VAR s: State);
+BEGIN SYSTEM.WIPE(s.block); s := empty; SYSTEM.FILL(SYSTEM.ADR(s), 0, 1) END Wipe;
+
+BEGIN
+  W.Load(Rounds, 8, k); W.Load(Start224, 8, start224); W.Load(Start256, 8, start256)
+END Crypto.Internal.Narrow.

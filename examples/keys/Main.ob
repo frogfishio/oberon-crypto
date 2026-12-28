@@ -1,0 +1,38 @@
+MODULE Main;
+(* Give a public key away as a file, and check a signature with that file. OpenSSL reads and writes the same files. *)
+IMPORT Crypto, Crypto.Ed25519, Crypto.Keys, IO, IO.Files, IO.Console;
+
+CONST Name = "public.pem";
+
+(* The one who signs. *)
+PROCEDURE Sign(VAR signature: BYTES): INTEGER;
+VAR key: Ed25519.PrivateKey; public: Ed25519.PublicKey; file: STRING; report: Files.Report; status: INTEGER;
+BEGIN
+  status := Ed25519.Generate(key);
+  IF status = Ed25519.Ok THEN status := Ed25519.PublicOf(key, public) END;
+  IF status = Ed25519.Ok THEN status := Ed25519.SignText(key, "Pay Ada 5 coins", signature) END;
+  Ed25519.Wipe(key);
+  IF status = Ed25519.Ok THEN status := Keys.WriteEd25519Text(public, file) END;
+  IF status = Keys.Ok THEN ASSERT(Files.WriteText(Name, file, report) = IO.Ok) END;
+  RETURN status
+END Sign;
+
+(* The one who checks has the file, the message and the signature. *)
+PROCEDURE Check(signature: BYTES): INTEGER;
+VAR public: Ed25519.PublicKey; file: STRING; report: Files.Report; status: INTEGER;
+BEGIN
+  ASSERT(Files.ReadText(Name, Keys.MaxBytes, file, report) = IO.Ok);
+  status := Keys.ReadEd25519Text(file, public);
+  IF status = Keys.Ok THEN status := Ed25519.VerifyText(public, "Pay Ada 5 coins", signature) END;
+  RETURN status
+END Check;
+
+PROCEDURE main(): INTEGER;
+VAR signature: BYTES; status: INTEGER;
+BEGIN
+  status := Sign(signature);
+  IF status = Ed25519.Ok THEN status := Check(signature) END;
+  ASSERT(Console.PrintLine(Crypto.Describe(status)) = IO.Ok);
+  RETURN status
+END main;
+END Main.

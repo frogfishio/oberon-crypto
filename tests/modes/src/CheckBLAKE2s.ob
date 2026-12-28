@@ -1,0 +1,97 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE CheckBLAKE2s;
+IMPORT SYSTEM, Bytes, D := Crypto.Core.SHA256, T := Common, H := Crypto.Core.BLAKE2s;
+
+VAR key: ARRAY 32 OF BYTE;
+
+PROCEDURE All(VAR s: D.State; hex: ARRAY OF BYTE);
+VAR digest: D.Digest;
+BEGIN
+  ASSERT(D.Finish(s, digest) = D.Ok); ASSERT(T.Same(digest, hex))   (* fault blake2-count *)
+END All;
+
+PROCEDURE Add(VAR s: D.State; data: ARRAY OF BYTE; count: INTEGER);
+VAR part: Bytes.Range;
+BEGIN part.start := 0; part.count := count; ASSERT(D.UpdateRange(s, data, part) = D.Ok) END Add;
+
+(* The tag of size bytes for the first count message bytes with a key of LEN(k) bytes. *)
+PROCEDURE Mac(k: ARRAY OF BYTE; size, count: INTEGER; VAR o: ARRAY OF BYTE);
+VAR s: H.State; part: Bytes.Range;
+BEGIN
+  ASSERT(H.OpenKeyed(s, k, size) = H.Ok);
+  part.start := 0; part.count := count; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishTo(s, o) = H.Ok)
+END Mac;
+
+(* Message lengths through 131, key sizes and digest sizes. *)
+PROCEDURE Lengths;
+VAR all: D.State; full: H.Digest; s: H.State; part: Bytes.Range; i: INTEGER;
+    k1: ARRAY 1 OF BYTE;
+    k2: ARRAY 2 OF BYTE;
+    k16: ARRAY 16 OF BYTE;
+    k31: ARRAY 31 OF BYTE;
+    o1: ARRAY 1 OF BYTE;
+    o2: ARRAY 2 OF BYTE;
+    o16: ARRAY 16 OF BYTE;
+    o31: ARRAY 31 OF BYTE;
+BEGIN
+  D.Open(all);
+  FOR i := 0 TO 131 DO Mac(key, 32, i, full); Add(all, full, 32) END;
+  All(all, "2d6845360195a02432a57e8531d017a0a0d065c272f06335aa485803ca548e62"::bytes);
+  FOR i := 0 TO 0 DO k1[i] := T.data[i] END;
+  Mac(k1, 32, 200, full); ASSERT(T.Same(full, "89423220dc623d4f939c52d65d086f16de7a56b44c007417868f78f03a52b670"::bytes));
+  Mac(key, 1, 200, o1); ASSERT(T.Same(o1, "8a"::bytes));
+  part.start := 0; part.count := 64; ASSERT(H.OpenSize(s, 1) = H.Ok); ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishTo(s, o1) = H.Ok); ASSERT(T.Same(o1, "13"::bytes));
+  FOR i := 0 TO 1 DO k2[i] := T.data[i] END;
+  Mac(k2, 32, 200, full); ASSERT(T.Same(full, "e4876cc0d05e29fff0ddd248c45355ee679908bbf62c584d38e6a03148b1b3f6"::bytes));
+  Mac(key, 2, 200, o2); ASSERT(T.Same(o2, "192a"::bytes));
+  part.start := 0; part.count := 64; ASSERT(H.OpenSize(s, 2) = H.Ok); ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishTo(s, o2) = H.Ok); ASSERT(T.Same(o2, "0753"::bytes));
+  FOR i := 0 TO 15 DO k16[i] := T.data[i] END;
+  Mac(k16, 32, 200, full); ASSERT(T.Same(full, "e239e8fb83a7dd5935cfa318a1072d6ac0ed50d06018843dec116a6b86f3cfe0"::bytes));
+  Mac(key, 16, 200, o16); ASSERT(T.Same(o16, "73b1d90db18f6b67a4343569efa63028"::bytes));
+  part.start := 0; part.count := 64; ASSERT(H.OpenSize(s, 16) = H.Ok); ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishTo(s, o16) = H.Ok); ASSERT(T.Same(o16, "1d8710a3e1a5f93528e108c3bf2046ff"::bytes));
+  FOR i := 0 TO 30 DO k31[i] := T.data[i] END;
+  Mac(k31, 32, 200, full); ASSERT(T.Same(full, "33494e452e9055169bf504f5122b87928270ef9e3337f5442f844f7cf2ec9f5f"::bytes));
+  Mac(key, 31, 200, o31); ASSERT(T.Same(o31, "227658f91f481f77cc196266520de2f52134a1c0c5b27e5998ee0aa040c5d6"::bytes));
+  part.start := 0; part.count := 64; ASSERT(H.OpenSize(s, 31) = H.Ok); ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+  ASSERT(H.FinishTo(s, o31) = H.Ok); ASSERT(T.Same(o31, "d7918127d1ad423006be333105065519d25289d28e2d95af67d8a760f4573b"::bytes));
+  ASSERT(H.OpenSize(s, 32) = H.Ok); ASSERT(H.Finish(s, full) = H.Ok); ASSERT(T.Same(full, "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9"::bytes))
+END Lengths;
+
+PROCEDURE Splits;
+VAR s: H.State; part: Bytes.Range; whole, o: H.Digest; at: INTEGER;
+BEGIN
+  Mac(key, 32, 73, whole);
+  FOR at := 0 TO 73 DO
+    ASSERT(H.OpenKeyed(s, key, 32) = H.Ok); part.start := 0; part.count := at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    part.start := at; part.count := 73 - at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    ASSERT(H.Finish(s, o) = H.Ok); ASSERT(Bytes.Equal(o, whole))
+  END
+END Splits;
+
+PROCEDURE Refusals;
+VAR s: H.State; long: ARRAY 33 OF BYTE; o: H.Digest; short: ARRAY 5 OF BYTE; none: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(H.OpenKeyed(s, none, 32) = H.InvalidKey); none[31] := 128; ASSERT(H.OpenKeyed(s, none, 32) = H.Ok); H.Wipe(s); (* BLAKE2s, a key of all zero *)
+  FOR i := 0 TO LEN(long) - 1 DO long[i] := 1 END;
+  ASSERT(H.OpenKeyed(s, ""::bytes, 32) = H.InvalidKey); ASSERT(H.OpenKeyed(s, long, 32) = H.InvalidKey);
+  ASSERT(H.OpenKeyed(s, key, 0) = H.InvalidRange); ASSERT(H.OpenKeyed(s, key, 33) = H.InvalidRange);
+  ASSERT(H.OpenSize(s, 0) = H.InvalidRange); ASSERT(H.OpenSize(s, 33) = H.InvalidRange);
+  ASSERT(H.Finish(s, o) = H.Closed);
+  FOR i := 0 TO H.Size - 1 DO o[i] := 85 END;
+  ASSERT(H.OpenSize(s, 5) = H.Ok); ASSERT(H.Finish(s, o) = H.InvalidRange);
+  FOR i := 0 TO H.Size - 1 DO ASSERT(o[i] = 85) END;
+  ASSERT(H.FinishTo(s, short) = H.Ok); ASSERT(T.Same(short, "0c58705f4f"::bytes));
+  ASSERT(H.FinishTo(s, short) = H.Closed)
+END Refusals;
+
+PROCEDURE Run*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO key[i] := T.data[100 + i] END;
+  Lengths; Splits; Refusals
+END Run;
+END CheckBLAKE2s.

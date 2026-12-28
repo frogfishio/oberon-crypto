@@ -1,0 +1,38 @@
+MODULE Main;
+(* Which signatures on P-256 are accepted and which are not. Cases.ob of public-ecdsa-rules256 names the rows. *)
+IMPORT Bytes, E := Crypto.Core.ECDSA, T := Vectors, Cases;
+
+VAR turn: INTEGER;
+
+(* The signature is count bytes of its array, at the front or in every fifth call at the end. *)
+PROCEDURE Verify(key: E.PublicKey; digest, signature: ARRAY OF BYTE; count, format: INTEGER): INTEGER;
+VAR part: Bytes.Range; moved: ARRAY 128 OF BYTE; i, status: INTEGER;
+BEGIN
+  part.start := 0; part.count := count; INC(turn);
+  IF turn MOD 5 # 0 THEN status := E.VerifyRange(key, digest, signature, part, format)
+  ELSE
+    part.start := 128 - count; FOR i := 0 TO count - 1 DO moved[part.start + i] := signature[i] END;
+    status := E.VerifyRange(key, digest, moved, part, format)
+  END;
+  RETURN status
+END Verify;
+
+PROCEDURE main(): INTEGER;
+VAR code, format: ARRAY 1 OF BYTE; point: ARRAY 65 OF BYTE; digest: ARRAY 64 OF BYTE; short: ARRAY 32 OF BYTE; medium: ARRAY 48 OF BYTE;
+    signature: ARRAY 128 OF BYTE; key: E.PublicKey; at, hash, count, i, status, accepted, refused: INTEGER;
+BEGIN
+  at := 0; accepted := 0; refused := 0;
+  WHILE T.Next(Cases.rules, at, code, count) DO
+    T.Take(Cases.rules, at, format); T.Take(Cases.rules, at, point); ASSERT(T.Next(Cases.rules, at, digest, hash));
+    ASSERT(T.Next(Cases.rules, at, signature, count)); ASSERT(E.ImportPublic(point, key) = E.Ok);
+    IF hash = 32 THEN
+      FOR i := 0 TO 31 DO short[i] := digest[i] END; status := Verify(key, short, signature, count, format[0])
+    ELSIF hash = 48 THEN
+      FOR i := 0 TO 47 DO medium[i] := digest[i] END; status := Verify(key, medium, signature, count, format[0])
+    ELSE ASSERT(hash = 64); status := Verify(key, digest, signature, count, format[0]) END;
+    IF code[0] = 0 THEN ASSERT(status = E.Ok); INC(accepted) ELSE ASSERT(status = E.NotAuthentic); INC(refused) END
+  END;
+  ASSERT((accepted = 32) & (refused = 152));
+  RETURN 0
+END main;
+END Main.

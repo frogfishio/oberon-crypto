@@ -1,0 +1,11 @@
+(* tests/tools/oracle makes these values again with OpenSSL. The other tables are in public-ed25519. *)
+MODULE Cases;
+
+CONST
+  (* SHA-256 of public keys and signatures of seeded messages, equal to those of OpenSSL. *)
+  seeded* = """
+    1cd7786340b8ce73871c7ba78d6bd14080277e92b09eddb40f4218e9b5620d2b
+    """::bytes;
+  (* The lengths of those messages, two bytes each. *)
+  lengths* = "\0\0\0\u{1}\0\u{1f}\0\u{20}\0\u{21}\0\u{2f}\0\u{30}\0\u{3f}\0\u{40}\0\u{4f}\0\u{50}\0\u{5f}\0\u{60}\0\u{6f}\0\u{70}\0\u{7f}\u{1}\0\u{1}\u{1}\u{1}\u{2f}\u{1}\u{30}\u{1}\u{6f}\u{1}\u{70}\u{1}\u{7f}\u{2}\0\u{2}\u{2c}\u{7}\u{7f}\u{8}\0\u{8}\u{1}\u{10}\0\u{17}\u{38}"::bytes;
+END Cases.

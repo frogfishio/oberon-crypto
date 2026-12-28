@@ -1,0 +1,327 @@
+(** BLAKE3 with its keyed and key derivation modes. The heap-free core of Crypto.BLAKE3.
+   No branch or index depends on the key or the message, so secrets may pass through it.
+   The README tells under "How it is checked" what this does not promise. *)
+MODULE Crypto.Core.BLAKE3;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, I := Crypto.Internal.Input, W := Crypto.Internal.Words, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = 32; (* LIMITS.md#blake3 *)
+  (** The longest message, in bytes. *)
+  MaxBytes* = 9223372036854775807; (* LIMITS.md#blake3 *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  Start = """
+    6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19
+    """::bytes;
+  (* The word order of the next round: 2 6 3 10 7 0 4 13 1 11 12 5 9 14 15 8. *)
+  Order = "\u{2}\u{6}\u{3}\u{A}\u{7}\u{0}\u{4}\u{D}\u{1}\u{B}\u{C}\u{5}\u{9}\u{E}\u{F}\u{8}"::bytes;
+  ChunkStart = 1; ChunkEnd = 2; Parent = 4; Root = 8; Keyed = 16; Context = 32; Material = 64;
+  (* 2^63 - 1 bytes are fewer than 2^53 chunks, so at most 53 subtrees wait. *)
+  Depth = 53; (* LIMITS.md#work-space *)
+
+TYPE
+  (** The full digest. It is public. To compare one that depends on a secret, use Crypto.Core.Equal.Same. *)
+  Digest* = ARRAY Size OF BYTE;
+  Chain = ARRAY 8 OF UINT32; (* LIMITS.md#blake3 *)
+  Words = ARRAY 16 OF INTEGER; (* LIMITS.md#blake3 *)
+  (* One pending compression: the inputs that can still become the root. *)
+  Node = RECORD
+    chain: Chain; block: ARRAY 64 OF BYTE; (* LIMITS.md#blake3 *)
+    used, counter, flags: INTEGER
+  END;
+  (* The first field is the number of message bytes so far. node holds the last block of the
+     current chunk, stack the finished subtrees left of it. A zeroed state is closed. *)
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = RECORD
+    length, open, blocks, depth: INTEGER;
+    node: Node;
+    stack: ARRAY Depth OF Chain;
+    key: Chain; mode: INTEGER;
+    (* Scratch, kept here so that Wipe reaches it. *)
+    parent: Node; right: Chain;
+    m, old, v: Words
+  END;
+
+VAR
+  (* All zero, for wiping. The FILL after the assignment is a call the compiler cannot see into, so the assignment
+     stays. SYSTEM.WIPE takes only bytes. *)
+  empty: State;
+  (* Written once by the module body. *)
+  start: ARRAY 8 OF INTEGER; (* LIMITS.md#blake3 *)
+
+PROCEDURE G(VAR v: Words; a, b, c, d, x, y: INTEGER);
+BEGIN
+  v[a] := SYSTEM.ADD32(v[a] + v[b], x); v[d] := SYSTEM.ROR32(W.Xor(v[d], v[a]), 16);
+  v[c] := SYSTEM.ADD32(v[c], v[d]); v[b] := SYSTEM.ROR32(W.Xor(v[b], v[c]), 12);
+  v[a] := SYSTEM.ADD32(v[a] + v[b], y); v[d] := SYSTEM.ROR32(W.Xor(v[d], v[a]), 8);
+  v[c] := SYSTEM.ADD32(v[c], v[d]); v[b] := SYSTEM.ROR32(W.Xor(v[b], v[c]), 7)
+END G;
+
+(* Compress the last block, or the join of two subtrees. The first eight words of s.v are the
+   chaining value. *)
+PROCEDURE Compress(VAR s: State; n: Node; counter, flags: INTEGER);
+VAR i, round: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO (* LIMITS.md#blake3 *)
+    s.m[i] := ((n.block[4*i + 3]*256 + n.block[4*i + 2])*256 + n.block[4*i + 1])*256 + n.block[4*i]
+  END;
+  FOR i := 0 TO 7 DO s.v[i] := n.chain[i] END; (* LIMITS.md#blake3 *)
+  FOR i := 0 TO 3 DO s.v[8 + i] := start[i] END; (* LIMITS.md#blake3 *)
+  s.v[12] := counter MOD 100000000H; s.v[13] := counter DIV 100000000H;
+  s.v[14] := n.used; s.v[15] := flags + s.mode;
+  FOR round := 1 TO 7 DO (* LIMITS.md#blake3 *)
+    G(s.v, 0, 4, 8, 12, s.m[0], s.m[1]); G(s.v, 1, 5, 9, 13, s.m[2], s.m[3]);
+    G(s.v, 2, 6, 10, 14, s.m[4], s.m[5]); G(s.v, 3, 7, 11, 15, s.m[6], s.m[7]);
+    G(s.v, 0, 5, 10, 15, s.m[8], s.m[9]); G(s.v, 1, 6, 11, 12, s.m[10], s.m[11]);
+    G(s.v, 2, 7, 8, 13, s.m[12], s.m[13]); G(s.v, 3, 4, 9, 14, s.m[14], s.m[15]);
+    s.old := s.m;
+    FOR i := 0 TO 15 DO s.m[i] := s.old[Order[i]] END (* LIMITS.md#blake3 *)
+  END;
+  FOR i := 0 TO 7 DO (* LIMITS.md#blake3 *)
+    s.v[i] := W.Xor(s.v[i], s.v[8 + i]); s.v[8 + i] := W.Xor(s.v[8 + i], n.chain[i])
+  END
+END Compress;
+
+PROCEDURE ChainOf(VAR s: State; n: Node; VAR chain: Chain);
+VAR i: INTEGER;
+BEGIN
+  Compress(s, n, n.counter, n.flags);
+  FOR i := 0 TO 7 DO chain[i] := s.v[i] END (* LIMITS.md#blake3 *)
+END ChainOf;
+
+(* Make s.parent the join of two subtrees. *)
+PROCEDURE Join(VAR s: State; left, right: Chain);
+VAR i, shift: INTEGER;
+BEGIN
+  s.parent.chain := s.key; s.parent.used := 64; s.parent.counter := 0; s.parent.flags := Parent;
+  FOR i := 0 TO 31 DO (* LIMITS.md#blake3 *)
+    shift := 8*(i MOD 4);
+    s.parent.block[i] := ASR(left[i DIV 4], shift) MOD 256;
+    s.parent.block[32 + i] := ASR(right[i DIV 4], shift) MOD 256
+  END
+END Join;
+
+PROCEDURE StartChunk(VAR s: State; counter: INTEGER);
+BEGIN
+  s.node.chain := s.key; s.node.used := 0; s.node.counter := counter;
+  s.node.flags := ChunkStart; s.blocks := 0
+END StartChunk;
+
+(* Close the full chunk. Each trailing zero bit of the new chunk count completes a subtree. *)
+PROCEDURE EndChunk(VAR s: State);
+VAR count: INTEGER;
+BEGIN
+  INC(s.node.flags, ChunkEnd); ChainOf(s, s.node, s.right);
+  count := s.node.counter + 1;
+  WHILE ~ODD(count) DO
+    DEC(s.depth); Join(s, s.stack[s.depth], s.right); ChainOf(s, s.parent, s.right);
+    count := count DIV 2
+  END;
+  s.stack[s.depth] := s.right; INC(s.depth);
+  StartChunk(s, s.node.counter + 1)
+END EndChunk;
+
+(* s.key is set. *)
+PROCEDURE Begin(VAR s: State; mode: INTEGER);
+BEGIN
+  s.length := 0; s.open := 1; s.depth := 0; s.mode := mode; StartChunk(s, 0)
+END Begin;
+
+PROCEDURE SetKey(VAR s: State; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO (* LIMITS.md#blake3 *)
+    s.key[i] := ((key[4*i + 3]*256 + key[4*i + 2])*256 + key[4*i + 1])*256 + key[4*i]
+  END
+END SetKey;
+
+(** Begin a new message for a plain hash. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO s.key[i] := start[i] END; (* LIMITS.md#blake3 *)
+  Begin(s, 0)
+END Open;
+
+PROCEDURE OpenKeyedWork(VAR s: State; key: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (LEN(key) # 32) OR I.Blank(key) THEN status := InvalidKey
+  ELSE SetKey(s, key); Begin(s, Keyed); status := Ok END;
+  RETURN status
+END OpenKeyedWork;
+
+(** Begin a MAC with a key of exactly 32 bytes. InvalidKey for another length and for a key of all zero, which is an array that nobody
+   filled. The state is then unchanged, so an open one stays open with what it held before. Wipe the state after use and compare tags
+   with Crypto.Core.Equal.Same, never with =. *)
+PROCEDURE OpenKeyed*(VAR s: State; key: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; key: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := OpenKeyedWork; IF Scrub.never THEN work := OpenKeyed END;
+  status := work(s, key); Scrub.Stack;
+  RETURN status
+END OpenKeyed;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  status := I.Check(s.open = 1, s.length, MaxBytes, LEN(data), part);
+  IF status = Ok THEN
+    FOR i := part.start TO part.start + part.count - 1 DO
+      (* A full block waits for the next byte, because the last one is treated differently. *)
+      IF s.node.used = 64 THEN
+        IF s.blocks = 15 THEN EndChunk(s)
+        ELSE
+          ChainOf(s, s.node, s.right); s.node.chain := s.right;
+          s.node.used := 0; s.node.flags := 0; INC(s.blocks)
+        END
+      END;
+      s.node.block[s.node.used] := data[i]; INC(s.node.used)
+    END;
+    INC(s.length, part.count)
+  END;
+  RETURN status
+END UpdateRange;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN UpdateRange(s, data, part)
+END Update;
+
+(** Fill the whole array, of any length, and close the state. The first 32 bytes equal the digest. Closed when the state is not open, and
+   output is then unchanged. After a key or a message that holds a secret call Wipe too. *)
+PROCEDURE FinishLong*(VAR s: State; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  IF s.open # 1 THEN status := Closed
+  ELSE
+    INC(s.node.flags, ChunkEnd);
+    FOR i := s.node.used TO 63 DO s.node.block[i] := 0 END;
+    s.parent := s.node;
+    WHILE s.depth > 0 DO
+      DEC(s.depth); ChainOf(s, s.parent, s.right); Join(s, s.stack[s.depth], s.right)
+    END;
+    FOR i := 0 TO LEN(output) - 1 DO
+      IF i MOD 64 = 0 THEN Compress(s, s.parent, i DIV 64, s.parent.flags + Root) END;
+      output[i] := ASR(s.v[i MOD 64 DIV 4], 8*(i MOD 4)) MOD 256
+    END;
+    s.open := 0; status := Ok
+  END;
+  RETURN status
+END FinishLong;
+
+(** Give the digest of the message and close the state. Closed when the state is not open, and digest is then unchanged. After a message
+   that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+BEGIN RETURN FinishLong(s, digest) END Finish;
+
+PROCEDURE Clear(VAR s: State);
+BEGIN SYSTEM.WIPE(s.node.block); s := empty; SYSTEM.FILL(SYSTEM.ADR(s), 0, 1) END Clear;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN Clear(s) END WipeWork;
+
+(** Zero and close the state, and zero the stack that it used. For keys and messages that are secret. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE OpenDeriveWork(VAR s: State; context: ARRAY OF BYTE);
+VAR key: Digest;
+BEGIN
+  Open(s); Begin(s, Context);
+  IF LEN(context) > 0 THEN ASSERT(Update(s, context) = Ok) END;
+  ASSERT(Finish(s, key) = Ok);
+  SetKey(s, key); Begin(s, Material)
+END OpenDeriveWork;
+
+(** Begin to derive a key. context is a fixed text that names one use in one application, never a secret and nothing that a user types.
+   Update takes the secret material and FinishLong gives the key. Wipe the state after use. *)
+PROCEDURE OpenDerive*(VAR s: State; context: ARRAY OF BYTE);
+VAR work: PROCEDURE(VAR s: State; context: ARRAY OF BYTE);
+BEGIN
+  work := OpenDeriveWork; IF Scrub.never THEN work := OpenDerive END;
+  work(s, context); Scrub.Stack
+END OpenDerive;
+
+PROCEDURE DeriveKeyRangeWork(context, material: ARRAY OF BYTE; part: Bytes.Range; VAR output: ARRAY OF BYTE): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(material), part.start, part.count) THEN status := InvalidRange
+  ELSIF part.count = 0 THEN status := InvalidKey
+  ELSE
+    OpenDeriveWork(s, context); ASSERT(UpdateRange(s, material, part) = Ok);
+    status := FinishLong(s, output); Clear(s)
+  END;
+  RETURN status
+END DeriveKeyRangeWork;
+
+(** DeriveKey with material that is only this part of its array. InvalidRange when the part does not lie in it. On failure output is
+   unchanged. *)
+PROCEDURE DeriveKeyRange*(context, material: ARRAY OF BYTE; part: Bytes.Range; VAR output: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(context, material: ARRAY OF BYTE; part: Bytes.Range; VAR output: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := DeriveKeyRangeWork; IF Scrub.never THEN work := DeriveKeyRange END;
+  status := work(context, material, part, output); Scrub.Stack;
+  RETURN status
+END DeriveKeyRange;
+
+(** Fill the whole of output with a key from one strong secret. context is a fixed text that names one use in one application. A password
+   is not a strong secret: take Crypto.Argon2id for one. KEEP THE ORDER: with context and material exchanged the result is Ok and another
+   key. InvalidKey for empty material. Material of all zero is taken, because the published values have it: check that yours has been
+   filled. On failure output is unchanged. *)
+PROCEDURE DeriveKey*(context, material: ARRAY OF BYTE; VAR output: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(material);
+  RETURN DeriveKeyRange(context, material, part, output)
+END DeriveKey;
+
+PROCEDURE HashRangeWork(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  Open(s); status := UpdateRange(s, data, part);
+  IF status = Ok THEN status := Finish(s, digest) END;
+  Clear(s);
+  RETURN status
+END HashRangeWork;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+BEGIN
+  work := HashRangeWork; IF Scrub.never THEN work := HashRange END;
+  status := work(data, part, digest); Scrub.Stack;
+  RETURN status
+END HashRange;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  ASSERT(HashRange(data, part, digest) = Ok)
+END Hash;
+
+BEGIN
+  W.Load(Start, 8, start)
+END Crypto.Core.BLAKE3.

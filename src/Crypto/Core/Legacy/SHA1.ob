@@ -1,0 +1,130 @@
+(** SHA-1 of FIPS 180-4. It is broken: anyone can make two messages with one digest.
+   It exists only for protocols that demand it, such as the WebSocket handshake.
+   Never use it for security. The heap-free core of Crypto.Legacy.SHA1. *)
+MODULE Crypto.Core.Legacy.SHA1;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, I := Crypto.Internal.Input, W := Crypto.Internal.Words;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = 20; (* LIMITS.md#sha-1 *)
+  (** The longest message, in bytes. *)
+  MaxBytes* = 2305843009213693951; (* LIMITS.md#sha-1 *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+
+TYPE
+  (** A digest of SHA-1. It proves nothing: anyone can make two messages with the same one. *)
+  Digest* = ARRAY Size OF BYTE;
+  Words = ARRAY 5 OF INTEGER; (* LIMITS.md#sha-1 *)
+  (* The first field is the number of message bytes so far. The last length MOD 64 of
+     them wait in block. A zeroed state is closed. *)
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = RECORD
+    length, open: INTEGER;
+    h: Words;
+    block: ARRAY 64 OF BYTE (* LIMITS.md#sha-1 *)
+  END;
+
+PROCEDURE Compress(VAR s: State);
+VAR w: ARRAY 80 OF INTEGER; i, a, b, c, d, e, f, next: INTEGER; (* LIMITS.md#sha-1 *)
+BEGIN
+  FOR i := 0 TO 15 DO (* LIMITS.md#sha-1 *)
+    w[i] := ((s.block[4*i]*256 + s.block[4*i + 1])*256 + s.block[4*i + 2])*256 + s.block[4*i + 3]
+  END;
+  FOR i := 16 TO 79 DO (* LIMITS.md#sha-1 *)
+    w[i] := SYSTEM.ROL32(W.Xor(W.Xor(w[i-3], w[i-8]), W.Xor(w[i-14], w[i-16])), 1)
+  END;
+  a := s.h[0]; b := s.h[1]; c := s.h[2]; d := s.h[3]; e := s.h[4];
+  FOR i := 0 TO 79 DO (* LIMITS.md#sha-1 *)
+    IF i < 20 THEN f := W.Xor(W.And(b, c), W.NotAnd(b, d)) + 5A827999H
+    ELSIF i < 40 THEN f := W.Xor(W.Xor(b, c), d) + 6ED9EBA1H
+    ELSIF i < 60 THEN f := W.Xor(W.Xor(W.And(b, c), W.And(b, d)), W.And(c, d)) + 8F1BBCDCH
+    ELSE f := W.Xor(W.Xor(b, c), d) + 0CA62C1D6H END;
+    next := SYSTEM.ADD32(SYSTEM.ROL32(a, 5) + f, e + w[i]);
+    e := d; d := c; c := SYSTEM.ROL32(b, 30); b := a; a := next
+  END;
+  s.h[0] := SYSTEM.ADD32(s.h[0], a); s.h[1] := SYSTEM.ADD32(s.h[1], b);
+  s.h[2] := SYSTEM.ADD32(s.h[2], c); s.h[3] := SYSTEM.ADD32(s.h[3], d);
+  s.h[4] := SYSTEM.ADD32(s.h[4], e)
+END Compress;
+
+(** Begin a new message. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+BEGIN
+  s.length := 0; s.open := 1;
+  s.h[0] := 67452301H; s.h[1] := 0EFCDAB89H; s.h[2] := 98BADCFEH;
+  s.h[3] := 10325476H; s.h[4] := 0C3D2E1F0H
+END Open;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status, used, i: INTEGER;
+BEGIN
+  status := I.Check(s.open = 1, s.length, MaxBytes, LEN(data), part);
+  IF status = Ok THEN
+    used := s.length MOD 64;
+    FOR i := part.start TO part.start + part.count - 1 DO
+      s.block[used] := data[i]; INC(used);
+      IF used = 64 THEN Compress(s); used := 0 END
+    END;
+    INC(s.length, part.count)
+  END;
+  RETURN status
+END UpdateRange;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN UpdateRange(s, data, part)
+END Update;
+
+(** Give the digest of the message and close the state. Closed when the state is not open, and digest is then unchanged. After a message
+   that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+VAR status, used, bits, i: INTEGER;
+BEGIN
+  IF s.open # 1 THEN status := Closed
+  ELSE
+    used := s.length MOD 64; bits := LSL(s.length, 3);
+    s.block[used] := 128; INC(used);
+    IF used > 56 THEN (* LIMITS.md#sha-1 *)
+      WHILE used < 64 DO s.block[used] := 0; INC(used) END; (* LIMITS.md#sha-1 *)
+      Compress(s); used := 0
+    END;
+    WHILE used < 56 DO s.block[used] := 0; INC(used) END; (* LIMITS.md#sha-1 *)
+    FOR i := 0 TO 7 DO s.block[56 + i] := ASR(bits, 56 - 8*i) MOD 256 END; (* LIMITS.md#sha-1 *)
+    Compress(s);
+    FOR i := 0 TO Size - 1 DO digest[i] := ASR(s.h[i DIV 4], 24 - 8*(i MOD 4)) MOD 256 END;
+    s.open := 0; status := Ok
+  END;
+  RETURN status
+END Finish;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+VAR s: State; status: INTEGER;
+BEGIN
+  Open(s); status := UpdateRange(s, data, part);
+  IF status = Ok THEN status := Finish(s, digest) END;
+  RETURN status
+END HashRange;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  ASSERT(HashRange(data, part, digest) = Ok)
+END Hash;
+END Crypto.Core.Legacy.SHA1.

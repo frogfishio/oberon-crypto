@@ -1,0 +1,118 @@
+MODULE TimeLoad;
+(* The stack is searched right after each single step that takes, expands or uses a key, because the next step would write
+   over what the last one left. The keys and their records are module variables: what is found on the stack, the library
+   left there. The recorder follows none of this again, so each step runs once. *)
+IMPORT SYSTEM, T := Trace, Bytes, G := Crypto.ExplicitNonce.AESGCM, C1 := Crypto.ExplicitNonce.ChaCha20Poly1305, X1 := Crypto.ExplicitNonce.XChaCha20Poly1305,
+  B := Crypto.Core.SecretBox, H2 := Crypto.Core.HMAC256, H3 := Crypto.Core.HMAC384, H5 := Crypto.Core.HMAC512,
+  X := Crypto.Core.X25519, E := Crypto.Core.Ed25519, H := Crypto.Core.ECDH, S := Crypto.Core.ECDSA, M := Crypto.Core.MLKEM768, K := Crypto.Internal.LatticeKEM;
+
+VAR secret: ARRAY 32 OF BYTE; large: ARRAY 48 OF BYTE; long: ARRAY 200 OF BYTE; data, plain: ARRAY 40 OF BYTE; room: ARRAY 80 OF BYTE; part, some, piece: Bytes.Range;
+    aes: G.Key; aesState: G.State; aesNonce: G.Nonce; aesTag: G.Tag;
+    chacha: C1.Key; chachaState: C1.State; chachaNonce: C1.Nonce; xchacha: X1.Key; xchachaState: X1.State; xchachaNonce: X1.Nonce; chachaTag: C1.Tag; xchachaTag: X1.Tag; box: B.Key;
+    mac2: H2.Key; mac2State: H2.State; mac3: H3.Key; mac5: H5.Key; tag2: H2.Tag; tag3: H3.Tag; tag5: H5.Tag;
+    x: X.PrivateKey; xp: X.PublicKey; shared: X.Secret; e: E.PrivateKey; ep: E.PublicKey; signature: E.Signature;
+    h: H.PrivateKey; hp: H.PublicKey; agreed: H.Secret256; agreed3: H.Secret384; s: S.PrivateKey; sp: S.PublicKey; fixed: ARRAY 64 OF BYTE;
+    seed: ARRAY M.SeedSize OF BYTE; whole: ARRAY M.ExpandedSize OF BYTE; half: ARRAY 1152 OF BYTE; numbers: ARRAY 768*8 OF BYTE; message, sent: M.Secret;
+    lattice: M.PrivateKey; peer: M.PublicKey; public: ARRAY M.PublicSize OF BYTE; ciphertext: ARRAY M.CiphertextSize OF BYTE;
+
+(* The step before this one was just made. *)
+PROCEDURE Clean(status: INTEGER);
+BEGIN T.Residue(secret, 0); ASSERT(status = 0) END Clean;
+
+PROCEDURE CleanLong(status: INTEGER);
+BEGIN T.Residue(long, 0); ASSERT(status = 0) END CleanLong;
+
+PROCEDURE CleanLarge(status: INTEGER);
+BEGIN T.Residue(large, 0); ASSERT(status = 0) END CleanLarge;
+
+PROCEDURE Ciphers;
+VAR i: INTEGER;
+BEGIN
+  T.Begin("AES-GCM, step by step"::cstr); T.End;
+  Clean(G.LoadKey(aes, secret)); G.WipeKey(aes); Clean(0);
+  Clean(G.LoadKeyRange(aes, secret, some)); Clean(G.LoadKey(aes, secret));
+  Clean(G.Open(aesState, aes, aesNonce)); Clean(G.Associate(aesState, "ad"::bytes)); Clean(G.Encrypt(aesState, data, part, aesTag));
+  T.Residue(plain, 0); G.WipeKey(aes); Clean(0);
+  T.Begin("ChaCha20-Poly1305, step by step"::cstr); T.End;
+  Clean(C1.LoadKey(chacha, secret)); Clean(C1.Open(chachaState, chacha, chachaNonce)); Clean(C1.Associate(chachaState, "ad"::bytes));
+  Clean(C1.Encrypt(chachaState, data, part, chachaTag)); T.Residue(plain, 0); C1.WipeKey(chacha); Clean(0);
+  T.Begin("XChaCha20-Poly1305, step by step"::cstr); T.End;
+  Clean(X1.LoadKey(xchacha, secret)); Clean(X1.Open(xchachaState, xchacha, xchachaNonce));
+  Clean(X1.Encrypt(xchachaState, data, part, xchachaTag)); X1.WipeKey(xchacha); Clean(0);
+  T.Begin("SecretBox, step by step"::cstr); T.End;
+  Clean(B.LoadKey(box, secret)); Clean(B.SaveKey(box, secret));
+  FOR i := 0 TO 39 DO room[i] := plain[i] END; piece.start := 0; piece.count := 40;
+  Clean(B.SealRange(box, room, piece, "ad"::bytes, room)); T.Residue(plain, 0); piece.count := 80; Clean(B.OpenRange(box, room, piece, "ad"::bytes, room)); T.Residue(plain, 0);
+  B.WipeKey(box); Clean(0)
+END Ciphers;
+
+PROCEDURE MACs;
+BEGIN
+  T.Begin("HMAC256, step by step"::cstr); T.End;
+  Clean(H2.LoadKey(mac2, secret)); H2.WipeKey(mac2); Clean(0); Clean(H2.LoadShortKey(mac2, secret, some));
+  Clean(H2.Open(mac2State, mac2)); Clean(H2.Update(mac2State, data)); Clean(H2.Finish(mac2State, tag2));
+  CleanLong(H2.LoadKey(mac2, long)); CleanLong(H2.Sign(mac2, data, tag2)); T.Residue(tag2, 0); ASSERT(H2.Verify(mac2, data, tag2)); T.Residue(tag2, 0);
+  T.Begin("HMAC384, step by step"::cstr); T.End;
+  Clean(H3.LoadKey(mac3, secret)); CleanLong(H3.LoadKey(mac3, long)); CleanLong(H3.Sign(mac3, data, tag3)); T.Residue(tag3, 0);
+  T.Begin("HMAC512, step by step"::cstr); T.End;
+  Clean(H5.LoadKey(mac5, secret)); CleanLong(H5.LoadKey(mac5, long)); CleanLong(H5.Sign(mac5, data, tag5)); T.Residue(tag5, 0)
+END MACs;
+
+PROCEDURE Keys;
+BEGIN
+  T.Begin("X25519, step by step"::cstr); T.End;
+  Clean(X.ImportPrivate(secret, x)); Clean(X.PublicOf(x, xp)); Clean(X.Agree(x, xp, shared)); T.Residue(shared, 0);
+  Clean(X.ExportPrivate(x, secret)); X.Wipe(x); Clean(0);
+  ASSERT(X.Generate(x) = X.Ok); Clean(X.ExportPrivate(x, secret));
+  T.Begin("Ed25519, step by step"::cstr); T.End;
+  Clean(E.ImportPrivate(secret, e)); Clean(E.PublicOf(e, ep)); Clean(E.Sign(e, data, signature)); Clean(E.ExportPrivate(e, secret)); E.Wipe(e); Clean(0);
+  ASSERT(E.Generate(e) = E.Ok); Clean(E.ExportPrivate(e, secret));
+  T.Begin("ECDH, step by step"::cstr); T.End;
+  secret[0] := 1; Clean(H.ImportPrivate(secret, h)); Clean(H.PublicOf(h, hp)); Clean(H.Agree(h, hp, agreed)); T.Residue(agreed, 0); Clean(H.ExportPrivate(h, secret));
+  large[0] := 1; CleanLarge(H.ImportPrivate(large, h)); CleanLarge(H.PublicOf(h, hp)); CleanLarge(H.Agree(h, hp, agreed3)); T.Residue(agreed3, 0); H.Wipe(h);
+  T.Begin("ECDSA, step by step"::cstr); T.End;
+  Clean(S.ImportPrivate(secret, s)); Clean(S.PublicOf(s, sp)); Clean(S.Sign(s, data, S.Fixed, fixed, piece)); Clean(S.ExportPrivate(s, secret)); S.Wipe(s); Clean(0)
+END Keys;
+
+
+(* The numbers of a private key also stand one by one in the memory that ML-KEM works in. This is the control for them. *)
+PROCEDURE Unpacked(wipe: BOOLEAN);
+VAR room: ARRAY 768*8 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(room) - 1 DO room[i] := numbers[i] END; T.Use(room);
+  IF wipe THEN SYSTEM.WIPE(room) END
+END Unpacked;
+
+(* Seed, private half of the key packed and unpacked, message and shared secret after each step. *)
+PROCEDURE CleanLattice(status: INTEGER);
+BEGIN
+  T.Residue(seed, 0); T.Residue(half, 0); T.Numbers(numbers, 0); T.Residue(message, 0); T.Residue(sent, 0); ASSERT(status = 0)
+END CleanLattice;
+
+PROCEDURE Lattice;
+VAR i: INTEGER;
+BEGIN
+  T.Begin("ML-KEM-768, step by step"::cstr); T.End;
+  T.Secret(3, seed); T.Secret(3, message); T.Secret(3, sent);
+  ASSERT(M.ImportPrivate(seed, lattice) = M.Ok); ASSERT(M.ExportExpanded(lattice, whole) = M.Ok);
+  FOR i := 0 TO 1151 DO half[i] := whole[i] END;
+  FOR i := 0 TO 383 DO
+    numbers[16*i] := half[3*i]; numbers[16*i+1] := half[3*i+1] MOD 16;
+    numbers[16*i+8] := half[3*i+1] DIV 16 + half[3*i+2] MOD 16 * 16; numbers[16*i+9] := half[3*i+2] DIV 16
+  END;
+  Unpacked(FALSE); T.Numbers(numbers, 1); Unpacked(TRUE); T.Numbers(numbers, 0);
+  CleanLattice(M.ImportPrivate(seed, lattice)); CleanLattice(M.PublicOf(lattice, peer)); CleanLattice(M.ExportPublic(peer, public));
+  K.Seal(public, message, sent, ciphertext); CleanLattice(0);
+  CleanLattice(M.Decapsulate(lattice, ciphertext, sent)); ciphertext[0] := ciphertext[0] DIV 2 + 64; CleanLattice(M.Decapsulate(lattice, ciphertext, sent));
+  CleanLattice(M.Encapsulate(peer, sent, ciphertext)); CleanLattice(M.Decapsulate(lattice, ciphertext, sent));
+  CleanLattice(M.ExportPrivate(lattice, seed)); CleanLattice(M.ExportExpanded(lattice, whole));
+  CleanLattice(M.ImportExpanded(whole, lattice)); M.Wipe(lattice); CleanLattice(0);
+  ASSERT(M.Generate(lattice) = M.Ok); CleanLattice(M.ExportPrivate(lattice, seed))
+END Lattice;
+
+PROCEDURE Run*;
+BEGIN
+  T.Secret(3, secret); T.Secret(3, large); T.Secret(3, long); T.Secret(3, data); plain := data; part.count := 40; some.count := 16;
+  Ciphers; MACs; Keys; Lattice
+END Run;
+END TimeLoad.

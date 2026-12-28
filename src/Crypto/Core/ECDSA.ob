@@ -1,0 +1,327 @@
+(** ECDSA of FIPS 186-5: signing on P-256, verifying on P-256 and P-384. The heap-free core of Crypto.ECDSA.
+   Signing takes the same steps for every key. Verifying uses public data and does not. *)
+MODULE Crypto.Core.ECDSA;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, SHA256 := Crypto.Core.SHA256, SHA384 := Crypto.Core.SHA384, SHA512 := Crypto.Core.SHA512,
+  E := Crypto.Internal.CurvePrime, F := Crypto.Internal.FieldPrime, D := Crypto.Internal.DER, K := Crypto.Internal.CurveKeys,
+  Nonce := Crypto.Internal.CurveNonce, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (* What CurveOf gives. *)
+  (** The curve P-256, also called secp256r1 and prime256v1. *)
+  P256* = K.P256;
+  (** The curve P-384, also called secp384r1. *)
+  P384* = K.P384;
+  (* How r and s are written: as a DER sequence, or side by side, each as long as a coordinate. *)
+  (** The format of OpenSSL, certificates and most programs. Fix the format in your program: never take it from the message. *)
+  DER* = 1;
+  (** The format of JSON Web Tokens and WebCrypto: r and s side by side, 64 bytes on P-256 and 96 on P-384. *)
+  Fixed* = 2;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = C.NotAuthentic;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The array for the result is too small. *)
+  NoSpace* = C.NoSpace;
+  (** It is proper, but of a kind or version that this library does not have. *)
+  Unsupported* = C.Unsupported;
+  (* The longest signature, in DER on P-384, and the longest public key. *)
+  (** The bytes of the longest signature, in DER on P-384. *)
+  MaxSignature* = 104; (* LIMITS.md#p-256-and-p-384 *)
+  (** The bytes of the longest exported public key. *)
+  MaxPublic* = K.MaxPublic;
+  (* The longest signature in the Fixed format, on P-384. *)
+  (** The bytes of the longest signature in the Fixed format, on P-384. *)
+  MaxFixed* = 96; (* LIMITS.md#p-256-and-p-384 *)
+  (* On P-256: the bytes of a private key, and the longest signatures that Sign makes. *)
+  Size = 32; LongDER = 72; LongFixed = 64; (* LIMITS.md#p-256-and-p-384 *)
+
+TYPE
+  (** The key that verifies. One never set is refused. *)
+  PublicKey* = RECORD key: K.Public END;
+  (* A key on P-256. The last byte is 1 once it is set. *)
+  (** The key that signs, always on P-256 in this version. One never set, or wiped, is refused. Call Wipe when you no longer need it. A
+     copy must be wiped as well. *)
+  PrivateKey* = RECORD data: ARRAY Size + 1 OF BYTE END;
+  Number = ARRAY 48 OF BYTE; (* LIMITS.md#p-256-and-p-384 *)
+
+(** P256, P384, or 0 for a key that was never set. *)
+PROCEDURE CurveOf*(key: PublicKey): INTEGER;
+BEGIN RETURN key.key.curve END CurveOf;
+
+(** The bytes of an exported key: 65 on P-256, 97 on P-384, or 0 for a key that was never set. *)
+PROCEDURE SizeOf*(key: PublicKey): INTEGER;
+BEGIN RETURN K.SizeOf(key.key) END SizeOf;
+
+(** Take an uncompressed point: the byte 4, then x and y. InvalidKey for anything but a point on P-256 in 65 bytes or on P-384 in 97. On
+   failure key is unchanged. It does not tell whose key it is: take it only from somebody you trust. *)
+PROCEDURE ImportPublic*(data: ARRAY OF BYTE; VAR key: PublicKey): INTEGER;
+BEGIN RETURN K.Import(data, key.key) END ImportPublic;
+
+(** Write the public key. data must have SizeOf(key) elements, otherwise InvalidRange. InvalidKey when the key was never set. On failure
+   data is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN K.Export(key.key, data) END ExportPublic;
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN SYSTEM.WIPE(key.data) END Wipe;
+
+PROCEDURE ImportPrivateWork(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR i, good, status: INTEGER;
+BEGIN
+  status := InvalidKey;
+  IF LEN(data) = Size THEN
+    good := F.InRange(E.p256.n, data);
+    (* The caller learns whether the key is refused. Nothing else decides here. *)
+    IF good = 1 THEN
+      FOR i := 0 TO Size - 1 DO key.data[i] := data[i] END;
+      key.data[Size] := 1; status := Ok
+    END
+  END;
+  RETURN status
+END ImportPrivateWork;
+
+(** Take the 32 bytes of a private key on P-256, the highest first. InvalidKey for another length, for 0 and for a number that is not
+   below the group order. On failure key is unchanged. They stay in an array because a BYTES value cannot be wiped: wipe yours after the
+   call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := ImportPrivateWork; IF Scrub.never THEN work := ImportPrivate END;
+  status := work(data, key); Scrub.Stack;
+  RETURN status
+END ImportPrivate;
+
+PROCEDURE ExportPrivateWork(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF key.data[Size] # 1 THEN status := InvalidKey
+  ELSIF LEN(data) # Size THEN status := InvalidRange
+  ELSE FOR i := 0 TO Size - 1 DO data[i] := key.data[i] END; status := Ok END;
+  RETURN status
+END ExportPrivateWork;
+
+(** Write the private key, to store it in a safe place. data must have 32 elements, otherwise InvalidRange. InvalidKey when the key is
+   not set. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := ExportPrivateWork; IF Scrub.never THEN work := ExportPrivate END;
+  status := work(key, data); Scrub.Stack;
+  RETURN status
+END ExportPrivate;
+
+PROCEDURE GenerateWork(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+VAR scalar: K.Scalar; i, status: INTEGER;
+BEGIN
+  IF curve = P256 THEN status := K.Draw(E.p256, scalar)
+  ELSIF curve = P384 THEN status := Unsupported
+  ELSE status := InvalidRange END;
+  IF status = Ok THEN FOR i := 0 TO Size - 1 DO key.data[i] := scalar[i] END; key.data[Size] := 1 END;
+  SYSTEM.WIPE(scalar);
+  RETURN status
+END GenerateWork;
+
+(** Make a new key on this curve from the operating system's random source. P256 only: Unsupported for P384, which this version cannot
+   sign with, InvalidRange for another number, Unavailable when the system gives nothing. On failure key is unchanged. *)
+PROCEDURE Generate*(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := GenerateWork; IF Scrub.never THEN work := Generate END;
+  status := work(curve, key); Scrub.Stack;
+  RETURN status
+END Generate;
+
+PROCEDURE PublicOfWork(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF key.data[Size] # 1 THEN status := InvalidKey
+  ELSE K.PublicOf(E.p256, P256, key.data, public.key); status := Ok END;
+  RETURN status
+END PublicOfWork;
+
+(** The public key to give to everyone who verifies. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN
+  work := PublicOfWork; IF Scrub.never THEN work := PublicOf END;
+  status := work(key, public); Scrub.Deep;
+  RETURN status
+END PublicOf;
+
+(* r and s side by side, as in section 6.4.1 of FIPS 186-5. FALSE when one of them is 0, which has never
+   been seen. The caller sweeps the stack. *)
+PROCEDURE Make(key: PrivateKey; digest: ARRAY OF BYTE; VAR result: ARRAY OF BYTE): BOOLEAN;
+VAR nonce: Nonce.Number; point: E.Point; x: ARRAY 64 OF BYTE; d, e, k, r, s: F.Element; ignored: INTEGER; (* LIMITS.md#p-256-and-p-384 *)
+BEGIN
+  Nonce.Make(E.p256.n, key.data, digest, nonce);
+  E.Multiply(E.p256, nonce, E.p256.g, point); E.Store(E.p256, point, x, 0);
+  ignored := F.Load(E.p256.n, x, 0, FALSE, r); ignored := F.Load(E.p256.n, digest, 0, FALSE, e);
+  ignored := F.Load(E.p256.n, key.data, 0, FALSE, d); ignored := F.Load(E.p256.n, nonce, 0, FALSE, k);
+  (* s = (e + r d) / k *)
+  F.Mul(E.p256.n, r, d, s); F.Add(E.p256.n, s, e, s); F.Invert(E.p256.n, k, k); F.Mul(E.p256.n, s, k, s);
+  F.Store(E.p256.n, r, FALSE, result, 0); F.Store(E.p256.n, s, FALSE, result, Size);
+  SYSTEM.WIPE(nonce); SYSTEM.WIPE(x);
+  RETURN F.IsZero(E.p256.n, r) + F.IsZero(E.p256.n, s) = 0
+END Make;
+
+(* r and s are public. *)
+PROCEDURE Write(both: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR half: Bytes.Range; i, at: INTEGER;
+BEGIN
+  IF format = Fixed THEN FOR i := 0 TO LongFixed - 1 DO signature[i] := both[i] END; at := LongFixed
+  ELSE
+    at := 2; half.start := 0; half.count := Size; D.WriteNatural(both, half, signature, at);
+    half.start := Size; D.WriteNatural(both, half, signature, at);
+    signature[0] := D.Sequence; signature[1] := at - 2
+  END;
+  part.start := 0; part.count := at
+END Write;
+
+PROCEDURE SignDigestWork(key: PrivateKey; digest: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE;
+                      VAR part: Bytes.Range): INTEGER;
+VAR both: ARRAY LongFixed OF BYTE; status: INTEGER; ok: BOOLEAN;
+BEGIN
+  IF (LEN(digest) # SHA256.Size) OR (format # DER) & (format # Fixed) THEN status := InvalidRange
+  ELSIF key.data[Size] # 1 THEN status := InvalidKey
+  ELSIF (LEN(signature) < LongFixed) OR (format = DER) & (LEN(signature) < LongDER) THEN status := NoSpace
+  ELSE
+    ok := Make(key, digest, both);
+    IF ok THEN Write(both, format, signature, part); status := Ok ELSE status := Unavailable END
+  END;
+  RETURN status
+END SignDigestWork;
+
+(** Sign a digest that you made with SHA-256, so 32 bytes. Its signature is put at the start of signature and part says how long it is.
+   MaxSignature elements are always enough. NoSpace when signature has less than the curve needs: on P-256 64 for Fixed and 72 for DER.
+   InvalidRange for another length of the digest or an unknown format, InvalidKey when the key is not set. On failure signature and part
+   are unchanged. The nonce comes from the key and the digest, as in RFC 6979, so that the same call gives the same signature and nothing
+   hangs on a random source. *)
+PROCEDURE SignDigest*(key: PrivateKey; digest: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE;
+                      VAR part: Bytes.Range): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; digest: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE; VAR part: Bytes.Range): INTEGER;
+BEGIN
+  work := SignDigestWork; IF Scrub.never THEN work := SignDigest END;
+  status := work(key, digest, format, signature, part); Scrub.Deep;
+  RETURN status
+END SignDigest;
+
+PROCEDURE SignWork(key: PrivateKey; message: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE;
+                VAR part: Bytes.Range): INTEGER;
+VAR digest: SHA256.Digest;
+BEGIN
+  SHA256.Hash(message, digest);
+  RETURN SignDigest(key, digest, format, signature, part)
+END SignWork;
+
+(** Sign the whole array with SHA-256, as in ES256. The rest is as for SignDigest. *)
+PROCEDURE Sign*(key: PrivateKey; message: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE;
+                VAR part: Bytes.Range): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; message: ARRAY OF BYTE; format: INTEGER; VAR signature: ARRAY OF BYTE; VAR part: Bytes.Range): INTEGER;
+BEGIN
+  work := SignWork; IF Scrub.never THEN work := Sign END;
+  status := work(key, message, format, signature, part); Scrub.Deep;
+  RETURN status
+END Sign;
+
+(* The bytes of part at the end of the first size bytes of number, zeros before them.
+   FALSE when they do not fit. *)
+PROCEDURE Align(data: ARRAY OF BYTE; part: Bytes.Range; size: INTEGER; VAR number: Number): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := part.count <= size;
+  IF ok THEN FOR i := 0 TO part.count - 1 DO number[size - part.count + i] := data[part.start + i] END END;
+  RETURN ok
+END Align;
+
+(* r and s of a signature in this format. *)
+PROCEDURE Parse(signature: ARRAY OF BYTE; part: Bytes.Range; format, size: INTEGER; VAR r, s: Number): BOOLEAN;
+VAR whole, first, second: Bytes.Range; at, stop: INTEGER; ok: BOOLEAN;
+BEGIN
+  IF format = Fixed THEN
+    ok := part.count = 2*size;
+    first.start := part.start; first.count := size; second.start := part.start + size; second.count := size
+  ELSE
+    at := part.start; stop := part.start + part.count;
+    ok := D.Read(signature, at, stop, D.Sequence, whole) & (at = stop);
+    IF ok THEN
+      at := whole.start;
+      ok := D.ReadNatural(signature, at, stop, first) & D.ReadNatural(signature, at, stop, second) & (at = stop)
+    END
+  END;
+  RETURN ok & Align(signature, first, size, r) & Align(signature, second, size, s)
+END Parse;
+
+(* Verification as in section 6.4.2 of FIPS 186-5. *)
+PROCEDURE Check(c: E.Curve; key: PublicKey; digest, signature: ARRAY OF BYTE; range: Bytes.Range;
+                format: INTEGER): BOOLEAN;
+VAR q, point: E.Point; rBytes, sBytes, eBytes, u, v: Number; part: Bytes.Range; r, s, e, x: F.Element;
+    ignored: INTEGER; ok: BOOLEAN;
+BEGIN
+  ASSERT(E.Load(c, key.key.data, 1, q));
+  ok := Parse(signature, range, format, c.size, rBytes, sBytes)
+        & (F.Load(c.n, rBytes, 0, FALSE, r) = 1) & (F.Load(c.n, sBytes, 0, FALSE, s) = 1)
+        & (F.IsZero(c.n, r) = 0) & (F.IsZero(c.n, s) = 0);
+  IF ok THEN
+    (* The leftmost bits of a digest that is longer than the order, all of a shorter one. *)
+    part.start := 0; part.count := LEN(digest); IF part.count > c.size THEN part.count := c.size END;
+    ASSERT(Align(digest, part, c.size, eBytes));
+    ignored := F.Load(c.n, eBytes, 0, FALSE, e);
+    F.Invert(c.n, s, s); F.Mul(c.n, e, s, e); F.Mul(c.n, r, s, s);
+    F.Store(c.n, e, FALSE, u, 0); F.Store(c.n, s, FALSE, v, 0);
+    E.Combine(c, u, v, q, point);
+    ok := F.IsZero(c.p, point.z) = 0
+  END;
+  IF ok THEN
+    F.Invert(c.p, point.z, x); F.Mul(c.p, point.x, x, x); F.Store(c.p, x, FALSE, u, 0);
+    ignored := F.Load(c.n, u, 0, FALSE, x);
+    ok := F.Same(c.n, x, r) = 1
+  END;
+  RETURN ok
+END Check;
+
+(** VerifyDigest for a signature that is only this part of its array. InvalidRange also when the part does not lie in it. *)
+PROCEDURE VerifyRange*(key: PublicKey; digest, signature: ARRAY OF BYTE; part: Bytes.Range; format: INTEGER): INTEGER;
+VAR status: INTEGER; ok: BOOLEAN;
+BEGIN
+  IF (LEN(digest) # SHA256.Size) & (LEN(digest) # SHA384.Size) & (LEN(digest) # SHA512.Size) OR (format # DER) & (format # Fixed)
+     OR ~Bytes.ValidRange(LEN(signature), part.start, part.count) THEN
+    status := InvalidRange
+  ELSIF key.key.curve = 0 THEN status := InvalidKey
+  ELSE
+    IF key.key.curve = P256 THEN ok := Check(E.p256, key, digest, signature, part, format)
+    ELSE ok := Check(E.p384, key, digest, signature, part, format) END;
+    IF ok THEN status := Ok ELSE status := NotAuthentic END
+  END;
+  RETURN status
+END VerifyRange;
+
+(** Ok when signature is right for a digest that you made yourself, otherwise NotAuthentic. For long messages, and for a hash that is not
+   the usual one of the curve. The digest is one of SHA-256, SHA-384 or SHA-512, so 32, 48 or 64 bytes, on either curve, which uses the
+   leftmost bytes when there are more than it needs. NEVER TAKE THE DIGEST FROM THE SENDER: for a digest of one's own choice a signature
+   can be made without the private key. InvalidRange for another length of the digest or an unknown format, InvalidKey when the key was
+   never set. *)
+PROCEDURE VerifyDigest*(key: PublicKey; digest, signature: ARRAY OF BYTE; format: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(signature);
+  RETURN VerifyRange(key, digest, signature, part, format)
+END VerifyDigest;
+
+(** Ok when signature is right for the whole array under key, otherwise NotAuthentic. The curve decides the hash: SHA-256 for P-256 and
+   SHA-384 for P-384, as in ES256, ES384 and TLS 1.3. format is DER or Fixed, InvalidRange for anything else. InvalidKey when the key was
+   never set. *)
+PROCEDURE Verify*(key: PublicKey; message, signature: ARRAY OF BYTE; format: INTEGER): INTEGER;
+VAR short: SHA256.Digest; long: SHA384.Digest; status: INTEGER;
+BEGIN
+  IF key.key.curve = P384 THEN SHA384.Hash(message, long); status := VerifyDigest(key, long, signature, format)
+  ELSE SHA256.Hash(message, short); status := VerifyDigest(key, short, signature, format) END;
+  RETURN status
+END Verify;
+END Crypto.Core.ECDSA.

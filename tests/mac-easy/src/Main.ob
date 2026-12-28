@@ -1,0 +1,135 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE Main;
+IMPORT Bytes, M := Bytes.Managed, SHA256 := Crypto.HMAC256, SHA384 := Crypto.HMAC384, SHA512 := Crypto.HMAC512, P := Crypto.PBKDF2;
+
+VAR words: STRING; many: BYTES;
+
+PROCEDURE Fill;
+VAR i, x: INTEGER; data: ARRAY 2048 OF BYTE;
+BEGIN
+  x := 1;
+  FOR i := 0 TO 2047 DO x := (x*1103515245 + 12345) MOD 80000000H; data[i] := x DIV 65536 MOD 256 END;
+  ASSERT(M.Freeze(data, 2048, many) = M.Ok);
+  words := ""; FOR i := 1 TO 200 DO words := words + "a\u{E9}\u{20AC}\u{1F600}" END
+END Fill;
+
+PROCEDURE Same(data: ARRAY OF BYTE; hex: STRING): BOOLEAN;
+CONST Digits = "0123456789abcdef";
+VAR i: INTEGER; text: STRING; digits: STRING;
+BEGIN
+  digits := Digits; text := "";
+  FOR i := 0 TO LEN(data) - 1 DO text := text + (STR(digits[data[i] DIV 16]) + STR(digits[data[i] MOD 16])) END;
+  RETURN text = hex
+END Same;
+
+PROCEDURE Try256;
+VAR k: SHA256.Key; s: SHA256.State; tag, other: SHA256.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
+BEGIN
+  ASSERT(SHA256.LoadKeyText(k, "fifteen letters") = SHA256.InvalidKey); ASSERT(SHA256.LoadKeyText(k, "") = SHA256.InvalidKey);
+  ASSERT(SHA256.LoadKeyBytes(k, empty) = SHA256.InvalidKey); ASSERT(SHA256.SignText(k, "hello", tag) = SHA256.InvalidKey);
+  ASSERT(~SHA256.VerifyText(k, "hello", tag)); ASSERT(SHA256.UpdateText(s, "") = SHA256.Closed);
+  ASSERT(SHA256.LoadKeyText(k, "a key of 24 bytes, enough") = SHA256.Ok);
+  ASSERT(SHA256.SignText(k, "hello", tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "6e8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf66d");
+  ASSERT(SHA256.IsHex(tag, "6e8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf66d")); ASSERT(SHA256.IsHex(tag, "6E8E586F6E7E721B1F362BA85B61CA6E6FD57AB0199C2A6FD95F9829805BF66D"));
+  ASSERT(~SHA256.IsHex(tag, "6e8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf660")); ASSERT(~SHA256.IsHex(tag, "6e8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf6"));
+  ASSERT(~SHA256.IsHex(tag, "6e8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf66d00")); ASSERT(~SHA256.IsHex(tag, "ge8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf66d")); ASSERT(~SHA256.IsHex(tag, ""));
+  ASSERT(SHA256.VerifyText(k, "hello", tag)); ASSERT(~SHA256.VerifyText(k, "hallo", tag));
+  ASSERT(SHA256.Sign(k, "hello"::bytes, other) = SHA256.Ok); ASSERT(Bytes.Equal(tag, other));
+  ASSERT(SHA256.SignText(k, "", tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "520ecbc9572b6a70dd37a1a6de3453243b8542eaf8921b56cc47a394b3091e20");
+  ASSERT(SHA256.SignBytes(k, empty, other) = SHA256.Ok); ASSERT(Bytes.Equal(tag, other));
+  (* Keys and messages longer than the internal block. *)
+  ASSERT(SHA256.LoadKeyBytes(k, many) = SHA256.Ok);
+  ASSERT(SHA256.SignText(k, words, tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "13f0619fbe996d7b69f27c7c124f21045d38836fee5bb35af945f9a2eb5fe4f3"); ASSERT(SHA256.VerifyText(k, words, tag));
+  ASSERT(SHA256.LoadKeyText(k, words) = SHA256.Ok);
+  ASSERT(SHA256.SignBytes(k, many, tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "23fb92c98b4217a1013d0c3e76360497cd0b1ef211fa3a743b39de053de61c9e"); ASSERT(SHA256.VerifyBytes(k, many, tag));
+  ASSERT(~SHA256.VerifyBytes(k, empty, tag));
+  ASSERT(SHA256.Open(s, k) = SHA256.Ok);
+  ASSERT((SHA256.UpdateText(s, words) = SHA256.Ok) & (SHA256.UpdateBytes(s, many) = SHA256.Ok) & (SHA256.UpdateText(s, "x") = SHA256.Ok));
+  ASSERT(SHA256.Finish(s, tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "d3f290e12d022fbc501e33725cfb5165afe280288332bb0bd9bbd9ee8a36e975");
+  ASSERT(SHA256.UpdateBytes(s, many) = SHA256.Closed);
+  part.start := 0; part.count := 3; ASSERT(SHA256.LoadShortKey(k, "key"::bytes, part) = SHA256.Ok);
+  SHA256.WipeKey(k); ASSERT(SHA256.Open(s, k) = SHA256.InvalidKey);
+  ASSERT(P.SHA256("aé€😀aé€", "salt"::bytes, 5, out) = P.Ok); part.count := 20;
+  ASSERT(Same(out, "90354b0334006d718ad2111b67c2c580aa1eccdf"));
+  part.start := 2; part.count := 4; ASSERT(P.SHA256Range("aé€😀aé€", "a salt too long"::bytes, part, 5, out) = P.Ok); part.start := 0; part.count := 20;
+  ASSERT(Same(out, "90354b0334006d718ad2111b67c2c580aa1eccdf"));
+  ASSERT(P.SHA256(words, "salt"::bytes, 5, out) = P.Ok);
+  ASSERT(Same(out, "bee4bcfc020af9c85ebb8d35709aeab5ec09b928"));
+  ASSERT(P.SHA256("", "salt"::bytes, 5, out) = P.InvalidKey)
+END Try256;
+
+PROCEDURE Try384;
+VAR k: SHA384.Key; s: SHA384.State; tag, other: SHA384.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
+BEGIN
+  ASSERT(SHA384.LoadKeyText(k, "fifteen letters") = SHA384.InvalidKey); ASSERT(SHA384.LoadKeyText(k, "") = SHA384.InvalidKey);
+  ASSERT(SHA384.LoadKeyBytes(k, empty) = SHA384.InvalidKey); ASSERT(SHA384.SignText(k, "hello", tag) = SHA384.InvalidKey);
+  ASSERT(~SHA384.VerifyText(k, "hello", tag)); ASSERT(SHA384.UpdateText(s, "") = SHA384.Closed);
+  ASSERT(SHA384.LoadKeyText(k, "a key of 24 bytes, enough") = SHA384.Ok);
+  ASSERT(SHA384.SignText(k, "hello", tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "af0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c2531");
+  ASSERT(SHA384.IsHex(tag, "af0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c2531")); ASSERT(SHA384.IsHex(tag, "AF0E240F37CBD939BE885A6656025CE872B679C4ECEF9DB608568544D94CD4C4AA85B5F505B8B1B78CDB8158AE2C2531"));
+  ASSERT(~SHA384.IsHex(tag, "af0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c2530")); ASSERT(~SHA384.IsHex(tag, "af0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c25"));
+  ASSERT(~SHA384.IsHex(tag, "af0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c253100")); ASSERT(~SHA384.IsHex(tag, "gf0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c2531")); ASSERT(~SHA384.IsHex(tag, ""));
+  ASSERT(SHA384.VerifyText(k, "hello", tag)); ASSERT(~SHA384.VerifyText(k, "hallo", tag));
+  ASSERT(SHA384.Sign(k, "hello"::bytes, other) = SHA384.Ok); ASSERT(Bytes.Equal(tag, other));
+  ASSERT(SHA384.SignText(k, "", tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "fc3db0e961da04dc7384c8282f4e5b9e48ae608dfa3e92197d96e31d5249b1b1c46cfa6a9f4725c2c41411c9f42633c1");
+  ASSERT(SHA384.SignBytes(k, empty, other) = SHA384.Ok); ASSERT(Bytes.Equal(tag, other));
+  (* Keys and messages longer than the internal block. *)
+  ASSERT(SHA384.LoadKeyBytes(k, many) = SHA384.Ok);
+  ASSERT(SHA384.SignText(k, words, tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "284b1c16652cdda0a0b0dc3f4484713b6603d2ad1537234212cf2da572e6fda20e4220611c64ee74b50614d19590e607"); ASSERT(SHA384.VerifyText(k, words, tag));
+  ASSERT(SHA384.LoadKeyText(k, words) = SHA384.Ok);
+  ASSERT(SHA384.SignBytes(k, many, tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "8ab75457ec71da9f8cdb55bbfdbfdfc9368f7d5d2b1231b7e75bc9bcd5237330104abdaa3f8236d28060bb2a0d0d2dc8"); ASSERT(SHA384.VerifyBytes(k, many, tag));
+  ASSERT(~SHA384.VerifyBytes(k, empty, tag));
+  ASSERT(SHA384.Open(s, k) = SHA384.Ok);
+  ASSERT((SHA384.UpdateText(s, words) = SHA384.Ok) & (SHA384.UpdateBytes(s, many) = SHA384.Ok) & (SHA384.UpdateText(s, "x") = SHA384.Ok));
+  ASSERT(SHA384.Finish(s, tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "536d7a93535252f9f4ca0a8ad8a8525d70e64e22dd67e4f5cf1f3b9cea00c3b0ec90f9e3e8a51a97a58dba58f1e3e35b");
+  ASSERT(SHA384.UpdateBytes(s, many) = SHA384.Closed);
+  part.start := 0; part.count := 3; ASSERT(SHA384.LoadShortKey(k, "key"::bytes, part) = SHA384.Ok);
+  SHA384.WipeKey(k); ASSERT(SHA384.Open(s, k) = SHA384.InvalidKey);
+  ASSERT(P.SHA384("aé€😀aé€", "salt"::bytes, 5, out) = P.Ok); part.count := 20;
+  ASSERT(Same(out, "c7ffbf6f6aa7ecdf8a1dc62543dcb30a566d7ac8"));
+  part.start := 2; part.count := 4; ASSERT(P.SHA384Range("aé€😀aé€", "a salt too long"::bytes, part, 5, out) = P.Ok); part.start := 0; part.count := 20;
+  ASSERT(Same(out, "c7ffbf6f6aa7ecdf8a1dc62543dcb30a566d7ac8"));
+  ASSERT(P.SHA384(words, "salt"::bytes, 5, out) = P.Ok);
+  ASSERT(Same(out, "2984e7293f1fe1bac8649302a78331b14579d747"));
+  ASSERT(P.SHA384("", "salt"::bytes, 5, out) = P.InvalidKey)
+END Try384;
+
+PROCEDURE Try512;
+VAR k: SHA512.Key; s: SHA512.State; tag, other: SHA512.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
+BEGIN
+  ASSERT(SHA512.LoadKeyText(k, "fifteen letters") = SHA512.InvalidKey); ASSERT(SHA512.LoadKeyText(k, "") = SHA512.InvalidKey);
+  ASSERT(SHA512.LoadKeyBytes(k, empty) = SHA512.InvalidKey); ASSERT(SHA512.SignText(k, "hello", tag) = SHA512.InvalidKey);
+  ASSERT(~SHA512.VerifyText(k, "hello", tag)); ASSERT(SHA512.UpdateText(s, "") = SHA512.Closed);
+  ASSERT(SHA512.LoadKeyText(k, "a key of 24 bytes, enough") = SHA512.Ok);
+  ASSERT(SHA512.SignText(k, "hello", tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "6198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7dc");
+  ASSERT(SHA512.IsHex(tag, "6198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7dc")); ASSERT(SHA512.IsHex(tag, "6198A4AD770AC953F1EACCAAAE92F23FEECFEF36BBF59AB168EF49DF3F4230CA2017EE901B69051E6D20A7AF3D1C8CFEFAE926DE3E9692BA80EE2026B2F0B7DC"));
+  ASSERT(~SHA512.IsHex(tag, "6198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7d0")); ASSERT(~SHA512.IsHex(tag, "6198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7"));
+  ASSERT(~SHA512.IsHex(tag, "6198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7dc00")); ASSERT(~SHA512.IsHex(tag, "g198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7dc")); ASSERT(~SHA512.IsHex(tag, ""));
+  ASSERT(SHA512.VerifyText(k, "hello", tag)); ASSERT(~SHA512.VerifyText(k, "hallo", tag));
+  ASSERT(SHA512.Sign(k, "hello"::bytes, other) = SHA512.Ok); ASSERT(Bytes.Equal(tag, other));
+  ASSERT(SHA512.SignText(k, "", tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "131a48b9f48a8b4b404f05f816d13df684ccfc8fdb09b3c728c09c4a9e4c361829eb50fe338524177fc1834e669b8d7033ec18a1c0e4869e824445f515b7519d");
+  ASSERT(SHA512.SignBytes(k, empty, other) = SHA512.Ok); ASSERT(Bytes.Equal(tag, other));
+  (* Keys and messages longer than the internal block. *)
+  ASSERT(SHA512.LoadKeyBytes(k, many) = SHA512.Ok);
+  ASSERT(SHA512.SignText(k, words, tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "dda0b45a47aba27a9072bbe7d5ecab5f70fa6936afb03d7cedcc709d87089863922c4a084b302fc5314570abed70d056a1753b1bbadc8879cdf642d0b4626954"); ASSERT(SHA512.VerifyText(k, words, tag));
+  ASSERT(SHA512.LoadKeyText(k, words) = SHA512.Ok);
+  ASSERT(SHA512.SignBytes(k, many, tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "98d14f417d4c8145a016e2e6b9fa51c97fab2d53f480aa11abdee76da3200afc750c13ddabf607b5e977f494aeed9245ca73c41995cd599a0b2d48ebb35a675c"); ASSERT(SHA512.VerifyBytes(k, many, tag));
+  ASSERT(~SHA512.VerifyBytes(k, empty, tag));
+  ASSERT(SHA512.Open(s, k) = SHA512.Ok);
+  ASSERT((SHA512.UpdateText(s, words) = SHA512.Ok) & (SHA512.UpdateBytes(s, many) = SHA512.Ok) & (SHA512.UpdateText(s, "x") = SHA512.Ok));
+  ASSERT(SHA512.Finish(s, tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "6d627e885187f4d6fcdc1b4837da3fe55222d75c9e2ee17cc59fa611fd6e14742fc9452c451d838376eecd147819497b64d67f9092fe1e9779e138b84254ca6e");
+  ASSERT(SHA512.UpdateBytes(s, many) = SHA512.Closed);
+  part.start := 0; part.count := 3; ASSERT(SHA512.LoadShortKey(k, "key"::bytes, part) = SHA512.Ok);
+  SHA512.WipeKey(k); ASSERT(SHA512.Open(s, k) = SHA512.InvalidKey);
+  ASSERT(P.SHA512("aé€😀aé€", "salt"::bytes, 5, out) = P.Ok); part.count := 20;
+  ASSERT(Same(out, "c760c91fd804f3ffb959c82aabe1f87f8620ede6"));
+  part.start := 2; part.count := 4; ASSERT(P.SHA512Range("aé€😀aé€", "a salt too long"::bytes, part, 5, out) = P.Ok); part.start := 0; part.count := 20;
+  ASSERT(Same(out, "c760c91fd804f3ffb959c82aabe1f87f8620ede6"));
+  ASSERT(P.SHA512(words, "salt"::bytes, 5, out) = P.Ok);
+  ASSERT(Same(out, "bdc8e87e97e3ab2194713aa73f1aa334b9c489a6"));
+  ASSERT(P.SHA512("", "salt"::bytes, 5, out) = P.InvalidKey)
+END Try512;
+
+PROCEDURE main(): INTEGER;
+BEGIN Fill; Try256; Try384; Try512; RETURN 0 END main;
+END Main.

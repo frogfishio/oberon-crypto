@@ -1,0 +1,219 @@
+MODULE Seals;
+
+(* tests/seal, tests/seal-easy, tests/file, tests/file-easy and tests/password. *)
+IMPORT O := OpenSSL, B := Book, H := Hashes, Text;
+
+CONST
+  Sunscreen = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+  Chunk = 65536;
+
+VAR none: BYTES;
+
+PROCEDURE SHA(value: BYTES): BYTES;
+BEGIN RETURN O.Digest("sha256", value, 0) END SHA;
+
+(* The key step of XChaCha20: the ChaCha20 block without its last addition, words 0 to 3 and 12 to 15. *)
+PROCEDURE Step(key, nonce: BYTES): BYTES;
+VAR block, start, out: BYTES; i, d: INTEGER;
+BEGIN
+  start := H.A("expand 32-byte k") + key + nonce; block := O.Plain("ChaCha20", key, nonce, H.Same(0, 64)); d := 0;
+  FOR i := 0 TO 63 DO
+    IF i MOD 4 = 0 THEN d := 0 END; d := block[i] - start[i] + d;
+    IF (i < 16) OR (i >= 48) THEN out := out + H.Same(d MOD 256, 1) END; d := d DIV 256
+  END;
+  RETURN out
+END Step;
+
+(* name is OpenSSL's, or XChaCha for the longer nonce that OpenSSL lacks. *)
+PROCEDURE Seal(name: STRING; key, nonce, text, extra: BYTES): BYTES;
+VAR out: BYTES;
+BEGIN
+  IF name = "XChaCha" THEN out := O.Seal("ChaCha20-Poly1305", Step(key, O.Cut(nonce, 0, 16)), H.Same(0, 4) + O.Cut(nonce, 16, 8), text, extra)
+  ELSE out := O.Seal(name, key, nonce, text, extra) END;
+  RETURN out
+END Seal;
+
+PROCEDURE Tag(sealed: BYTES): BYTES;
+BEGIN RETURN O.Cut(sealed, LEN(sealed) - 16, 16) END Tag;
+
+PROCEDURE Cipher(module, name: STRING; size, count: INTEGER);
+VAR key, nonce, all: BYTES; n: INTEGER;
+
+  PROCEDURE Published(k, n, text, extra: BYTES);
+  VAR sealed: BYTES;
+  BEGIN
+    IF LEN(k) >= 16 THEN B.Input(k) END; IF LEN(n) >= 16 THEN B.Input(n) END; B.Input(text); IF LEN(extra) >= 16 THEN B.Input(extra) END;
+    sealed := Seal(name, k, n, text, extra); B.Want(O.Cut(sealed, 0, LEN(text))); B.Want(Tag(sealed))
+  END Published;
+
+  PROCEDURE Gcm;
+  VAR k, text, n, extra: BYTES;
+  BEGIN
+    (* The key, nonce, text and associated data of test cases 4 and 16 of the GCM submission. *)
+    k := B.Unhex("feffe9928665731c6d6a8f9467308308"); IF size = 32 THEN k := k + k END; n := B.Unhex("cafebabefacedbaddecaf888");
+    text := B.Unhex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+    extra := B.Unhex("feedfacedeadbeeffeedfacedeadbeefabaddad2"); Published(k, n, text, extra); Published(k, n, text + O.Cut(text, 0, 4), none)
+  END Gcm;
+
+BEGIN
+  B.Open("seal/src/" + module + ".ob"); key := H.D(40, size); nonce := H.D(80, count);
+  IF name = "XChaCha" THEN Published(H.Rising(80H, 32), H.Rising(40H, 24), H.A(Sunscreen), B.Unhex("50515253c0c1c2c3c4c5c6c7"))
+  ELSIF size + count = 44 THEN
+    IF name = "ChaCha20-Poly1305" THEN Published(H.Rising(80H, 32), B.Unhex("070000004041424344454647"), H.A(Sunscreen), B.Unhex("50515253c0c1c2c3c4c5c6c7")) ELSE Gcm END
+  ELSE Gcm END;
+  all := none; FOR n := 0 TO 300 DO all := all + Seal(name, key, nonce, H.D(0, n), H.D(300, n*7 MOD 50)) END; B.Want(SHA(all));
+  all := none; FOR n := 0 TO 69 DO all := all + Tag(Seal(name, key, nonce, H.D(0, 20), H.D(300, n))) END; B.Want(SHA(all));
+  B.Want(SHA(Seal(name, key, nonce, H.D(0, 5000), H.D(200, 12)))); B.Want(Tag(Seal(name, key, nonce, H.D(0, 3), none))); B.Close
+END Cipher;
+
+(* The nonces stand in the test: the first bytes of the data from 100, and for each key one of 16 bytes whose
+   first counter is 2^32 - 3. That is checked with the block cipher alone. *)
+PROCEDURE Nonces;
+VAR line, name: STRING; key, nonce, sealed: BYTES; at, size, rows, wraps: INTEGER;
+BEGIN
+  B.Open("seal/src/CheckNonces.ob"); rows := 0; wraps := 0; line := B.Next("T.Put(");
+  WHILE line # "" DO
+    nonce := B.Unhex(B.Quoted(line, 1)); at := LEN(B.Quoted(line, 1)) + 22; WHILE line[at] # "(" DO INC(at) END; size := B.Number(line, at);
+    key := H.D(40, size); name := "AES-" + B.Num(8*size) + "-GCM"; IF nonce # H.D(100, LEN(nonce)) THEN
+      INC(wraps); sealed := O.Seal(name, key, nonce, H.Same(0, 16), none);
+      ASSERT(O.Cut(sealed, 0, 16) = O.Plain("AES-" + B.Num(8*size) + "-ECB", key, none, H.D(600, 12) + B.Unhex("fffffffe")))
+    END;
+    IF LEN(nonce) >= 16 THEN B.Input(nonce) END; B.Want(SHA(O.Seal(name, key, nonce, H.D(0, 200), H.D(200, 12)))); INC(rows); line := B.Next("T.Put(")
+  END;
+  ASSERT((rows = 22) & (wraps = 2)); B.Close
+END Nonces;
+
+(* The cases stand in the test: a length, a key of 32 bytes and the message, one after the other. *)
+PROCEDURE Poly;
+VAR line: STRING; cases, tags, key: BYTES; at, n, count: INTEGER;
+BEGIN
+  B.Open("seal/src/CheckPoly.ob"); line := B.Next("CONST Cases"); line := B.Next("");
+  WHILE line[0] # "\"" DO ASSERT(B.Mark(line)); cases := cases + B.Unhex(line); line := B.Next("") END;
+  at := 0; count := 0;
+  WHILE at < LEN(cases) DO
+    n := cases[at]; key := O.Cut(cases, at + 1, 32); tags := tags + O.MAC("POLY1305", key, O.Cut(cases, at + 33, n), 0); INC(at, 33 + n); INC(count)
+  END;
+  ASSERT((at = LEN(cases)) & (count = 322)); B.Want(SHA(tags)); B.Close
+END Poly;
+
+PROCEDURE Boxes;
+
+  PROCEDURE Box(text, extra: BYTES): BYTES;
+  BEGIN RETURN H.D(80, 24) + Seal("XChaCha", H.D(40, 32), H.D(80, 24), text, extra) END Box;
+
+BEGIN
+  B.Open("seal/src/CheckBox.ob"); B.Want(Box(H.D(0, 20), H.D(200, 12))); B.Close;
+  B.Open("seal-easy/src/Main.ob"); B.Want(Box(H.A("hello"), H.A("to: ann"))); B.Want(Box(none, none)); B.Want(Box(H.words, H.words));
+  B.Want(Box(B.Unhex("6162ff"), none)); B.Close
+END Boxes;
+
+(* Every chunk with ChaCha20-Poly1305 under a key from HKDF. The nonce counts the chunks and marks the last one. *)
+PROCEDURE File(text: BYTES): BYTES;
+VAR key, nonce, out: BYTES; at, n, number, last: INTEGER;
+BEGIN
+  nonce := H.D(80, 16); key := O.HKDF("sha256", H.D(40, 32), nonce, H.A("payload"), 32); out := nonce; at := 0; number := 0;
+  REPEAT
+    n := LEN(text) - at; IF n > Chunk THEN n := Chunk END; last := 0; IF at + n = LEN(text) THEN last := 1 END;
+    out := out + O.Seal("ChaCha20-Poly1305", key, H.Same(0, 10) + H.Same(number, 1) + H.Same(last, 1), O.Cut(text, at, n), none); INC(at, n); INC(number)
+  UNTIL last = 1;
+  RETURN out
+END File;
+
+PROCEDURE Files;
+
+  PROCEDURE One(size: INTEGER);
+  BEGIN B.Want(SHA(File(H.D(0, size)))) END One;
+
+BEGIN
+  B.Open("file/src/Main.ob"); One(0); One(1); One(16); One(1000); One(Chunk - 1); One(Chunk); One(Chunk + 1); One(2*Chunk); One(2*Chunk + 777); B.Close;
+  B.Open("file-easy/src/Main.ob"); B.Want(File(H.A("hello"))); B.Close
+END Files;
+
+(* Each row holds its own inputs: the password, the salt, three costs, the digest of the result and its length. *)
+PROCEDURE Rows(word: STRING);
+VAR line: STRING; password, salt, out: BYTES; first, at, a, b, c, size, rows: INTEGER;
+BEGIN
+  B.Rewind; rows := 0; line := B.Next(word + "(");
+  WHILE line # "" DO
+    IF line[LEN(word) + 1] = "\"" THEN password := H.A(B.Quoted(line, 1)); first := 3 ELSE password := H.words; first := 1 END;
+    IF B.Quoted(line, first) = "salt" THEN salt := H.A("salt") ELSE salt := B.Unhex(B.Quoted(line, first)) END;
+    IF LEN(salt) >= 16 THEN B.Input(salt) END;
+    at := LEN(line) - 1; WHILE line[at] # "o" DO DEC(at) END; size := B.Number(line, at);
+    at := 0; WHILE ~((line[at] = ":") & (line[at + 1] = ":")) DO INC(at) END;
+    a := B.Number(line, at); b := B.Number(line, at); c := B.Number(line, at);
+    IF word = "Try" THEN out := O.Argon2id(password, salt, a, b, c, size) ELSE out := O.Scrypt(password, salt, a, b, c, size) END;
+    B.Want(SHA(out)); INC(rows); line := B.Next(word + "(")
+  END;
+  IF word = "Try" THEN ASSERT(rows = 36) ELSE ASSERT(rows = 14) END
+END Rows;
+
+PROCEDURE Base64(data: BYTES): STRING;
+CONST Letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+VAR out: STRING; i, bits, value: INTEGER;
+BEGIN
+  out := ""; bits := 0; value := 0;
+  FOR i := 0 TO LEN(data) - 1 DO
+    value := value*256 + data[i]; INC(bits, 8);
+    WHILE bits >= 6 DO DEC(bits, 6); out := out + STR(Letters[ASR(value, bits) MOD 64]) END; value := value MOD 64
+  END;
+  IF bits > 0 THEN out := out + STR(Letters[LSL(value, 6 - bits) MOD 64]) END;
+  RETURN out
+END Base64;
+
+PROCEDURE Passwords;
+
+  PROCEDURE Stored(salt: BYTES; m, t, p: INTEGER);
+  BEGIN
+    B.WantText("$argon2id$v=19$m=" + B.Num(m) + ",t=" + B.Num(t) + ",p=" + B.Num(p) + "$" + Base64(salt) + "$" + Base64(O.Argon2id(H.A("open sesame"), salt, m, t, p, 32)))
+  END Stored;
+
+BEGIN
+  B.Open("password/src/Main.ob"); Rows("Try"); Rows("Old"); B.Want(O.Argon2id(H.A("password"), H.A("somesalt"), 64, 2, 2, 40));
+  B.Want(O.Scrypt(H.A("password"), H.A("salt"), 2, 1, 1, 32));
+  Stored(H.Rising(100, 16), 32, 1, 1); Stored(H.Rising(0, 64), 100, 3, 4); Stored(H.A("8 bytes!"), 33, 2, 1); B.Close
+END Passwords;
+
+(* The whole format of Crypto.PasswordBox: the head, both halves of the 64 bytes, the nonce, and the head with the associated text under the tag. *)
+PROCEDURE Locked;
+CONST Head = 58;
+
+  PROCEDURE Four(value: INTEGER): BYTES;
+  VAR out: BYTES; i: INTEGER;
+  BEGIN FOR i := 0 TO 3 DO out := out + H.Same(ASR(value, 24 - 8*i) MOD 256, 1) END; RETURN out END Four;
+
+  (* What the scripted source of tests/host/entropy gives for one call. *)
+  PROCEDURE Drawn(call, count: INTEGER): BYTES;
+  VAR out: BYTES; i: INTEGER;
+  BEGIN FOR i := 0 TO count - 1 DO out := out + H.Same((call + 7*i) MOD 251 + 1, 1) END; RETURN out END Drawn;
+
+  PROCEDURE One(password, text, extra, salt, nonce: BYTES; m, t, p: INTEGER);
+  VAR head, both: BYTES;
+  BEGIN
+    both := O.Argon2id(password, salt, m, t, p, 64);
+    head := H.Same(1, 1) + Four(m) + Four(t) + H.Same(p, 1) + salt + O.Cut(both, 32, 32); ASSERT(LEN(head) = Head);
+    B.Want(head + nonce + Seal("XChaCha", O.Cut(both, 0, 32), nonce, text, head + extra))
+  END One;
+
+  (* The right key, but another check value under a tag that fits: such a message could be built to open with many keys. *)
+  PROCEDURE Forged(password, text: BYTES);
+  VAR head: BYTES;
+  BEGIN
+    head := H.Same(1, 1) + Four(64) + Four(2) + H.Same(1, 1) + H.D(120, 16) + H.D(160, 32);
+    B.Want(head + H.D(80, 24) + Seal("XChaCha", O.Cut(O.Argon2id(password, H.D(120, 16), 64, 2, 1, 64), 0, 32), H.D(80, 24), text, head))
+  END Forged;
+
+BEGIN
+  B.Open("password-box/src/Main.ob"); One(H.A("open sesame"), H.A("hello"), H.A("to: ann"), H.D(120, 16), H.D(80, 24), 64, 2, 1); One(H.A("open sesame"), none, none, H.D(120, 16), H.D(80, 24), 100, 1, 3);
+  One(H.A("p\u{E9}\u{1F600}"), B.Unhex("6162ff"), H.A("\u{20AC}"), H.D(120, 16), H.D(80, 24), 64, 1, 1); One(H.A("open sesame"), H.Rising(0, 32), H.A("archive"), H.D(120, 16), H.D(80, 24), 65536, 3, 4); Forged(H.A("open sesame"), H.A("hello")); B.Close;
+  (* The same the other way round: what sealing gives if it draws these bytes. *)
+  B.Open("random-script/src/Main.ob"); One(H.A("open sesame"), H.A("hello"), H.A("to: ann"), Drawn(1, 16), Drawn(2, 24), 64, 2, 1); B.Close
+END Locked;
+
+PROCEDURE Run*;
+BEGIN
+  (* HChaCha20 against its published example, from the draft of XChaCha20, 2.2.1. *)
+  ASSERT(B.Hex(Step(H.Rising(0, 32), B.Unhex("000000090000004a0000000031415927"))) = "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc");
+  Poly; Cipher("CheckChaCha", "ChaCha20-Poly1305", 32, 12); Cipher("CheckXChaCha", "XChaCha", 32, 24);
+  Cipher("CheckAES128", "AES-128-GCM", 16, 12); Cipher("CheckAES256", "AES-256-GCM", 32, 12); Nonces; Boxes; Files; Passwords; Locked
+END Run;
+END Seals.

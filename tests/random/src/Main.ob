@@ -1,0 +1,43 @@
+MODULE Main;
+(* The real source of this machine. These checks show that it is connected, not that it is secure. *)
+IMPORT Random := Crypto.Core.Random;
+
+(* Two fills of at least 32 bytes agree with a chance of at most 2^-256. *)
+PROCEDURE Differ(VAR a, b: ARRAY OF BYTE);
+VAR i, start, same: INTEGER;
+BEGIN
+  ASSERT(Random.Fill(a) = Random.Ok); ASSERT(Random.Fill(b) = Random.Ok);
+  (* No 32-byte window repeats between calls or stays unwritten. *)
+  FOR start := 0 TO LEN(a) - 32 DO
+    same := 0; FOR i := start TO start + 31 DO IF a[i] = b[i] THEN INC(same) END END;
+    ASSERT(same < 32);
+    same := 0; FOR i := start TO start + 31 DO IF a[i] = 0 THEN INC(same) END END;
+    ASSERT(same < 32)
+  END;
+  (* Nor does one 256-byte request repeat the one before. *)
+  same := 0; FOR i := 256 TO LEN(a) - 1 DO IF a[i] = a[i - 256] THEN INC(same) END END;
+  ASSERT((LEN(a) < 288) OR (same < LEN(a) - 256))
+END Differ;
+
+(* Each of the n parts of the range gets its share of the draws. slack is about 9 times the usual deviation, so a sound source fails this
+   less than once in 10^12 runs. The parts of 3*2^61 differ by a factor of two when no word is refused. *)
+PROCEDURE Even(n, parts, draws, slack: INTEGER);
+VAR hits: ARRAY 1000 OF INTEGER; i, value: INTEGER;
+BEGIN
+  FOR i := 0 TO parts - 1 DO hits[i] := 0 END;
+  FOR i := 1 TO draws DO ASSERT(Random.Below(n, value) = Random.Ok); INC(hits[value DIV (n DIV parts)]) END;
+  FOR i := 0 TO parts - 1 DO ASSERT(ABS(hits[i] - draws DIV parts) < slack) END
+END Even;
+
+PROCEDURE main(): INTEGER;
+VAR a, b: ARRAY 32 OF BYTE; c, d: ARRAY 256 OF BYTE; e, f: ARRAY 257 OF BYTE; g, h: ARRAY 1000 OF BYTE;
+    i, value: INTEGER;
+BEGIN
+  Differ(a, b); Differ(c, d); Differ(e, f); Differ(g, h);
+  FOR i := 1 TO 200 DO
+    ASSERT(Random.Below(i, value) = Random.Ok); ASSERT((value >= 0) & (value < i))
+  END;
+  Even(3, 3, 30000, 900); Even(10, 10, 40000, 600); Even(1000, 1000, 100000, 95); Even(6917529027641081856, 3, 30000, 900);
+  RETURN 0
+END main;
+END Main.

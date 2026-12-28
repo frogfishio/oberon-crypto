@@ -1,0 +1,53 @@
+MODULE Main;
+(* Runs against tests/host/memory, which refuses the page it is told to. *)
+IMPORT Crypto.Password, A := Crypto.Argon2id, S := Crypto.Scrypt, P := Crypto.Internal.Pages, Bytes, M := Bytes.Managed, X := Crypto.PasswordBox, K := Crypto.SecretBox;
+
+(* However a call of PasswordBox ends, it gives back all its pages, and a refused one takes none before it knows the cost. *)
+PROCEDURE Box;
+VAR cost, most: X.Cost; sealed, out, data: BYTES; key: K.Key; secret: ARRAY K.KeySize OF BYTE; big: ARRAY X.KeyBytes OF BYTE; part: Bytes.Range; fail: INTEGER;
+BEGIN
+  cost.memory := 300; cost.passes := 1; cost.lanes := 1; secret[0] := 1; ASSERT(K.LoadKey(key, secret) = K.Ok);
+  P.Script(0); ASSERT(X.SealKeyWith("password", key, "", cost, sealed) = X.Ok); ASSERT((P.calls = 5) & (P.left = 0));
+  out := sealed; data := sealed;
+  FOR fail := 1 TO 5 DO
+    P.Script(fail); ASSERT(X.SealBytesWith("password", data, "", cost, out) = X.NoMemory); ASSERT((P.calls = fail) & (P.left = 0));
+    P.Script(fail); ASSERT(X.OpenBytes("password", sealed, out) = X.NoMemory); ASSERT((P.calls = fail) & (P.left = 0));
+    P.Script(fail); ASSERT(X.OpenKey("password", sealed, key) = X.NoMemory); ASSERT((P.calls = fail) & (P.left = 0))
+  END;
+  P.Script(0); ASSERT(X.OpenBytes("Password", sealed, out) = X.NotAuthentic); ASSERT((P.calls = 5) & (P.left = 0));
+  P.Script(0); ASSERT(X.OpenBytesWith("password", sealed, "other", cost, out) = X.NotAuthentic); ASSERT((P.calls = 5) & (P.left = 0));
+  ASSERT(out = sealed);
+  (* Over the limit of the caller, over the usual one, and over what Argon2id can: 256 MiB and 1 KiB, 4 passes over 256 MiB, 4 GiB. *)
+  P.Script(0); most := cost; most.memory := 299; ASSERT(X.OpenBytesWith("password", sealed, "", most, out) = X.TooLarge); ASSERT(P.calls = 0);   (* fault password-box-late *)
+  part.start := 0; part.count := X.KeyBytes; ASSERT(M.CopyFrom(sealed, part, big, 0));
+  big[1] := 0; big[2] := 4; big[3] := 0; big[4] := 1; ASSERT(M.Freeze(big, X.KeyBytes, data) = M.Ok); ASSERT(X.OpenBytes("password", data, out) = X.TooLarge);
+  big[4] := 0; big[8] := 4; ASSERT(M.Freeze(big, X.KeyBytes, data) = M.Ok); ASSERT(X.OpenKey("password", data, key) = X.TooLarge);
+  big[1] := 255; big[8] := 1; ASSERT(M.Freeze(big, X.KeyBytes, data) = M.Ok); ASSERT(X.OpenBytes("password", data, out) = X.TooLarge);
+  ASSERT(P.calls = 0); ASSERT(out = sealed);
+  P.Script(0); ASSERT(X.OpenKey("password", sealed, key) = X.Ok); ASSERT(P.left = 0)
+END Box;
+
+PROCEDURE main(): INTEGER;
+VAR cost: A.Cost; old: S.Cost; output: ARRAY 16 OF BYTE; text: STRING; i, fail: INTEGER;
+BEGIN
+  cost.memory := 300; cost.passes := 1; cost.lanes := 1; old.n := 1024; old.block := 2; old.lanes := 1;
+  text := "before";
+  FOR fail := 1 TO 5 DO
+    P.Script(fail); ASSERT(A.Derive("password", "somesalt"::bytes, cost, output) = A.NoMemory); ASSERT(P.calls = fail);
+    P.Script(fail); ASSERT(Password.HashPasswordWith("password", cost, text) = Password.NoMemory)
+  END;
+  FOR fail := 1 TO 4 DO P.Script(fail); ASSERT(S.Derive("password", "salt"::bytes, old, output) = S.NoMemory) END;
+  ASSERT(text = "before"); FOR i := 0 TO 15 DO ASSERT(output[i] = 0) END;
+  (* No page is asked for when a stored text demands too much, and only as many as the cost says otherwise. *)
+  P.Script(1);
+  ASSERT(Password.CheckPassword("password", "$argon2id$v=19$m=262145,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") = Password.TooLarge);
+  ASSERT(Password.CheckPassword("password", "$argon2id$v=19$m=32,t=999999,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") = Password.TooLarge);
+  cost.memory := 262145; ASSERT(A.Derive("password", "somesalt"::bytes, cost, output) = A.TooLarge);
+  old.n := 1048576; old.block := 32; ASSERT(S.Derive("password", "salt"::bytes, old, output) = S.TooLarge);
+  ASSERT(P.calls = 0);
+  P.Script(0); cost.memory := 300; ASSERT(A.Derive("password", "somesalt"::bytes, cost, output) = A.Ok); ASSERT(P.calls = 5);
+  P.Script(0); old.n := 1024; old.block := 2; ASSERT(S.Derive("password", "salt"::bytes, old, output) = S.Ok); ASSERT(P.calls = 4);
+  ASSERT(P.left = 0); Box;
+  RETURN 0
+END main;
+END Main.

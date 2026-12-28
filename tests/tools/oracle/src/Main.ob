@@ -1,0 +1,28 @@
+MODULE Main;
+
+(* Makes the expected values in the tests of this package again, without any code of the library, and compares
+   them with what stands in the test files. Hash functions, ciphers, key derivation, signatures, key agreement and
+   large numbers come from OpenSSL's libcrypto, BLAKE3 from its authors' C code, which LLVM carries.
+   A long hexadecimal constant in a test that no part of this program accounts for is reported, too.
+   What a wrong input must give, a status, is no computed value. Those statuses are in the tests by hand, except
+   for key files, where KeyFiles is a second reader.
+
+   Put this folder beside a copy of the standard library in a workspace. Oberon 1.2.0 links foreign code only if that needs
+   no other calls of the system than those it knows, and libcrypto needs more. So its first build fails at the link, but
+   leaves the object files, and cc links those:
+     LLD_REPRODUCE=$PWD/parts.tar oberon build . -O -l System -o oracle
+     mkdir parts; tar xf parts.tar -C parts
+     cc -Wl,-dead_strip $(find parts -name main.o -o -name runtime.a) -LOPENSSL/lib -lcrypto LLVM/lib/libLLVMSupport.a -o oracle
+   Run it in the folder tests of this package. OpenSSL 4.1.0 and LLVM 23 were used. It ends with
+   the number of wrong values, and with status 1 if there is one. Nothing here is a part of the package. *)
+IMPORT Hashes, Seals, Publics, Lattices, KeyFiles, B := Book;
+
+PROCEDURE main(): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  Hashes.Run; Seals.Run; Publics.Run; Lattices.Run; KeyFiles.Run;
+  B.Say(B.Num(B.files) + " files, " + B.Num(B.made) + " values made again, " + B.Num(B.missing) + " wrong");
+  status := 0; IF B.missing > 0 THEN status := 1 END;
+  RETURN status
+END main;
+END Main.

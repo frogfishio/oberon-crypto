@@ -1,0 +1,186 @@
+MODULE PKey;
+
+(* OpenSSL's keys, signatures and large numbers, for the tables of the tests of the public-key modules.
+   Keys come in as key files. A null key is one that OpenSSL refuses. *)
+IMPORT C, B := Bytes.Managed;
+
+CONST PKCS1* = 1; PSS* = 6;   (* OpenSSL's numbers for the two paddings *)
+
+TYPE Key* = C.Pointer; Number* = C.Pointer; Big = ARRAY 8192 OF BYTE;
+
+VAR big: Big; room: C.Pointer;
+
+EXTERN "C" PROCEDURE memory(): C.Pointer ["BIO_s_mem"];
+EXTERN "C" PROCEDURE fileNew(kind: C.Pointer): C.Pointer ["BIO_new"];
+EXTERN "C" PROCEDURE fileWrite(file: C.Pointer; data: BYTES): INT32 ["BIO_write"];
+EXTERN "C" PROCEDURE fileRead(file: C.Pointer; VAR data: Big; most: INTEGER): INT32 ["BIO_read"];
+EXTERN "C" PROCEDURE fileFree(file: C.Pointer): INT32 ["BIO_free"];
+EXTERN "C" PROCEDURE publicDER(file, old: C.Pointer): C.Pointer ["d2i_PUBKEY_bio"];
+EXTERN "C" PROCEDURE publicPEM(file, old, ask: C.Pointer; password: CSTRING): C.Pointer ["PEM_read_bio_PUBKEY"];
+EXTERN "C" PROCEDURE privateDER(file, old: C.Pointer): C.Pointer ["d2i_PrivateKey_bio"];
+EXTERN "C" PROCEDURE privatePEM(file, old, ask: C.Pointer; password: CSTRING): C.Pointer ["PEM_read_bio_PrivateKey"];
+EXTERN "C" PROCEDURE writeDER(file, key: C.Pointer): INT32 ["i2d_PUBKEY_bio"];
+EXTERN "C" PROCEDURE writePEM(file, key: C.Pointer): INT32 ["PEM_write_bio_PUBKEY"];
+EXTERN "C" PROCEDURE writePrivate(file, key, cipher, password: C.Pointer; size: INTEGER; ask, data: C.Pointer): INT32 ["PEM_write_bio_PKCS8PrivateKey"];
+EXTERN "C" PROCEDURE rawPrivate(context: C.Pointer; name: CSTRING; properties: C.Pointer; key: BYTES): C.Pointer ["EVP_PKEY_new_raw_private_key_ex"];
+EXTERN "C" PROCEDURE rawPublic(context: C.Pointer; name: CSTRING; properties: C.Pointer; key: BYTES): C.Pointer ["EVP_PKEY_new_raw_public_key_ex"];
+EXTERN "C" PROCEDURE getPublic(key: C.Pointer; VAR out: Big; VAR size: INTEGER): INT32 ["EVP_PKEY_get_raw_public_key"];
+EXTERN "C" PROCEDURE keyFree(key: C.Pointer) ["EVP_PKEY_free"];
+
+EXTERN "C" PROCEDURE taskNew(context, key, properties: C.Pointer): C.Pointer ["EVP_PKEY_CTX_new_from_pkey"];
+EXTERN "C" PROCEDURE taskFree(task: C.Pointer) ["EVP_PKEY_CTX_free"];
+EXTERN "C" PROCEDURE deriveInit(task: C.Pointer): INT32 ["EVP_PKEY_derive_init"];
+EXTERN "C" PROCEDURE derivePeer(task, peer: C.Pointer): INT32 ["EVP_PKEY_derive_set_peer"];
+EXTERN "C" PROCEDURE derive(task: C.Pointer; VAR out: Big; VAR size: INTEGER): INT32 ["EVP_PKEY_derive"];
+EXTERN "C" PROCEDURE verifyInit(task: C.Pointer): INT32 ["EVP_PKEY_verify_init"];
+EXTERN "C" PROCEDURE setDigest(task, kind: C.Pointer): INT32 ["EVP_PKEY_CTX_set_signature_md"];
+EXTERN "C" PROCEDURE setPadding(task: C.Pointer; padding: INTEGER): INT32 ["EVP_PKEY_CTX_set_rsa_padding"];
+EXTERN "C" PROCEDURE setSalt(task: C.Pointer; size: INTEGER): INT32 ["EVP_PKEY_CTX_set_rsa_pss_saltlen"];
+EXTERN "C" PROCEDURE verify(task: C.Pointer; signature, digest: BYTES): INT32 ["EVP_PKEY_verify"];
+EXTERN "C" PROCEDURE digestKind(name: CSTRING): C.Pointer ["EVP_get_digestbyname"];
+
+EXTERN "C" PROCEDURE messageNew(): C.Pointer ["EVP_MD_CTX_new"];
+EXTERN "C" PROCEDURE messageFree(ctx: C.Pointer) ["EVP_MD_CTX_free"];
+EXTERN "C" PROCEDURE signInit(ctx, task, kind, engine, key: C.Pointer): INT32 ["EVP_DigestSignInit"];
+EXTERN "C" PROCEDURE signAll(ctx: C.Pointer; VAR out: Big; VAR size: INTEGER; data: BYTES): INT32 ["EVP_DigestSign"];
+EXTERN "C" PROCEDURE checkInit(ctx, task, kind, engine, key: C.Pointer): INT32 ["EVP_DigestVerifyInit"];
+EXTERN "C" PROCEDURE checkAll(ctx: C.Pointer; signature, data: BYTES): INT32 ["EVP_DigestVerify"];
+
+EXTERN "C" PROCEDURE roomNew(): C.Pointer ["BN_CTX_new"];
+EXTERN "C" PROCEDURE numberNew(): C.Pointer ["BN_new"];
+EXTERN "C" PROCEDURE numberFree(a: C.Pointer) ["BN_free"];
+EXTERN "C" PROCEDURE numberFrom(data: BYTES; old: C.Pointer): C.Pointer ["BN_bin2bn"];
+EXTERN "C" PROCEDURE numberTo(a: C.Pointer; VAR out: Big; size: INTEGER): INT32 ["BN_bn2binpad"];
+EXTERN "C" PROCEDURE numberLow(a: C.Pointer; VAR out: Big; size: INTEGER): INT32 ["BN_bn2lebinpad"];
+EXTERN "C" PROCEDURE add(r, a, b, m, room: C.Pointer): INT32 ["BN_mod_add"];
+EXTERN "C" PROCEDURE sub(r, a, b, m, room: C.Pointer): INT32 ["BN_mod_sub"];
+EXTERN "C" PROCEDURE mul(r, a, b, m, room: C.Pointer): INT32 ["BN_mod_mul"];
+EXTERN "C" PROCEDURE power(r, a, e, m, room: C.Pointer): INT32 ["BN_mod_exp"];
+EXTERN "C" PROCEDURE reduce(r, a, m, room: C.Pointer): INT32 ["BN_nnmod"];
+EXTERN "C" PROCEDURE compare(a, b: C.Pointer): INT32 ["BN_ucmp"];
+EXTERN "C" PROCEDURE symbol(a, p, room: C.Pointer): INT32 ["BN_kronecker"];
+EXTERN "C" PROCEDURE clearErrors() ["ERR_clear_error"];
+
+PROCEDURE Out(size: INTEGER): BYTES;
+VAR out: BYTES;
+BEGIN ASSERT(B.Freeze(big, size, out) = B.Ok); RETURN out END Out;
+
+(* ---- keys *)
+PROCEDURE File(data: BYTES): C.Pointer;
+VAR file: C.Pointer;
+BEGIN file := fileNew(memory()); IF LEN(data) > 0 THEN ASSERT(fileWrite(file, data) = LEN(data)) END; RETURN file END File;
+
+PROCEDURE Read*(data: BYTES; private: BOOLEAN): Key;
+VAR file, key: C.Pointer; pem: BOOLEAN;
+BEGIN
+  file := File(data); pem := (LEN(data) > 0) & (data[0] = 45);
+  IF private THEN
+    IF pem THEN key := privatePEM(file, NIL, NIL, "") ELSE key := privateDER(file, NIL) END
+  ELSIF pem THEN key := publicPEM(file, NIL, NIL, "")
+  ELSE key := publicDER(file, NIL) END;
+  ASSERT(fileFree(file) = 1); clearErrors();
+  RETURN key
+END Read;
+
+PROCEDURE Free*(key: Key);
+BEGIN keyFree(key) END Free;
+
+PROCEDURE Contents(file: C.Pointer): BYTES;
+VAR size: INTEGER;
+BEGIN size := fileRead(file, big, LEN(big)); ASSERT((size > 0) & (size < LEN(big))); ASSERT(fileFree(file) = 1); RETURN Out(size) END Contents;
+
+PROCEDURE DER*(key: Key): BYTES;
+VAR file: C.Pointer;
+BEGIN file := File(BYTES(""::bytes)); ASSERT(writeDER(file, key) = 1); RETURN Contents(file) END DER;
+
+PROCEDURE PEM*(key: Key; private: BOOLEAN): BYTES;
+VAR file: C.Pointer;
+BEGIN
+  file := File(BYTES(""::bytes));
+  IF private THEN ASSERT(writePrivate(file, key, NIL, NIL, 0, NIL, NIL) = 1) ELSE ASSERT(writePEM(file, key) = 1) END;
+  RETURN Contents(file)
+END PEM;
+
+(* Ed25519 or X25519 from 32 bytes. *)
+PROCEDURE Raw*(name: STRING; data: BYTES; private: BOOLEAN): Key;
+VAR key: C.Pointer;
+BEGIN
+  IF private THEN key := rawPrivate(NIL, name, NIL, data) ELSE key := rawPublic(NIL, name, NIL, data) END;
+  clearErrors();
+  RETURN key
+END Raw;
+
+PROCEDURE PublicOf*(key: Key): BYTES;
+VAR size: INTEGER;
+BEGIN size := LEN(big); ASSERT(getPublic(key, big, size) = 1); RETURN Out(size) END PublicOf;
+
+(* ---- what they do. Nothing at all where OpenSSL refuses. *)
+PROCEDURE Agree*(own, peer: Key): BYTES;
+VAR task: C.Pointer; size: INTEGER; out: BYTES;
+BEGIN
+  task := taskNew(NIL, own, NIL); ASSERT(deriveInit(task) = 1); size := LEN(big);
+  IF (derivePeer(task, peer) = 1) & (derive(task, big, size) = 1) THEN out := Out(size) END;
+  taskFree(task); clearErrors();
+  RETURN out
+END Agree;
+
+(* Ed25519 *)
+PROCEDURE Sign*(key: Key; message: BYTES): BYTES;
+VAR ctx: C.Pointer; size: INTEGER;
+BEGIN
+  ctx := messageNew(); size := LEN(big); ASSERT(signInit(ctx, NIL, NIL, NIL, key) = 1); ASSERT(signAll(ctx, big, size, message) = 1); messageFree(ctx);
+  RETURN Out(size)
+END Sign;
+
+PROCEDURE Verify*(key: Key; message, signature: BYTES): BOOLEAN;
+VAR ctx: C.Pointer; ok: BOOLEAN;
+BEGIN
+  ctx := messageNew(); ASSERT(checkInit(ctx, NIL, NIL, NIL, key) = 1); ok := checkAll(ctx, signature, message) = 1; messageFree(ctx); clearErrors();
+  RETURN ok
+END Verify;
+
+(* RSA with a padding, and ECDSA with 0 for it. *)
+PROCEDURE VerifyDigest*(key: Key; padding: INTEGER; digest, signature: BYTES): BOOLEAN;
+VAR task: C.Pointer; ok: BOOLEAN; name: STRING;
+BEGIN
+  IF LEN(digest) = 32 THEN name := "sha256" ELSIF LEN(digest) = 48 THEN name := "sha384" ELSE name := "sha512" END;
+  task := taskNew(NIL, key, NIL); ASSERT(verifyInit(task) = 1);
+  IF padding # 0 THEN ASSERT(setPadding(task, padding) = 1) END;
+  ASSERT(setDigest(task, digestKind(name)) = 1); IF padding = PSS THEN ASSERT(setSalt(task, -1) = 1) END;
+  ok := verify(task, signature, digest) = 1; taskFree(task); clearErrors();
+  RETURN ok
+END VerifyDigest;
+
+(* ---- numbers, the highest byte first *)
+PROCEDURE From*(data: BYTES): Number;
+BEGIN RETURN numberFrom(data, NIL) END From;
+
+PROCEDURE Drop*(VAR a: Number);
+BEGIN numberFree(a); a := NIL END Drop;
+
+PROCEDURE Bytes*(a: Number; size: INTEGER): BYTES;
+BEGIN ASSERT(numberTo(a, big, size) = size); RETURN Out(size) END Bytes;
+
+PROCEDURE Low*(a: Number; size: INTEGER): BYTES;
+BEGIN ASSERT(numberLow(a, big, size) = size); RETURN Out(size) END Low;
+
+(* what is "+", "-", "*", "^" or "%", which leaves out b. The result is below m. *)
+PROCEDURE Do*(what: CHAR; a, b, m: Number): Number;
+VAR r: Number; ok: INTEGER;
+BEGIN
+  r := numberNew();
+  IF what = "+" THEN ok := add(r, a, b, m, room) ELSIF what = "-" THEN ok := sub(r, a, b, m, room)
+  ELSIF what = "*" THEN ok := mul(r, a, b, m, room) ELSIF what = "^" THEN ok := power(r, a, b, m, room)
+  ELSE ok := reduce(r, a, m, room) END;
+  ASSERT(ok = 1);
+  RETURN r
+END Do;
+
+PROCEDURE Less*(a, b: Number): BOOLEAN;
+BEGIN RETURN compare(a, b) < 0 END Less;
+
+PROCEDURE IsSquare*(a, p: Number): BOOLEAN;
+BEGIN RETURN symbol(a, p, room) # -1 END IsSquare;
+
+BEGIN room := roomNew()
+END PKey.

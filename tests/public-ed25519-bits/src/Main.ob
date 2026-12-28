@@ -1,0 +1,31 @@
+MODULE Main;
+(* A signature with any one bit of it, of the key or of the message changed is refused. *)
+IMPORT E := Crypto.Core.Ed25519, T := Vectors, Cases;
+
+PROCEDURE Flip(VAR data: ARRAY OF BYTE; bit: INTEGER);
+BEGIN data[bit DIV 8] := ORD(BITS(data[bit DIV 8]) / {bit MOD 8}) END Flip;
+
+PROCEDURE main(): INTEGER;
+VAR public: ARRAY 32 OF BYTE; message: ARRAY 2 OF BYTE; signature: E.Signature; p, q: E.PublicKey; at, i: INTEGER;
+BEGIN
+  at := 0; T.Take(Cases.test3, at, public); T.Take(Cases.test3, at, message); T.Take(Cases.test3, at, signature);
+  ASSERT(E.ImportPublic(public, p) = E.Ok); ASSERT(E.Verify(p, message, signature) = E.Ok);
+  FOR i := 0 TO 511 DO
+    Flip(signature, i); ASSERT(E.Verify(p, message, signature) = E.NotAuthentic); Flip(signature, i)
+  END;
+  FOR i := 0 TO 15 DO
+    Flip(message, i); ASSERT(E.Verify(p, message, signature) = E.NotAuthentic); Flip(message, i)
+  END;
+  FOR i := 0 TO 255 DO
+    Flip(public, i);
+    IF Cases.change[i] = 75 THEN ASSERT(E.ImportPublic(public, q) = E.InvalidKey)
+    ELSE
+      ASSERT(Cases.change[i] = 83); ASSERT(E.ImportPublic(public, q) = E.Ok);
+      ASSERT(E.Verify(q, message, signature) = E.NotAuthentic)
+    END;
+    Flip(public, i)
+  END;
+  ASSERT(E.Verify(p, message, signature) = E.Ok);
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,62 @@
+(* Expected values: OpenSSL, through tests/tools/oracle. *)
+MODULE CheckSHAKE128;
+IMPORT SYSTEM, Bytes, D := Crypto.Core.SHA256, T := Common, H := Crypto.Core.SHAKE128;
+
+PROCEDURE All(VAR s: D.State; hex: ARRAY OF BYTE);
+VAR digest: D.Digest;
+BEGIN
+  ASSERT(D.Finish(s, digest) = D.Ok); ASSERT(T.Same(digest, hex))   (* fault shake-rate *)
+END All;
+
+PROCEDURE Add(VAR s: D.State; data: ARRAY OF BYTE; count: INTEGER);
+VAR part: Bytes.Range;
+BEGIN part.start := 0; part.count := count; ASSERT(D.UpdateRange(s, data, part) = D.Ok) END Add;
+
+(* Every message length through 345, then output around every edge of 168 bytes. *)
+PROCEDURE Lengths;
+VAR s, start: H.State; all: D.State; part: Bytes.Range; i: INTEGER; o: ARRAY 40 OF BYTE; whole: ARRAY 505 OF BYTE;
+    none: ARRAY 1 OF BYTE; o167: ARRAY 167 OF BYTE; o168: ARRAY 168 OF BYTE; o169: ARRAY 169 OF BYTE; o336: ARRAY 336 OF BYTE; o337: ARRAY 337 OF BYTE;
+BEGIN
+  H.Hash("abc"::bytes, o); ASSERT(T.Same(o, "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc844c50af32acd3f2c"::bytes));
+  H.Hash(""::bytes, o); ASSERT(T.Same(o, "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef263cb1eea988004b93"::bytes));
+  D.Open(all);
+  FOR i := 0 TO 345 DO
+    part.start := i MOD 7; part.count := i; ASSERT(H.HashRange(T.data, part, o) = H.Ok); Add(all, o, 40)
+  END;
+  All(all, "aa3dcc5e1e7c949641a949eefa135a3b324ca0c5a6928423ca130c1f5aa774cc"::bytes);
+  part.start := 0; part.count := 500; H.Open(start); ASSERT(H.UpdateRange(start, T.data, part) = H.Ok);
+  s := start; ASSERT(H.Finish(s, whole) = H.Ok); D.Open(all); Add(all, whole, 505); All(all, "67436a655b51252f0cd7a2c485874588905e8aab7d3e8686b5d933f470f90bce"::bytes);
+  s := start; ASSERT(H.Finish(s, none) = H.Ok); ASSERT(Bytes.StartsWith(whole, none));
+  s := start; ASSERT(H.Finish(s, o167) = H.Ok); ASSERT(Bytes.StartsWith(whole, o167));
+  s := start; ASSERT(H.Finish(s, o168) = H.Ok); ASSERT(Bytes.StartsWith(whole, o168));
+  s := start; ASSERT(H.Finish(s, o169) = H.Ok); ASSERT(Bytes.StartsWith(whole, o169));
+  s := start; ASSERT(H.Finish(s, o336) = H.Ok); ASSERT(Bytes.StartsWith(whole, o336));
+  s := start; ASSERT(H.Finish(s, o337) = H.Ok); ASSERT(Bytes.StartsWith(whole, o337))
+END Lengths;
+
+PROCEDURE Splits;
+VAR s: H.State; part: Bytes.Range; whole, o: ARRAY 40 OF BYTE; at: INTEGER;
+BEGIN
+  part.start := 0; part.count := 177; ASSERT(H.HashRange(T.data, part, whole) = H.Ok);
+  FOR at := 0 TO 177 DO
+    H.Open(s); part.start := 0; part.count := at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    part.start := at; part.count := 177 - at; ASSERT(H.UpdateRange(s, T.data, part) = H.Ok);
+    ASSERT(H.Finish(s, o) = H.Ok); ASSERT(Bytes.Equal(o, whole))
+  END
+END Splits;
+
+PROCEDURE Refusals;
+VAR s: H.State; part: Bytes.Range; o: ARRAY 40 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 39 DO o[i] := 85 END;
+  ASSERT(H.Finish(s, o) = H.Closed); ASSERT(H.Update(s, T.data) = H.Closed);
+  H.Open(s); H.Wipe(s); ASSERT(H.Finish(s, o) = H.Closed);
+  part.start := 1; part.count := LEN(T.data); ASSERT(H.HashRange(T.data, part, o) = H.InvalidRange);
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1); ASSERT(H.Update(s, T.data) = H.TooLarge);
+  FOR i := 0 TO 39 DO ASSERT(o[i] = 85) END;
+  H.Open(s); ASSERT(H.Finish(s, o) = H.Ok); ASSERT(H.Finish(s, o) = H.Closed)
+END Refusals;
+
+PROCEDURE Run*;
+BEGIN Lengths; Splits; Refusals END Run;
+END CheckSHAKE128.

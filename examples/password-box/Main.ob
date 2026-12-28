@@ -1,0 +1,23 @@
+MODULE Main;
+IMPORT Crypto, Crypto.PasswordBox, IO, IO.Console;
+
+PROCEDURE Print(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok) END Print;
+
+PROCEDURE main(): INTEGER;
+VAR sealed: BYTES; text: STRING; status, wrong: INTEGER;
+BEGIN
+  (* Each call takes 64 MiB and seconds, on purpose: so does every guess of somebody who tries passwords.
+     The password comes first, then the text. Exchanged, the text would become the password, and no status would tell. *)
+  status := PasswordBox.SealText("correct horse battery", "Meet at noon.", sealed);
+  IF status = PasswordBox.Ok THEN status := PasswordBox.OpenText("correct horse battery", sealed, text) END;
+  Print("With the right password: " + Crypto.Describe(status));
+  IF status = PasswordBox.Ok THEN
+    Print("The text: " + text);
+    wrong := PasswordBox.OpenText("Correct horse battery", sealed, text);
+    Print("With another password: " + Crypto.Describe(wrong));
+    IF wrong # PasswordBox.NotAuthentic THEN status := 1 END
+  END;
+  RETURN status
+END main;
+END Main.

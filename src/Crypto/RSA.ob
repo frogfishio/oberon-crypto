@@ -1,0 +1,105 @@
+(** Verifies RSA signatures. It neither signs nor decrypts: use Crypto.Ed25519 to sign.
+   Crypto.Core.RSA is the same without STRING and BYTES. *)
+MODULE Crypto.RSA;
+IMPORT Bytes, Core := Crypto.Core.RSA, SHA256 := Crypto.SHA256, SHA384 := Crypto.SHA384, SHA512 := Crypto.SHA512,
+  M := Crypto.Internal.CurveManaged;
+
+CONST
+  (* How the signature was made, by the names of JSON Web Tokens. RS is PKCS #1 v1.5, PS is PSS with a
+     salt as long as the digest. The number names SHA-256, SHA-384 or SHA-512. *)
+  (** PKCS #1 v1.5 with SHA-256. The names of the schemes are those of JSON Web Tokens (RFC 7518). *)
+  RS256* = Core.RS256;
+  (** PKCS #1 v1.5 with SHA-384. *)
+  RS384* = Core.RS384;
+  (** PKCS #1 v1.5 with SHA-512. *)
+  RS512* = Core.RS512;
+  (** PSS with SHA-256, and a salt as long as the digest. MGF1 uses the same hash. *)
+  PS256* = Core.PS256;
+  (** PSS with SHA-384, and a salt as long as the digest. MGF1 uses the same hash. *)
+  PS384* = Core.PS384;
+  (** PSS with SHA-512, and a salt as long as the digest. MGF1 uses the same hash. *)
+  PS512* = Core.PS512;
+  (** The shortest modulus that ImportPublic takes, in bits. *)
+  MinBits* = Core.MinBits;
+  (** The longest modulus that ImportPublic takes, in bits. *)
+  MaxBits* = Core.MaxBits;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = Core.NotAuthentic;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = Core.InvalidKey;
+
+TYPE
+  (** A public key for verifying. One never set is refused. Everything in it is public. *)
+  PublicKey* = Core.PublicKey;
+
+(** The size of the key, or 0 for one that was never set. *)
+PROCEDURE BitsOf*(key: PublicKey): INTEGER;
+BEGIN RETURN Core.BitsOf(key) END BitsOf;
+
+(** Take two numbers with the highest byte first and no zero in front, as in a JSON Web Key. InvalidKey unless the modulus is odd with
+   MinBits through MaxBits bits and the exponent odd from 65537 through 2^32 - 1. On failure key is unchanged. It does not tell whose key
+   it is: take it only from somebody you trust. *)
+PROCEDURE ImportPublic*(modulus, exponent: BYTES; VAR key: PublicKey): INTEGER;
+VAR both: ARRAY Core.MaxSignature + 4 OF BYTE; m, e: Bytes.Range; status: INTEGER;
+BEGIN
+  IF (LEN(modulus) <= Core.MaxSignature) & M.Fits(modulus + exponent, both) THEN
+    m.count := LEN(modulus); e.start := m.count; e.count := LEN(exponent);
+    status := Core.ImportRange(both, m, e, key)
+  ELSE status := InvalidKey END;
+  RETURN status
+END ImportPublic;
+
+(** Ok when signature is right for a digest that you made yourself, with the hash that the scheme names, for example of a long message.
+   Otherwise NotAuthentic. Never take the digest from the sender. InvalidRange for another length of the digest or an unknown scheme,
+   InvalidKey when the key was never set. *)
+PROCEDURE VerifyDigest*(key: PublicKey; digest: ARRAY OF BYTE; signature: BYTES; scheme: INTEGER): INTEGER;
+VAR block: ARRAY Core.MaxSignature OF BYTE; part: Bytes.Range;
+BEGIN
+  (* A longer signature becomes an empty one, which is wrong as well. *)
+  IF M.Fits(signature, block) THEN part.count := LEN(signature) END;
+  RETURN Core.VerifyRange(key, digest, block, part, scheme)
+END VerifyDigest;
+
+(** Ok when signature is right for the UTF-8 bytes of text under key, otherwise NotAuthentic. InvalidRange for an unknown scheme,
+   InvalidKey when the key was never set. Fix the scheme in your program: never take it from the message. *)
+PROCEDURE VerifyText*(key: PublicKey; text: STRING; signature: BYTES; scheme: INTEGER): INTEGER;
+VAR a: SHA256.Digest; b: SHA384.Digest; c: SHA512.Digest; size, status: INTEGER;
+BEGIN
+  size := Core.DigestSize(scheme);
+  IF size = LEN(a) THEN SHA256.HashText(text, a); status := VerifyDigest(key, a, signature, scheme)
+  ELSIF size = LEN(b) THEN SHA384.HashText(text, b); status := VerifyDigest(key, b, signature, scheme)
+  ELSIF size = LEN(c) THEN SHA512.HashText(text, c); status := VerifyDigest(key, c, signature, scheme)
+  ELSE status := InvalidRange END;
+  RETURN status
+END VerifyText;
+
+(** Ok when signature is right for data under key, otherwise NotAuthentic. InvalidRange for an unknown scheme, InvalidKey when the key
+   was never set. KEEP THE ORDER: first the data, then the signature. *)
+PROCEDURE VerifyBytes*(key: PublicKey; data, signature: BYTES; scheme: INTEGER): INTEGER;
+VAR a: SHA256.Digest; b: SHA384.Digest; c: SHA512.Digest; size, status: INTEGER;
+BEGIN
+  size := Core.DigestSize(scheme);
+  IF size = LEN(a) THEN SHA256.HashBytes(data, a); status := VerifyDigest(key, a, signature, scheme)
+  ELSIF size = LEN(b) THEN SHA384.HashBytes(data, b); status := VerifyDigest(key, b, signature, scheme)
+  ELSIF size = LEN(c) THEN SHA512.HashBytes(data, c); status := VerifyDigest(key, c, signature, scheme)
+  ELSE status := InvalidRange END;
+  RETURN status
+END VerifyBytes;
+
+(** Ok when signature is right for the whole array under key, otherwise NotAuthentic. InvalidRange for an unknown scheme, InvalidKey when
+   the key was never set. *)
+PROCEDURE Verify*(key: PublicKey; data: ARRAY OF BYTE; signature: BYTES; scheme: INTEGER): INTEGER;
+VAR a: SHA256.Digest; b: SHA384.Digest; c: SHA512.Digest; size, status: INTEGER;
+BEGIN
+  size := Core.DigestSize(scheme);
+  IF size = LEN(a) THEN SHA256.Hash(data, a); status := VerifyDigest(key, a, signature, scheme)
+  ELSIF size = LEN(b) THEN SHA384.Hash(data, b); status := VerifyDigest(key, b, signature, scheme)
+  ELSIF size = LEN(c) THEN SHA512.Hash(data, c); status := VerifyDigest(key, c, signature, scheme)
+  ELSE status := InvalidRange END;
+  RETURN status
+END Verify;
+END Crypto.RSA.

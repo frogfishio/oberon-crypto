@@ -1,0 +1,64 @@
+MODULE Crypto.Internal.DER;
+
+(* Private to this package. Reads the strict form of ASN.1, DER of X.690, from data[at .. stop - 1].
+   Each value has exactly one encoding there, so any other spelling is refused: a length in more
+   bytes than it needs, the indefinite length, a padded or a negative number.
+   For public data only, also when writing. Hostile data gives FALSE and never a trap. *)
+IMPORT Bytes;
+
+CONST Integer* = 2; Sequence* = 30H;
+
+(* The value with this tag byte at data[at]. part is its content and at moves behind it.
+   FALSE, and nothing changed, for another tag, a wrong length or content beyond stop. *)
+PROCEDURE Read*(data: ARRAY OF BYTE; VAR at: INTEGER; stop, tag: INTEGER; VAR part: Bytes.Range): BOOLEAN;
+VAR next, length, more: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (at >= 0) & (stop <= LEN(data)) & (at <= stop - 2);
+  IF ok THEN ok := data[at] = tag END;
+  IF ok THEN
+    length := data[at + 1]; next := at + 2;
+    IF length >= 128 THEN (* LIMITS.md#pem-and-der *)
+      (* One to three bytes of length are more than any input here can have. *)
+      more := length - 128; length := 0;
+      ok := (more >= 1) & (more <= 3) & (more <= stop - next); (* LIMITS.md#pem-and-der *)
+      IF ok THEN
+        ok := data[next] # 0;
+        WHILE more > 0 DO length := 256*length + data[next]; INC(next); DEC(more) END;
+        ok := ok & (length >= 128) (* LIMITS.md#pem-and-der *)
+      END
+    END;
+    ok := ok & (length <= stop - next);
+    IF ok THEN part.start := next; part.count := length; at := next + length END
+  END;
+  RETURN ok
+END Read;
+
+(* An INTEGER that is not negative. part is its bytes without the zero that keeps it positive,
+   so it is empty for 0 and starts with a byte other than 0 for the rest. *)
+PROCEDURE ReadNatural*(data: ARRAY OF BYTE; VAR at: INTEGER; stop: INTEGER; VAR part: Bytes.Range): BOOLEAN;
+VAR next: INTEGER; whole: Bytes.Range; ok: BOOLEAN;
+BEGIN
+  next := at;
+  ok := Read(data, next, stop, Integer, whole);
+  IF ok THEN ok := (whole.count > 0) & (data[whole.start] < 128) END;
+  IF ok & (data[whole.start] = 0) THEN
+    ok := (whole.count = 1) OR (data[whole.start + 1] >= 128);
+    INC(whole.start); DEC(whole.count)
+  END;
+  IF ok THEN part := whole; at := next END;
+  RETURN ok
+END ReadNatural;
+
+(* The INTEGER for the big-endian number in part, written at data[at]. at moves behind it.
+   The number has at most 126 bytes. It takes up to three bytes more than part. *)
+PROCEDURE WriteNatural*(number: ARRAY OF BYTE; part: Bytes.Range; VAR data: ARRAY OF BYTE; VAR at: INTEGER);
+VAR start, stop, pad, i: INTEGER;
+BEGIN
+  start := part.start; stop := part.start + part.count;
+  WHILE (start < stop) & (number[start] = 0) DO INC(start) END;
+  pad := 1; IF start < stop THEN pad := number[start] DIV 128 END;
+  data[at] := Integer; data[at + 1] := pad + stop - start; INC(at, 2);
+  IF pad = 1 THEN data[at] := 0; INC(at) END;
+  FOR i := start TO stop - 1 DO data[at] := number[i]; INC(at) END
+END WriteNatural;
+END Crypto.Internal.DER.

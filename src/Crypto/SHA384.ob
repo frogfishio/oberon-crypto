@@ -1,0 +1,138 @@
+(** SHA-384 of FIPS 180-4. Crypto.Core.SHA384 is the same without STRING and BYTES. *)
+MODULE Crypto.SHA384;
+IMPORT Bytes, Core := Crypto.Core.SHA384, M := Crypto.Internal.Managed, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of the full digest. *)
+  Size* = Core.Size;
+  (** The longest message, in bytes. *)
+  MaxBytes* = Core.MaxBytes;
+  (** It has succeeded. No other status means so. *)
+  Ok* = Core.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = Core.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = Core.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = Core.TooLarge;
+
+TYPE
+  (** The full digest. It is public. To compare one that depends on a secret, use Crypto.Equal. *)
+  Digest* = Core.Digest;
+  (** A message that arrives in pieces. Open it, Update it any number of times, Finish it. A state never opened is closed. A copy goes on
+     by itself, so one beginning can have several endings. *)
+  State* = Core.State;
+
+(** Begin a new message. Whatever the state held is dropped. *)
+PROCEDURE Open*(VAR s: State);
+BEGIN Core.Open(s) END Open;
+
+PROCEDURE UpdateTextWork(VAR s: State; text: STRING): INTEGER;
+VAR next: State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  next := s; at := 0;
+  REPEAT
+    M.NextText(text, at, block, part); status := Core.UpdateRange(next, block, part)
+  UNTIL (status # Ok) OR (at = LEN(text));
+  IF status = Ok THEN s := next END;
+  RETURN status
+END UpdateTextWork;
+
+(** Add the UTF-8 bytes of text to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On
+   failure the state is unchanged. *)
+PROCEDURE UpdateText*(VAR s: State; text: STRING): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; text: STRING): INTEGER;
+BEGIN
+  work := UpdateTextWork; IF Scrub.never THEN work := UpdateText END;
+  status := work(s, text); Scrub.Stack;
+  RETURN status
+END UpdateText;
+
+PROCEDURE UpdateBytesWork(VAR s: State; data: BYTES): INTEGER;
+VAR next: State; block: ARRAY 1024 OF BYTE; part: Bytes.Range; at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  next := s; at := 0;
+  REPEAT
+    M.NextBytes(data, at, block, part); status := Core.UpdateRange(next, block, part)
+  UNTIL (status # Ok) OR (at = LEN(data));
+  IF status = Ok THEN s := next END;
+  RETURN status
+END UpdateBytesWork;
+
+(** Add data to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure the state is
+   unchanged. *)
+PROCEDURE UpdateBytes*(VAR s: State; data: BYTES): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; data: BYTES): INTEGER;
+BEGIN
+  work := UpdateBytesWork; IF Scrub.never THEN work := UpdateBytes END;
+  status := work(s, data); Scrub.Stack;
+  RETURN status
+END UpdateBytes;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message would exceed MaxBytes. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN Core.Update(s, data) END Update;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message would exceed MaxBytes. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN Core.UpdateRange(s, data, part) END UpdateRange;
+
+(** Give the digest of the message and close the state. Closed when the state is not open, and digest is then unchanged. After a message
+   that holds a secret call Wipe too. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
+BEGIN RETURN Core.Finish(s, digest) END Finish;
+
+(** Zero and close the state, and zero the stack that it used. For keys and messages that are secret. *)
+PROCEDURE Wipe*(VAR s: State);
+BEGIN Core.Wipe(s) END Wipe;
+
+PROCEDURE HashTextWork(text: STRING; VAR digest: Digest);
+VAR s: State;
+BEGIN
+  Open(s); ASSERT(UpdateText(s, text) = Ok); ASSERT(Finish(s, digest) = Ok)
+END HashTextWork;
+
+(** The digest of the UTF-8 bytes of text. It cannot fail. *)
+PROCEDURE HashText*(text: STRING; VAR digest: Digest);
+VAR work: PROCEDURE(text: STRING; VAR digest: Digest);
+BEGIN
+  work := HashTextWork; IF Scrub.never THEN work := HashText END;
+  work(text, digest); Scrub.Stack
+END HashText;
+
+PROCEDURE HashBytesWork(data: BYTES; VAR digest: Digest);
+VAR s: State;
+BEGIN
+  Open(s); ASSERT(UpdateBytes(s, data) = Ok); ASSERT(Finish(s, digest) = Ok)
+END HashBytesWork;
+
+(** The digest of data. It cannot fail. *)
+PROCEDURE HashBytes*(data: BYTES; VAR digest: Digest);
+VAR work: PROCEDURE(data: BYTES; VAR digest: Digest);
+BEGIN
+  work := HashBytesWork; IF Scrub.never THEN work := HashBytes END;
+  work(data, digest); Scrub.Stack
+END HashBytes;
+
+(** The digest of the whole array. It cannot fail. *)
+PROCEDURE Hash*(data: ARRAY OF BYTE; VAR digest: Digest);
+BEGIN Core.Hash(data, digest) END Hash;
+
+(** The digest of this part of the array. InvalidRange when the part does not lie in data, and digest is then unchanged. *)
+PROCEDURE HashRange*(data: ARRAY OF BYTE; part: Bytes.Range; VAR digest: Digest): INTEGER;
+BEGIN RETURN Core.HashRange(data, part, digest) END HashRange;
+
+PROCEDURE HexWork(digest: Digest): STRING;
+BEGIN RETURN M.Hex(digest) END HexWork;
+
+(** The digest as text: lowercase hexadecimal, two digits a byte. *)
+PROCEDURE Hex*(digest: Digest): STRING;
+VAR shown: STRING; work: PROCEDURE(digest: Digest): STRING;
+BEGIN
+  work := HexWork; IF Scrub.never THEN work := Hex END;
+  shown := work(digest); Scrub.Stack;
+  RETURN shown
+END Hex;
+END Crypto.SHA384.

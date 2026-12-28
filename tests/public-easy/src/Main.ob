@@ -1,0 +1,124 @@
+MODULE Main;
+(* The STRING and BYTES layer gives the same results as the core. *)
+IMPORT Crypto, X := Crypto.X25519, E := Crypto.Ed25519, C := Crypto.ECDSA, SHA256 := Crypto.SHA256, SHA384 := Crypto.SHA384,
+  Core := Crypto.Core.Ed25519, T := Vectors, Cases;
+
+(* A text of n characters, with one, two, three and four bytes each in turn. *)
+PROCEDURE Text(n: INTEGER; VAR text: STRING; VAR bytes: ARRAY OF BYTE; VAR count: INTEGER);
+VAR i: INTEGER;
+
+  PROCEDURE Put(value: INTEGER);
+  BEGIN bytes[count] := value; INC(count) END Put;
+
+BEGIN
+  count := 0; text := "";
+  FOR i := 0 TO n - 1 DO
+    IF i MOD 4 = 0 THEN text := text + "a"; Put(61H)
+    ELSIF i MOD 4 = 1 THEN text := text + "\u{e9}"; Put(0C3H); Put(0A9H)
+    ELSIF i MOD 4 = 2 THEN text := text + "\u{20ac}"; Put(0E2H); Put(82H); Put(0ACH)
+    ELSE text := text + "\u{1f600}"; Put(0F0H); Put(9FH); Put(98H); Put(80H) END
+  END
+END Text;
+
+PROCEDURE Signatures;
+VAR key: E.PrivateKey; public, other: E.PublicKey; seed: ARRAY 32 OF BYTE; whole: ARRAY 2000 OF BYTE; small: ARRAY 1 OF BYTE;
+    text: STRING; data, signature, again, old, raw: BYTES; core: Core.Signature; i, count: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO seed[i] := i END;
+  ASSERT(E.ImportPrivate(seed, key) = E.Ok); ASSERT(E.PublicOf(key, public) = E.Ok);
+  (* 800 characters are exactly the 2000 bytes, over more than one block. *)
+  Text(800, text, whole, count); ASSERT(count = LEN(whole)); data := BYTES(whole);
+  ASSERT(Core.Sign(key, whole, core) = E.Ok);
+  ASSERT(E.SignText(key, text, signature) = E.Ok); ASSERT(signature = BYTES(core));
+  ASSERT(E.SignBytes(key, data, again) = E.Ok); ASSERT(again = signature);
+  ASSERT(E.Sign(key, whole, again) = E.Ok); ASSERT(again = signature);
+  ASSERT(E.VerifyText(public, text, signature) = E.Ok);
+  ASSERT(E.VerifyBytes(public, data, signature) = E.Ok);
+  ASSERT(E.Verify(public, whole, signature) = E.Ok);
+  ASSERT(E.VerifyText(public, text + "a", signature) = E.NotAuthentic);
+  ASSERT(E.VerifyBytes(public, data + data, signature) = E.NotAuthentic);
+  whole[1999] := 0; ASSERT(E.Verify(public, whole, signature) = E.NotAuthentic);
+  (* The empty message in all three ways. *)
+  data := old;
+  ASSERT(E.SignText(key, "", signature) = E.Ok); ASSERT(E.VerifyBytes(public, data, signature) = E.Ok);
+  ASSERT(E.Verify(public, ""::bytes, signature) = E.Ok);
+  (* A signature of a wrong size is a wrong signature, also with a bad key. *)
+  ASSERT(E.VerifyText(public, "", signature + signature) = E.NotAuthentic);
+  ASSERT(E.VerifyText(public, "", old) = E.NotAuthentic);
+  ASSERT(E.VerifyBytes(public, data, old) = E.NotAuthentic);
+  ASSERT(E.Verify(public, seed, old) = E.NotAuthentic);
+  ASSERT(E.VerifyText(other, "", old) = E.InvalidKey);
+  ASSERT(E.Verify(other, seed, old) = E.InvalidKey);
+  (* Public keys as BYTES. *)
+  ASSERT(E.ExportPublic(public, raw) = E.Ok); ASSERT(LEN(raw) = 32);
+  ASSERT(E.ImportPublic(raw, other) = E.Ok); ASSERT(E.VerifyText(other, "", signature) = E.Ok);
+  ASSERT(E.ImportPublic(raw + raw, other) = E.InvalidKey); ASSERT(E.ImportPublic(old, other) = E.InvalidKey);
+  (* Short data is not filled up with zeros. Several of these would then be good keys. *)
+  FOR i := 2 TO 18 DO small[0] := i; ASSERT(E.ImportPublic(BYTES(small), other) = E.InvalidKey) END;
+  ASSERT(E.VerifyText(other, "", signature) = E.Ok);
+  (* A failure leaves the old signature. *)
+  E.Wipe(key); again := signature;
+  ASSERT(E.SignText(key, "x", signature) = E.InvalidKey); ASSERT(signature = again);
+  ASSERT(E.SignBytes(key, data, signature) = E.InvalidKey); ASSERT(signature = again);
+  ASSERT(E.Sign(key, whole, signature) = E.InvalidKey); ASSERT(signature = again)
+END Signatures;
+
+PROCEDURE Agreement;
+VAR a, b: X.PrivateKey; p, q: X.PublicKey; s, t: X.Secret; raw, none, zero: BYTES; data: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(X.Generate(a) = X.Ok); ASSERT(X.Generate(b) = X.Ok);
+  ASSERT(X.PublicOf(a, p) = X.Ok); ASSERT(X.PublicOf(b, q) = X.Ok);
+  ASSERT(X.ExportPublic(p, raw) = X.Ok); ASSERT(LEN(raw) = 32); ASSERT(X.ImportPublic(raw, p) = X.Ok);
+  ASSERT(X.Agree(a, q, s) = X.Ok); ASSERT(X.Agree(b, p, t) = X.Ok);
+  FOR i := 0 TO 31 DO ASSERT(s[i] = t[i]) END;
+  ASSERT(X.ImportPublic(none, p) = X.InvalidKey); ASSERT(X.ImportPublic(raw + raw, p) = X.InvalidKey);
+  zero := BYTES(data); ASSERT(X.ImportPublic(zero, p) = X.Ok); ASSERT(X.Agree(a, p, s) = X.InvalidKey);
+  FOR i := 0 TO 31 DO ASSERT(s[i] = t[i]) END;
+  X.WipeSecret(s); FOR i := 0 TO 31 DO ASSERT(s[i] = 0) END;
+  ASSERT(X.ExportPrivate(a, data) = X.Ok); X.Wipe(a); ASSERT(X.Agree(a, q, s) = X.InvalidKey);
+  ASSERT(X.ImportPrivate(data, a) = X.Ok); ASSERT(X.Agree(a, q, s) = X.Ok);
+  FOR i := 0 TO 31 DO ASSERT(s[i] = t[i]) END
+END Agreement;
+
+(* The next word of a table as BYTES. *)
+PROCEDURE Take(table: ARRAY OF BYTE; VAR at: INTEGER): BYTES;
+VAR block: ARRAY 128 OF BYTE; one: ARRAY 1 OF BYTE; value: BYTES; count, i: INTEGER;
+BEGIN
+  ASSERT(T.Next(table, at, block, count));
+  FOR i := 0 TO count - 1 DO one[0] := block[i]; value := value + BYTES(one) END;
+  RETURN value
+END Take;
+
+PROCEDURE Curves;
+VAR p, q, none: C.PublicKey; der, fixed, raw, back, sample, empty: BYTES; word: ARRAY 6 OF BYTE; at: INTEGER;
+    short: SHA256.Digest; long: SHA384.Digest;
+BEGIN
+  word := "sample"::bytes; sample := BYTES(word); at := 0;
+  raw := Take(Cases.p256, at); der := Take(Cases.p256, at); fixed := Take(Cases.p256, at);
+  ASSERT(C.ImportPublic(raw, p) = C.Ok); ASSERT(C.CurveOf(p) = C.P256);
+  ASSERT(C.ExportPublic(p, back) = C.Ok); ASSERT(back = raw);
+  ASSERT(C.VerifyText(p, "sample", der, C.DER) = C.Ok); ASSERT(C.VerifyText(p, "sample", fixed, C.Fixed) = C.Ok);
+  ASSERT(C.VerifyBytes(p, sample, der, C.DER) = C.Ok); ASSERT(C.Verify(p, word, der, C.DER) = C.Ok);
+  SHA256.HashText("sample", short); ASSERT(C.VerifyDigest(p, short, der, C.DER) = C.Ok);
+  ASSERT(C.VerifyText(p, "Sample", der, C.DER) = C.NotAuthentic); ASSERT(C.VerifyText(p, "sample", fixed, C.DER) = C.NotAuthentic);
+  at := 0; raw := Take(Cases.p384, at); der := Take(Cases.p384, at); fixed := Take(Cases.p384, at);
+  ASSERT(C.ImportPublic(raw, q) = C.Ok); ASSERT(C.CurveOf(q) = C.P384);
+  ASSERT(C.ExportPublic(q, back) = C.Ok); ASSERT(back = raw);
+  ASSERT(C.VerifyText(q, "sample", der, C.DER) = C.Ok); ASSERT(C.VerifyText(q, "sample", fixed, C.Fixed) = C.Ok);
+  ASSERT(C.VerifyBytes(q, sample, der, C.DER) = C.Ok); ASSERT(C.Verify(q, word, der, C.DER) = C.Ok);
+  SHA384.HashText("sample", long); ASSERT(C.VerifyDigest(q, long, der, C.DER) = C.Ok);
+  (* The longest signature with more behind it, one that is empty, and the key of the other curve. *)
+  ASSERT(C.VerifyText(q, "sample", der + der, C.DER) = C.NotAuthentic);
+  ASSERT(C.VerifyText(q, "sample", empty, C.DER) = C.NotAuthentic); ASSERT(C.VerifyText(p, "sample", der, C.DER) = C.NotAuthentic);
+  ASSERT(C.VerifyText(none, "sample", der, C.DER) = C.InvalidKey); ASSERT(C.VerifyText(q, "sample", der, 7) = C.InvalidRange);
+  ASSERT(C.ImportPublic(raw + raw, q) = C.InvalidKey); ASSERT(C.ImportPublic(empty, q) = C.InvalidKey);
+  ASSERT(C.ExportPublic(none, back) = C.InvalidKey); ASSERT(back = raw);
+  ASSERT(C.VerifyBytes(q, sample, fixed, C.Fixed) = C.Ok)
+END Curves;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Signatures; Agreement; Curves;
+  RETURN 0
+END main;
+END Main.

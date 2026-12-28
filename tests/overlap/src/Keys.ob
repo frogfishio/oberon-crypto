@@ -1,0 +1,123 @@
+MODULE Keys;
+(* Keys from secrets and passwords: each call twice, into an array of its own and into one of its inputs. Both must give the same bytes. *)
+IMPORT Bytes, T := Same, K := Crypto.HKDF, D := Crypto.Core.PBKDF2, P := Crypto.PBKDF2, A := Crypto.Argon2id, S := Crypto.Scrypt, B := Crypto.BLAKE3, C := Crypto.Core.BLAKE3,
+  M256 := Crypto.Core.HMAC256, M384 := Crypto.Core.HMAC384, M512 := Crypto.Core.HMAC512;
+
+VAR a, b, start, other: T.Room; salt: ARRAY 16 OF BYTE; front, back: Bytes.Range;
+
+(* a holds an input again and b something else. *)
+PROCEDURE Fresh;
+BEGIN a := start; b := other END Fresh;
+
+PROCEDURE SHA256;
+VAR k: M256.Key; key, one, two: M256.Tag; i: INTEGER;
+BEGIN
+  Fresh; ASSERT((K.SHA256(a, salt, salt, b) = K.Ok) & (K.SHA256(a, salt, salt, a) = K.Ok) & T.Same(a, b)); (* HKDF, secret *)
+  Fresh; ASSERT((K.SHA256(salt, a, salt, b) = K.Ok) & (K.SHA256(salt, a, salt, a) = K.Ok) & T.Same(a, b)); (* HKDF, salt *)
+  Fresh; ASSERT((K.SHA256(salt, salt, a, b) = K.Ok) & (K.SHA256(salt, salt, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, info *)
+  Fresh; ASSERT((K.SHA256(a, a, a, b) = K.Ok) & (K.SHA256(a, a, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, all three *)
+  Fresh; ASSERT((K.SHA256Range(a, front, a, back, a, b) = K.Ok) & (K.SHA256Range(a, front, a, back, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, parts *)
+  FOR i := 0 TO LEN(key) - 1 DO key[i] := start[i] END;
+  Fresh; ASSERT((K.Expand256(key, a, b) = K.Ok) & (K.Expand256(key, a, a) = K.Ok) & T.Same(a, b)); (* Expand, info *)
+  one := key; ASSERT((K.Expand256(key, salt, two) = K.Ok) & (K.Expand256(one, salt, one) = K.Ok) & T.Same(one, two)); (* Expand, key *)
+  one := key; ASSERT((K.Extract256(key, salt, two) = K.Ok) & (K.Extract256(one, salt, one) = K.Ok) & T.Same(one, two)); (* Extract, secret *)
+  one := key; ASSERT((K.Extract256(salt, key, two) = K.Ok) & (K.Extract256(salt, one, one) = K.Ok) & T.Same(one, two)); (* Extract, salt *)
+  Fresh; ASSERT((D.SHA256(a, salt, 3, b) = D.Ok) & (D.SHA256(a, salt, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, password *)
+  Fresh; ASSERT((D.SHA256(salt, a, 3, b) = D.Ok) & (D.SHA256(salt, a, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, salt *)
+  Fresh; ASSERT((D.SHA256Range(a, a, back, 3, b) = D.Ok) & (D.SHA256Range(a, a, back, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, both *)
+  Fresh; ASSERT((P.SHA256("word", a, 3, b) = P.Ok) & (P.SHA256("word", a, 3, a) = P.Ok) & T.Same(a, b)); (* PBKDF2, text *)
+  Fresh; ASSERT((P.SHA256Range("word", a, front, 3, b) = P.Ok) & (P.SHA256Range("word", a, front, 3, a) = P.Ok) & T.Same(a, b)); (* PBKDF2, text and part *)
+  ASSERT(M256.LoadKey(k, key) = M256.Ok);
+  Fresh; ASSERT((D.SHA256WithKey(k, a, 3, b) = D.Ok) & (D.SHA256WithKey(k, a, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, key *)
+  Fresh; ASSERT((D.SHA256WithKeyRange(k, a, back, 3, b) = D.Ok) & (D.SHA256WithKeyRange(k, a, back, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, key and part *)
+  one := key; ASSERT((M256.Sign(k, key, two) = M256.Ok) & (M256.Sign(k, one, one) = M256.Ok) & T.Same(one, two)) (* HMAC *)
+END SHA256;
+
+PROCEDURE SHA384;
+VAR k: M384.Key; key, one, two: M384.Tag; i: INTEGER;
+BEGIN
+  Fresh; ASSERT((K.SHA384(a, salt, salt, b) = K.Ok) & (K.SHA384(a, salt, salt, a) = K.Ok) & T.Same(a, b)); (* HKDF, secret *)
+  Fresh; ASSERT((K.SHA384(salt, a, salt, b) = K.Ok) & (K.SHA384(salt, a, salt, a) = K.Ok) & T.Same(a, b)); (* HKDF, salt *)
+  Fresh; ASSERT((K.SHA384(salt, salt, a, b) = K.Ok) & (K.SHA384(salt, salt, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, info *)
+  Fresh; ASSERT((K.SHA384(a, a, a, b) = K.Ok) & (K.SHA384(a, a, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, all three *)
+  Fresh; ASSERT((K.SHA384Range(a, front, a, back, a, b) = K.Ok) & (K.SHA384Range(a, front, a, back, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, parts *)
+  FOR i := 0 TO LEN(key) - 1 DO key[i] := start[i] END;
+  Fresh; ASSERT((K.Expand384(key, a, b) = K.Ok) & (K.Expand384(key, a, a) = K.Ok) & T.Same(a, b)); (* Expand, info *)
+  one := key; ASSERT((K.Expand384(key, salt, two) = K.Ok) & (K.Expand384(one, salt, one) = K.Ok) & T.Same(one, two)); (* Expand, key *)
+  one := key; ASSERT((K.Extract384(key, salt, two) = K.Ok) & (K.Extract384(one, salt, one) = K.Ok) & T.Same(one, two)); (* Extract, secret *)
+  one := key; ASSERT((K.Extract384(salt, key, two) = K.Ok) & (K.Extract384(salt, one, one) = K.Ok) & T.Same(one, two)); (* Extract, salt *)
+  Fresh; ASSERT((D.SHA384(a, salt, 3, b) = D.Ok) & (D.SHA384(a, salt, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, password *)
+  Fresh; ASSERT((D.SHA384(salt, a, 3, b) = D.Ok) & (D.SHA384(salt, a, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, salt *)
+  Fresh; ASSERT((D.SHA384Range(a, a, back, 3, b) = D.Ok) & (D.SHA384Range(a, a, back, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, both *)
+  Fresh; ASSERT((P.SHA384("word", a, 3, b) = P.Ok) & (P.SHA384("word", a, 3, a) = P.Ok) & T.Same(a, b)); (* PBKDF2, text *)
+  Fresh; ASSERT((P.SHA384Range("word", a, front, 3, b) = P.Ok) & (P.SHA384Range("word", a, front, 3, a) = P.Ok) & T.Same(a, b)); (* PBKDF2, text and part *)
+  ASSERT(M384.LoadKey(k, key) = M384.Ok);
+  Fresh; ASSERT((D.SHA384WithKey(k, a, 3, b) = D.Ok) & (D.SHA384WithKey(k, a, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, key *)
+  Fresh; ASSERT((D.SHA384WithKeyRange(k, a, back, 3, b) = D.Ok) & (D.SHA384WithKeyRange(k, a, back, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, key and part *)
+  one := key; ASSERT((M384.Sign(k, key, two) = M384.Ok) & (M384.Sign(k, one, one) = M384.Ok) & T.Same(one, two)) (* HMAC *)
+END SHA384;
+
+PROCEDURE SHA512;
+VAR k: M512.Key; key, one, two: M512.Tag; i: INTEGER;
+BEGIN
+  Fresh; ASSERT((K.SHA512(a, salt, salt, b) = K.Ok) & (K.SHA512(a, salt, salt, a) = K.Ok) & T.Same(a, b)); (* HKDF, secret *)
+  Fresh; ASSERT((K.SHA512(salt, a, salt, b) = K.Ok) & (K.SHA512(salt, a, salt, a) = K.Ok) & T.Same(a, b)); (* HKDF, salt *)
+  Fresh; ASSERT((K.SHA512(salt, salt, a, b) = K.Ok) & (K.SHA512(salt, salt, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, info *)
+  Fresh; ASSERT((K.SHA512(a, a, a, b) = K.Ok) & (K.SHA512(a, a, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, all three *)
+  Fresh; ASSERT((K.SHA512Range(a, front, a, back, a, b) = K.Ok) & (K.SHA512Range(a, front, a, back, a, a) = K.Ok) & T.Same(a, b)); (* HKDF, parts *)
+  FOR i := 0 TO LEN(key) - 1 DO key[i] := start[i] END;
+  Fresh; ASSERT((K.Expand512(key, a, b) = K.Ok) & (K.Expand512(key, a, a) = K.Ok) & T.Same(a, b)); (* Expand, info *)
+  one := key; ASSERT((K.Expand512(key, salt, two) = K.Ok) & (K.Expand512(one, salt, one) = K.Ok) & T.Same(one, two)); (* Expand, key *)
+  one := key; ASSERT((K.Extract512(key, salt, two) = K.Ok) & (K.Extract512(one, salt, one) = K.Ok) & T.Same(one, two)); (* Extract, secret *)
+  one := key; ASSERT((K.Extract512(salt, key, two) = K.Ok) & (K.Extract512(salt, one, one) = K.Ok) & T.Same(one, two)); (* Extract, salt *)
+  Fresh; ASSERT((D.SHA512(a, salt, 3, b) = D.Ok) & (D.SHA512(a, salt, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, password *)
+  Fresh; ASSERT((D.SHA512(salt, a, 3, b) = D.Ok) & (D.SHA512(salt, a, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, salt *)
+  Fresh; ASSERT((D.SHA512Range(a, a, back, 3, b) = D.Ok) & (D.SHA512Range(a, a, back, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, both *)
+  Fresh; ASSERT((P.SHA512("word", a, 3, b) = P.Ok) & (P.SHA512("word", a, 3, a) = P.Ok) & T.Same(a, b)); (* PBKDF2, text *)
+  Fresh; ASSERT((P.SHA512Range("word", a, front, 3, b) = P.Ok) & (P.SHA512Range("word", a, front, 3, a) = P.Ok) & T.Same(a, b)); (* PBKDF2, text and part *)
+  ASSERT(M512.LoadKey(k, key) = M512.Ok);
+  Fresh; ASSERT((D.SHA512WithKey(k, a, 3, b) = D.Ok) & (D.SHA512WithKey(k, a, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, key *)
+  Fresh; ASSERT((D.SHA512WithKeyRange(k, a, back, 3, b) = D.Ok) & (D.SHA512WithKeyRange(k, a, back, 3, a) = D.Ok) & T.Same(a, b)); (* PBKDF2, key and part *)
+  one := key; ASSERT((M512.Sign(k, key, two) = M512.Ok) & (M512.Sign(k, one, one) = M512.Ok) & T.Same(one, two)) (* HMAC *)
+END SHA512;
+
+PROCEDURE Costly;
+VAR cost: A.Cost; old: S.Cost;
+BEGIN
+  cost.memory := 16; cost.passes := 2; cost.lanes := 1; old.n := 8; old.block := 2; old.lanes := 2;
+  Fresh; ASSERT((A.Derive("word", a, cost, b) = A.Ok) & (A.Derive("word", a, cost, a) = A.Ok) & T.Same(a, b)); (* Argon2id, salt *)
+  Fresh; ASSERT((A.DeriveRange("word", a, 20, cost, b) = A.Ok) & (A.DeriveRange("word", a, 20, cost, a) = A.Ok) & T.Same(a, b)); (* Argon2id, part *)
+  Fresh; ASSERT((A.DeriveArray(a, salt, cost, b) = A.Ok) & (A.DeriveArray(a, salt, cost, a) = A.Ok) & T.Same(a, b)); (* Argon2id, password *)
+  Fresh; ASSERT((A.DeriveArray(a, a, cost, b) = A.Ok) & (A.DeriveArray(a, a, cost, a) = A.Ok) & T.Same(a, b)); (* Argon2id, both *)
+  Fresh; ASSERT((S.Derive("word", a, old, b) = S.Ok) & (S.Derive("word", a, old, a) = S.Ok) & T.Same(a, b)); (* scrypt, salt *)
+  Fresh; ASSERT((S.DeriveArray(a, salt, old, b) = S.Ok) & (S.DeriveArray(a, salt, old, a) = S.Ok) & T.Same(a, b)); (* scrypt, password *)
+  Fresh; ASSERT((S.DeriveArray(a, a, old, b) = S.Ok) & (S.DeriveArray(a, a, old, a) = S.Ok) & T.Same(a, b)); (* scrypt, both *)
+  Fresh; ASSERT((B.DeriveKey(a, salt, b) = B.Ok) & (B.DeriveKey(a, salt, a) = B.Ok) & T.Same(a, b)); (* BLAKE3, context *)
+  Fresh; ASSERT((C.DeriveKey(salt, a, b) = C.Ok) & (B.DeriveKey(salt, a, a) = B.Ok) & T.Same(a, b)); (* BLAKE3, material *)
+  Fresh; ASSERT((B.DeriveKeyRange(a, a, back, b) = B.Ok) & (C.DeriveKeyRange(a, a, back, a) = C.Ok) & T.Same(a, b)) (* BLAKE3, both *)
+END Costly;
+
+(* A part gives what an array of only these bytes gives, and a bad one is refused. *)
+PROCEDURE Parts;
+VAR i: INTEGER; first: ARRAY 30 OF BYTE; last: ARRAY 41 OF BYTE; bad: Bytes.Range;
+BEGIN
+  FOR i := 0 TO 29 DO first[i] := start[front.start + i] END; FOR i := 0 TO 40 DO last[i] := start[back.start + i] END;
+  ASSERT((K.SHA256(first, last, salt, a) = K.Ok) & (K.SHA256Range(start, front, start, back, salt, b) = K.Ok) & T.Same(a, b)); (* parts of HKDF *)
+  ASSERT((K.SHA384(first, last, salt, a) = K.Ok) & (K.SHA384Range(start, front, start, back, salt, b) = K.Ok) & T.Same(a, b));
+  ASSERT((K.SHA512(first, last, salt, a) = K.Ok) & (K.SHA512Range(start, front, start, back, salt, b) = K.Ok) & T.Same(a, b));
+  ASSERT((B.DeriveKey(salt, last, a) = B.Ok) & (B.DeriveKeyRange(salt, start, back, b) = B.Ok) & T.Same(a, b)); (* a part for BLAKE3 *)
+  bad.start := LEN(start); bad.count := 1; a := b;
+  ASSERT((K.SHA256Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA256Range(start, front, start, bad, salt, b) = K.InvalidRange)); (* a bad part *)
+  ASSERT((K.SHA384Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA512Range(start, front, start, bad, salt, b) = K.InvalidRange));
+  ASSERT(B.DeriveKeyRange(salt, start, bad, b) = B.InvalidRange); bad.start := 0; bad.count := 0;
+  ASSERT((B.DeriveKeyRange(salt, start, bad, b) = B.InvalidKey) & (K.SHA256Range(start, bad, start, back, salt, b) = K.InvalidKey)); ASSERT(T.Same(a, b))
+END Parts;
+
+PROCEDURE Check*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(start) - 1 DO start[i] := (7*i + 3) MOD 251; other[i] := 255 - i END; FOR i := 0 TO 15 DO salt[i] := i + 90 END;
+  front.start := 1; front.count := 30; back.start := 159; back.count := 41;
+  SHA256; SHA384; SHA512; Costly; Parts
+END Check;
+END Keys.

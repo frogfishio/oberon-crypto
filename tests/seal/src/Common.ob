@@ -1,0 +1,46 @@
+(* What the Check modules of this package share. *)
+MODULE Common;
+
+(* Seeded message bytes, the same stream that tests/tools/oracle uses. *)
+VAR data*: ARRAY 8192 OF BYTE;
+
+PROCEDURE Digit(value: INTEGER): INTEGER;
+BEGIN
+  IF value < 10 THEN INC(value, 48) ELSE INC(value, 87) END;
+  RETURN value
+END Digit;
+
+PROCEDURE Same*(digest, hex: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := LEN(hex) = 2*LEN(digest); i := 0;
+  WHILE same & (i < LEN(digest)) DO
+    same := (hex[2*i] = Digit(digest[i] DIV 16)) & (hex[2*i + 1] = Digit(digest[i] MOD 16)); INC(i)
+  END;
+  RETURN same
+END Same;
+
+(* Write the bytes of hex to the start of data. *)
+PROCEDURE Put*(hex: ARRAY OF BYTE; VAR data: ARRAY OF BYTE);
+VAR i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := hex[i]; IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + d ELSE data[i DIV 2] := d*16 END
+  END
+END Put;
+
+PROCEDURE Flip*(VAR a: ARRAY OF BYTE; bit: INTEGER);
+BEGIN a[bit DIV 8] := ORD(BITS(a[bit DIV 8]) / {bit MOD 8}) END Flip;
+
+PROCEDURE Fill;
+VAR i, x: INTEGER;
+BEGIN
+  x := 1;
+  FOR i := 0 TO LEN(data) - 1 DO
+    x := (x*1103515245 + 12345) MOD 80000000H; data[i] := x DIV 65536 MOD 256
+  END
+END Fill;
+
+BEGIN Fill
+END Common.

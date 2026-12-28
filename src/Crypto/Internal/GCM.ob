@@ -1,0 +1,161 @@
+MODULE Crypto.Internal.GCM;
+
+(* Private to this package. AES-GCM of NIST SP 800-38D with a tag of 16 bytes, one step at a time. A caller that decrypts must check the tag before it lets go of any text. *)
+IMPORT SYSTEM, Bytes, C := Crypto.Core, E := Crypto.Core.Equal, A := Crypto.Internal.AES, G := Crypto.Internal.GHASH;
+
+CONST
+  KeySize* = 32; TagSize* = 16; (* LIMITS.md#aes-gcm *)
+  (* 2^32 - 2 blocks, the limit of the standard, and 2^60 - 1 bytes, half of the standard's. *)
+  MaxText* = 68719476704; (* LIMITS.md#aes-gcm *)
+  MaxAssociated* = 1152921504606846975; (* LIMITS.md#associated-data-of-aes-gcm *)
+  Shut = 0; Associating = 1; Working = 2;
+
+TYPE
+  Key* = A.Key;
+  Tag* = ARRAY TagSize OF BYTE;
+  (* used bytes of stream are spent. counter is the next block number. mask hides the tag. *)
+  State* = RECORD
+    associated, text, phase, used, counter: INTEGER;
+    key: A.Key; mac: G.State;
+    nonce: ARRAY 12 OF BYTE; mask: Tag; stream: A.Block (* LIMITS.md#aes-gcm *)
+  END;
+
+PROCEDURE WipeKey*(VAR k: Key);
+BEGIN A.Wipe(k) END WipeKey;
+
+(* 16 or 32 bytes. All zero is refused, for that is an array nobody filled. On failure the old key stays. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR i, any, status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(secret), part.start, part.count) THEN status := C.InvalidRange
+  ELSIF (part.count # 16) & (part.count # 32) THEN status := C.InvalidKey
+  ELSE
+    any := 0; FOR i := 0 TO part.count - 1 DO any := ORD(BITS(any) + BITS(secret[part.start + i])) END;
+    IF any = 0 THEN status := C.InvalidKey
+    ELSE A.Expand(k, secret, part.start, part.count); status := C.Ok END
+  END;
+  RETURN status
+END LoadKey;
+
+(* Four more blocks of the stream. *)
+PROCEDURE Fill(VAR s: State);
+VAR i, j: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO (* LIMITS.md#work-space *)
+    FOR j := 0 TO 11 DO s.stream[16*i + j] := s.nonce[j] END; (* LIMITS.md#work-space *)
+    FOR j := 0 TO 3 DO s.stream[16*i + 12 + j] := ASR(s.counter + i, 24 - 8*j) MOD 256 END (* LIMITS.md#work-space *)
+  END;
+  A.Encrypt(s.key, s.stream); INC(s.counter, 4); s.used := 0
+END Fill;
+
+(* The first counter block of a nonce that has not 12 bytes: its GHASH. *)
+PROCEDURE First(VAR s: State; nonce: ARRAY OF BYTE);
+VAR part: Bytes.Range; lengths, sum: ARRAY 16 OF BYTE; i: INTEGER; (* LIMITS.md#aes-gcm *)
+BEGIN
+  part.start := 0; part.count := LEN(nonce); G.Update(s.mac, nonce, part); G.Pad(s.mac);
+  FOR i := 0 TO 7 DO lengths[i] := 0; lengths[8 + i] := ASR(8*LEN(nonce), 56 - 8*i) MOD 256 END; (* LIMITS.md#aes-gcm *)
+  part.count := 16; G.Update(s.mac, lengths, part); G.Finish(s.mac, sum); (* LIMITS.md#aes-gcm *)
+  FOR i := 0 TO 11 DO s.nonce[i] := sum[i] END; (* LIMITS.md#aes-gcm *)
+  s.counter := ((sum[12]*256 + sum[13])*256 + sum[14])*256 + sum[15]
+END First;
+
+(* A nonce of any length but zero. *)
+PROCEDURE Open*(VAR s: State; k: Key; nonce: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF k.rounds = 0 THEN status := C.InvalidKey
+  ELSIF LEN(nonce) = 0 THEN status := C.InvalidRange
+  ELSE
+    s.key := k; FOR i := 0 TO A.Batch - 1 DO s.stream[i] := 0 END;
+    A.Encrypt(s.key, s.stream); G.Open(s.mac, s.stream);
+    IF LEN(nonce) = 12 THEN FOR i := 0 TO 11 DO s.nonce[i] := nonce[i] END; s.counter := 1 (* LIMITS.md#aes-gcm *)
+    ELSE First(s, nonce); FOR i := 0 TO A.Batch - 1 DO s.stream[i] := 0 END; A.Encrypt(s.key, s.stream); G.Open(s.mac, s.stream) END;
+    Fill(s);
+    FOR i := 0 TO TagSize - 1 DO s.mask[i] := s.stream[i] END;
+    s.used := 16; s.associated := 0; s.text := 0; s.phase := Associating; status := C.Ok
+  END;
+  RETURN status
+END Open;
+
+(* Callers sweep the stack after this and after everything else that worked with a key.
+   Not in here: a procedure may save registers of its caller, with parts of a secret in them, above the place where its own
+   sweep begins. *)
+PROCEDURE Wipe*(VAR s: State);
+BEGIN
+  A.Wipe(s.key); G.Wipe(s.mac); SYSTEM.WIPE(s.nonce); SYSTEM.WIPE(s.mask); SYSTEM.WIPE(s.stream);
+  s.associated := 0; s.text := 0; s.phase := Shut; s.used := 0; s.counter := 0
+END Wipe;
+
+PROCEDURE Check(VAR s: State; length, limit, size: INTEGER; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF s.phase = Shut THEN status := C.Closed
+  ELSIF ~Bytes.ValidRange(size, part.start, part.count) THEN status := C.InvalidRange
+  ELSIF part.count > limit - length THEN status := C.TooLarge
+  ELSE status := C.Ok END;
+  RETURN status
+END Check;
+
+(* All of it comes before the first text. Later it is refused as Closed. *)
+PROCEDURE Associate*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Check(s, s.associated, MaxAssociated, LEN(data), part);
+  IF (status = C.Ok) & (s.phase # Associating) THEN status := C.Closed END;
+  IF status = C.Ok THEN G.Update(s.mac, data, part); INC(s.associated, part.count) END;
+  RETURN status
+END Associate;
+
+(* Count and authenticate the next piece of encrypted text. *)
+PROCEDURE Add*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Check(s, s.text, MaxText, LEN(data), part);
+  IF status = C.Ok THEN
+    IF s.phase = Associating THEN G.Pad(s.mac); s.phase := Working END;
+    G.Update(s.mac, data, part); INC(s.text, part.count)
+  END;
+  RETURN status
+END Add;
+
+(* Encrypt or decrypt the next piece. The range must be valid. *)
+PROCEDURE Crypt*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range);
+VAR i: INTEGER;
+BEGIN
+  FOR i := part.start TO part.start + part.count - 1 DO
+    IF s.used = A.Batch THEN Fill(s) END;
+    data[i] := ORD(BITS(data[i]) / BITS(s.stream[s.used])); INC(s.used)
+  END
+END Crypt;
+
+PROCEDURE Encrypt*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Check(s, s.text, MaxText, LEN(data), part);
+  IF status = C.Ok THEN Crypt(s, data, part); status := Add(s, data, part) END;
+  RETURN status
+END Encrypt;
+
+(* The state must be open and stays so, for Crypt. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: Tag);
+VAR lengths: ARRAY 16 OF BYTE; part: Bytes.Range; i: INTEGER; (* LIMITS.md#aes-gcm *)
+BEGIN
+  G.Pad(s.mac);
+  FOR i := 0 TO 7 DO (* LIMITS.md#aes-gcm *)
+    lengths[i] := ASR(8*s.associated, 56 - 8*i) MOD 256; lengths[8 + i] := ASR(8*s.text, 56 - 8*i) MOD 256
+  END;
+  part.start := 0; part.count := 16; G.Update(s.mac, lengths, part); (* LIMITS.md#aes-gcm *)
+  G.Finish(s.mac, tag);
+  FOR i := 0 TO TagSize - 1 DO tag[i] := ORD(BITS(tag[i]) / BITS(s.mask[i])) END
+END Finish;
+
+(* Compare tag with the 16 bytes of data from at onwards. *)
+PROCEDURE Authentic*(VAR s: State; data: ARRAY OF BYTE; at: INTEGER): BOOLEAN;
+VAR right, given: Tag; i: INTEGER; same: BOOLEAN;
+BEGIN
+  Finish(s, right);
+  FOR i := 0 TO TagSize - 1 DO given[i] := data[at + i] END;
+  same := E.Same(right, given); SYSTEM.WIPE(right);
+  RETURN same
+END Authentic;
+END Crypto.Internal.GCM.

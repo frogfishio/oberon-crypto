@@ -1,0 +1,197 @@
+(** Encrypt and authenticate data too long for memory, chunk by chunk. The heap-free core of
+   Crypto.SealedFile, which also cuts the chunks.
+   This is the payload format of age-encryption.org/v1: 16 random bytes, then the STREAM construction of
+   Hoang, Reyhanitabar, Rogaway and Vizar with ChaCha20-Poly1305. The payload key is HKDF-SHA-256 of the
+   key with the random bytes as salt and "payload" as info. A chunk holds 65536 bytes of text and its tag. The
+   nonce is the chunk number in 11 bytes, big-endian, and a byte that is 1 for the last chunk only. *)
+MODULE Crypto.Core.SealedFile;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, A := Crypto.Internal.ChaChaPoly, K := Crypto.HKDF, R := Crypto.Core.Random, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of a key. *)
+  KeySize* = A.KeySize;
+  (** The bytes in front of the chunks. *)
+  HeaderSize* = 16; (* LIMITS.md#age-payload *)
+  (** The bytes of the tag behind the text of each chunk. *)
+  TagSize* = A.TagSize;
+  (** The bytes of text in every chunk but the last. *)
+  ChunkSize* = 65536; (* LIMITS.md#chunk-of-a-sealed-file *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = C.NotAuthentic;
+  (** The array for the result is too small. *)
+  NoSpace* = C.NoSpace;
+  Shut = 0; Sealing = 1; Opening = 2;
+
+TYPE
+  (** The same key as in Crypto.SecretBox. One never loaded, or wiped, is refused. Call WipeKey when you no longer need it. *)
+  Key* = A.Key;
+  (** The random bytes at the start of the file. They are public. *)
+  Header* = ARRAY HeaderSize OF BYTE;
+  (** A file on its way. DO NOT COPY ONE THAT IS OPEN: both would go on with the same chunk numbers, and two texts under one number give
+     away both. Nothing can notice it. *)
+  State* = RECORD phase, number: INTEGER; key: A.Key END;
+
+PROCEDURE LoadKeyWork(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range; status: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(secret); status := A.LoadKey(k, secret, part);
+  RETURN status
+END LoadKeyWork;
+
+(** Load a key of exactly KeySize bytes. InvalidKey for another length, and for all zero, which is an array that nobody filled. On
+   failure the old key stays. Crypto.Core.SecretBox makes and saves keys. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := LoadKeyWork; IF Scrub.never THEN work := LoadKey END;
+  status := work(k, secret); Scrub.Stack;
+  RETURN status
+END LoadKey;
+
+PROCEDURE WipeKeyWork(VAR k: Key);
+BEGIN A.WipeKey(k) END WipeKeyWork;
+
+(** Zero the key. It is refused until it is loaded again. *)
+PROCEDURE WipeKey*(VAR k: Key);
+VAR work: PROCEDURE(VAR k: Key);
+BEGIN
+  work := WipeKeyWork; IF Scrub.never THEN work := WipeKey END;
+  work(k); Scrub.Stack
+END WipeKey;
+
+PROCEDURE Clear(VAR s: State);
+BEGIN A.WipeKey(s.key); s.phase := Shut; s.number := 0 END Clear;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN Clear(s) END WipeWork;
+
+(** Zero and close the state, to give it up early. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE Start(VAR s: State; k: Key; header: Header; phase: INTEGER);
+VAR secret: ARRAY KeySize OF BYTE; part: Bytes.Range;
+BEGIN
+  ASSERT(K.SHA256(k.bytes, header, "payload"::bytes, secret) = Ok);
+  part.start := 0; part.count := KeySize; ASSERT(A.LoadKey(s.key, secret, part) = Ok);
+  SYSTEM.WIPE(secret); s.phase := phase; s.number := 0
+END Start;
+
+PROCEDURE StartSealingWork(VAR s: State; k: Key; VAR header: Header): INTEGER;
+VAR fresh: Header; status: INTEGER;
+BEGIN
+  IF ~A.Loaded(k) THEN status := InvalidKey ELSE status := R.Fill(fresh) END;
+  IF status = Ok THEN header := fresh; Start(s, k, fresh, Sealing) END;
+  RETURN status
+END StartSealingWork;
+
+(** Begin to encrypt and draw the header, which goes in front of the chunks. InvalidKey when the key is not loaded, Unavailable without
+   random bytes. On failure nothing changes. *)
+PROCEDURE StartSealing*(VAR s: State; k: Key; VAR header: Header): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; k: Key; VAR header: Header): INTEGER;
+BEGIN
+  work := StartSealingWork; IF Scrub.never THEN work := StartSealing END;
+  status := work(s, k, header); Scrub.Stack;
+  RETURN status
+END StartSealing;
+
+PROCEDURE StartOpeningWork(VAR s: State; k: Key; header: Header): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~A.Loaded(k) THEN status := InvalidKey ELSE Start(s, k, header, Opening); status := Ok END;
+  RETURN status
+END StartOpeningWork;
+
+(** Begin to decrypt a file with this header. InvalidKey when the key is not loaded, and the state is then unchanged. *)
+PROCEDURE StartOpening*(VAR s: State; k: Key; header: Header): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; k: Key; header: Header): INTEGER;
+BEGIN
+  work := StartOpeningWork; IF Scrub.never THEN work := StartOpening END;
+  status := work(s, k, header); Scrub.Stack;
+  RETURN status
+END StartOpening;
+
+PROCEDURE Prepare(VAR s: State; VAR a: A.State; last: BOOLEAN);
+VAR nonce: ARRAY 12 OF BYTE; i: INTEGER; (* LIMITS.md#age-payload *)
+BEGIN
+  FOR i := 0 TO 2 DO nonce[i] := 0 END; (* LIMITS.md#age-payload *)
+  FOR i := 0 TO 7 DO nonce[3 + i] := ASR(s.number, 56 - 8*i) MOD 256 END; (* LIMITS.md#age-payload *)
+  IF last THEN nonce[11] := 1 ELSE nonce[11] := 0 END;
+  ASSERT(A.Open(a, s.key, nonce) = Ok)
+END Prepare;
+
+(* Every chunk but the last is full, and the last is empty only if there is no text at all. *)
+PROCEDURE Fits(s: State; count: INTEGER; last: BOOLEAN): BOOLEAN;
+BEGIN
+  RETURN (count = ChunkSize) OR last & (count >= 0) & (count < ChunkSize) & ((count > 0) OR (s.number = 0))
+END Fits;
+
+PROCEDURE SealChunkWork(VAR s: State; VAR chunk: ARRAY OF BYTE; count: INTEGER; last: BOOLEAN): INTEGER;
+VAR a: A.State; tag: A.Tag; part: Bytes.Range; i, status: INTEGER;
+BEGIN
+  IF s.phase # Sealing THEN status := Closed
+  ELSIF ~Fits(s, count, last) THEN status := InvalidRange
+  ELSIF LEN(chunk) - TagSize < count THEN status := NoSpace
+  ELSE
+    Prepare(s, a, last); part.start := 0; part.count := count;
+    ASSERT(A.Encrypt(a, chunk, part) = Ok); A.Finish(a, tag); A.Wipe(a);
+    FOR i := 0 TO TagSize - 1 DO chunk[count + i] := tag[i] END;
+    INC(s.number); IF last THEN Clear(s) END;
+    status := Ok
+  END;
+  RETURN status
+END SealChunkWork;
+
+(** Encrypt the first count bytes in place and put the tag behind them. count is ChunkSize for every chunk but the last. Set last for the
+   end of the text. After that the state is closed. Closed when the state is not open, InvalidRange for another count, NoSpace when the
+   tag does not fit in chunk. On failure nothing changes. *)
+PROCEDURE SealChunk*(VAR s: State; VAR chunk: ARRAY OF BYTE; count: INTEGER; last: BOOLEAN): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; VAR chunk: ARRAY OF BYTE; count: INTEGER; last: BOOLEAN): INTEGER;
+BEGIN
+  work := SealChunkWork; IF Scrub.never THEN work := SealChunk END;
+  status := work(s, chunk, count, last); Scrub.Stack;
+  RETURN status
+END SealChunk;
+
+PROCEDURE OpenChunkWork(VAR s: State; VAR chunk: ARRAY OF BYTE; count: INTEGER; last: BOOLEAN): INTEGER;
+VAR a: A.State; part: Bytes.Range; status: INTEGER;
+BEGIN
+  IF s.phase # Opening THEN status := Closed
+  ELSIF ~Bytes.ValidRange(LEN(chunk), 0, count) THEN status := InvalidRange
+  ELSIF ~Fits(s, count - TagSize, last) THEN status := NotAuthentic
+  ELSE
+    Prepare(s, a, last); part.start := 0; part.count := count - TagSize;
+    ASSERT(A.Add(a, chunk, part) = Ok);
+    IF A.Authentic(a, chunk, part.count) THEN A.Crypt(a, chunk, part); status := Ok ELSE status := NotAuthentic END;
+    A.Wipe(a); INC(s.number)
+  END;
+  IF (status = NotAuthentic) OR (status = Ok) & last THEN Clear(s) END;
+  RETURN status
+END OpenChunkWork;
+
+(** Check the first count bytes, the last 16 of them the tag, then decrypt the text in place. Set last if the input ends here, and only
+   then: A FILE IS WHOLE ONLY IF A CALL WITH last HAS GIVEN OK. NotAuthentic for any wrong key, change, order, missing end or extra data.
+   It closes the state for good and leaves chunk as it was. Closed when the state is not open, InvalidRange when chunk has fewer than
+   count elements. *)
+PROCEDURE OpenChunk*(VAR s: State; VAR chunk: ARRAY OF BYTE; count: INTEGER; last: BOOLEAN): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; VAR chunk: ARRAY OF BYTE; count: INTEGER; last: BOOLEAN): INTEGER;
+BEGIN
+  work := OpenChunkWork; IF Scrub.never THEN work := OpenChunk END;
+  status := work(s, chunk, count, last); Scrub.Stack;
+  RETURN status
+END OpenChunk;
+END Crypto.Core.SealedFile.

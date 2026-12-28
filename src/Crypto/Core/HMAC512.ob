@@ -1,0 +1,185 @@
+(** HMAC-SHA-512 of RFC 2104 and FIPS 198-1. The heap-free core of Crypto.HMAC512.
+   No branch or index depends on the key, the message or the tag, only on their lengths.
+   The README tells under "How it is checked" what this does not promise. *)
+MODULE Crypto.Core.HMAC512;
+IMPORT SYSTEM, Bytes, C := Crypto.Core, E := Crypto.Core.Equal, I := Crypto.Internal.MAC512, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The bytes of a tag. *)
+  Size* = I.Size;
+  (** The shortest key that LoadKey takes, in bytes. *)
+  MinKey* = I.MinKey;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The state is not open: it was never opened, or it is finished or wiped. *)
+  Closed* = C.Closed;
+  (** A message, count or cost is over the limit. *)
+  TooLarge* = C.TooLarge;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+
+TYPE
+  (** What goes along with the message. Compare one with Verify, FinishVerify or IsHex, never with =: the time that = takes tells an
+     attacker how much of his tag is right. *)
+  Tag* = I.Tag;
+  (* The two hash states that have taken in the padded key. A zeroed key is not loaded. *)
+  (** A loaded key. One never loaded, or wiped, is refused. Call WipeKey when you no longer need it. A copy must be wiped as well. *)
+  Key* = I.Key;
+  (* A zeroed state is closed. *)
+  (** A message that arrives in pieces. Open it with a key, Update it any number of times, then Finish or FinishVerify, which also wipe
+     it. A state never opened is closed. *)
+  State* = I.State;
+
+PROCEDURE WipeKeyWork(VAR k: Key);
+BEGIN I.WipeKey(k) END WipeKeyWork;
+
+(** Zero the key, and the stack that work with it used. It is refused until it is loaded again. *)
+PROCEDURE WipeKey*(VAR k: Key);
+VAR work: PROCEDURE(VAR k: Key);
+BEGIN
+  work := WipeKeyWork; IF Scrub.never THEN work := WipeKey END;
+  work(k); Scrub.Stack
+END WipeKey;
+
+PROCEDURE WipeWork(VAR s: State);
+BEGIN I.Wipe(s) END WipeWork;
+
+(** Drop a state without finishing it: zero it, and the stack that work with it used. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR work: PROCEDURE(VAR s: State);
+BEGIN
+  work := WipeWork; IF Scrub.never THEN work := Wipe END;
+  work(s); Scrub.Stack
+END Wipe;
+
+PROCEDURE LoadShortKeyWork(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN I.LoadShortKey(k, secret, part) END LoadShortKeyWork;
+
+(** For protocols and old secrets that dictate a short key: takes any key of at least one byte. InvalidKey for an empty one, InvalidRange
+   when the part does not lie in secret. On failure the old key stays. A short key can be guessed. *)
+PROCEDURE LoadShortKey*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN
+  work := LoadShortKeyWork; IF Scrub.never THEN work := LoadShortKey END;
+  status := work(k, secret, part); Scrub.Stack;
+  RETURN status
+END LoadShortKey;
+
+PROCEDURE LoadKeyRangeWork(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN I.LoadKeyRange(k, secret, part) END LoadKeyRangeWork;
+
+(** Load this part of the array as the key: at least MinKey random bytes, InvalidKey for fewer, InvalidRange when the part does not lie
+   in secret. On failure the old key stays. All zero is taken, because RFC 6979 begins with such a key: check that yours has been filled. *)
+PROCEDURE LoadKeyRange*(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR k: Key; secret: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN
+  work := LoadKeyRangeWork; IF Scrub.never THEN work := LoadKeyRange END;
+  status := work(k, secret, part); Scrub.Stack;
+  RETURN status
+END LoadKeyRange;
+
+(** Load the whole array as the key: at least MinKey random bytes, InvalidKey for fewer. On failure the old key stays. All zero is taken,
+   because RFC 6979 begins with such a key: check that yours has been filled. A password is not a key. *)
+PROCEDURE LoadKey*(VAR k: Key; secret: ARRAY OF BYTE): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(secret);
+  RETURN LoadKeyRange(k, secret, part)
+END LoadKey;
+
+(** Begin a message under this key. InvalidKey when the key was never loaded or is wiped. The state is then unchanged, so an open one
+   stays open with what it held before. *)
+PROCEDURE Open*(VAR s: State; k: Key): INTEGER;
+BEGIN RETURN I.Open(s, k) END Open;
+
+(** Add this part of the array to the message. Closed when the state is not open, InvalidRange when the part does not lie in data,
+   TooLarge when the message is too long for the hash. On failure the state is unchanged. *)
+PROCEDURE UpdateRange*(VAR s: State; data: ARRAY OF BYTE; part: Bytes.Range): INTEGER;
+BEGIN RETURN I.UpdateRange(s, data, part) END UpdateRange;
+
+(** Add the whole array to the message. Closed when the state is not open, TooLarge when the message is too long for the hash. On failure
+   the state is unchanged. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN I.Update(s, data) END Update;
+
+PROCEDURE FinishWork(VAR s: State; VAR tag: Tag): INTEGER;
+BEGIN RETURN I.Finish(s, tag) END FinishWork;
+
+(** Give the tag, then wipe and close the state. Closed when the state is not open, and tag is then unchanged. To check a tag that
+   arrived use FinishVerify. *)
+PROCEDURE Finish*(VAR s: State; VAR tag: Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(VAR s: State; VAR tag: Tag): INTEGER;
+BEGIN
+  work := FinishWork; IF Scrub.never THEN work := Finish END;
+  status := work(s, tag); Scrub.Stack;
+  RETURN status
+END Finish;
+
+PROCEDURE FinishVerifyWork(VAR s: State; tag: ARRAY OF BYTE): BOOLEAN;
+VAR right: Tag; same: BOOLEAN;
+BEGIN
+  same := FALSE;
+  IF I.Finish(s, right) = Ok THEN same := E.Same(right, tag); SYSTEM.WIPE(right) END;
+  RETURN same
+END FinishVerifyWork;
+
+(** TRUE only if tag is the whole correct tag of the message. FALSE also for a state that is not open. The state is wiped and closed in
+   any case. *)
+PROCEDURE FinishVerify*(VAR s: State; tag: ARRAY OF BYTE): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(VAR s: State; tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  work := FinishVerifyWork; IF Scrub.never THEN work := FinishVerify END;
+  same := work(s, tag); Scrub.Stack;
+  RETURN same
+END FinishVerify;
+
+PROCEDURE SignRangeWork(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+BEGIN RETURN I.Make(k, data, part, tag) END SignRangeWork;
+
+(** The tag of this part of the array. InvalidKey when the key is not loaded, InvalidRange when the part does not lie in data. On failure
+   tag is unchanged. *)
+PROCEDURE SignRange*(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; VAR tag: Tag): INTEGER;
+BEGIN
+  work := SignRangeWork; IF Scrub.never THEN work := SignRange END;
+  status := work(k, data, part, tag); Scrub.Stack;
+  RETURN status
+END SignRange;
+
+(** The tag of the whole array. InvalidKey when the key is not loaded, and tag is then unchanged. *)
+PROCEDURE Sign*(k: Key; data: ARRAY OF BYTE; VAR tag: Tag): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN SignRange(k, data, part, tag)
+END Sign;
+
+PROCEDURE VerifyRangeWork(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; tag: ARRAY OF BYTE): BOOLEAN;
+VAR right: Tag; same: BOOLEAN;
+BEGIN
+  same := FALSE;
+  IF I.Make(k, data, part, right) = Ok THEN same := E.Same(right, tag); SYSTEM.WIPE(right) END;
+  RETURN same
+END VerifyRangeWork;
+
+(** TRUE only if tag is the whole correct tag of this part of data under this key. FALSE also when the key is not loaded or the part does
+   not lie in data. *)
+PROCEDURE VerifyRange*(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; tag: ARRAY OF BYTE): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(k: Key; data: ARRAY OF BYTE; part: Bytes.Range; tag: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  work := VerifyRangeWork; IF Scrub.never THEN work := VerifyRange END;
+  same := work(k, data, part, tag); Scrub.Stack;
+  RETURN same
+END VerifyRange;
+
+(** TRUE only if tag is the whole correct tag of the array data under this key. FALSE also when the key is not loaded. data and tag are
+   both arrays: keep their order. *)
+PROCEDURE Verify*(k: Key; data, tag: ARRAY OF BYTE): BOOLEAN;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(data);
+  RETURN VerifyRange(k, data, part, tag)
+END Verify;
+END Crypto.Core.HMAC512.

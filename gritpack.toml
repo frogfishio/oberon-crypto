@@ -1,0 +1,14 @@
+[package]
+name = "@oberon/crypto"
+version = "1.0.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Authenticated encryption, HMAC, key derivation, hashes and system randomness, with a heap-free core."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "docs/**", "README.md", "CHANGELOG.md", "LIMITS.md", "LICENSE"]
+keywords = ["oberon", "oberon-07z", "crypto", "cryptography", "encryption", "signature", "hash", "ml-kem", "tls", "heap-free"]
+
+[dependencies]
+"@oberon/stdlib" = "^1.0.0"

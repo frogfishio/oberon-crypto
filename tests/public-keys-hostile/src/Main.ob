@@ -1,0 +1,53 @@
+MODULE Main;
+(* Files with any one byte changed to any value, and with a few random changes. A second reader, KeyFiles in tests/tools/oracle, says what each of them is. *)
+IMPORT Bytes, SHA256 := Crypto.Core.SHA256, Reader, T := Vectors, Cases;
+
+TYPE Data = ARRAY 460 OF BYTE;
+  File = RECORD op, low, high, size: INTEGER; data: Data; digest: SHA256.Digest END;
+VAR files: ARRAY 12 OF File; stream: ARRAY 52000 OF BYTE;
+
+PROCEDURE Load;
+VAR at, i, j: INTEGER; op: ARRAY 1 OF BYTE; low, high: ARRAY 2 OF BYTE; digest: ARRAY 32 OF BYTE;
+BEGIN
+  at := 0;
+  FOR i := 0 TO LEN(files) - 1 DO
+    T.Take(Cases.every, at, op); T.Take(Cases.every, at, low); T.Take(Cases.every, at, high); T.Take(Cases.every, at, digest);
+    ASSERT(T.Next(Cases.every, at, files[i].data, files[i].size));
+    files[i].op := op[0]; files[i].low := 256*low[0] + low[1]; files[i].high := 256*high[0] + high[1];
+    FOR j := 0 TO 31 DO files[i].digest[j] := digest[j] END
+  END
+END Load;
+
+PROCEDURE Every(f: File);
+VAR data: Data; status: ARRAY 256 OF BYTE; s: SHA256.State; digest: SHA256.Digest; part: Bytes.Range; i, v: INTEGER;
+BEGIN
+  data := f.data; part.count := f.size; SHA256.Open(s);
+  FOR i := f.low TO f.high DO
+    FOR v := 0 TO 255 DO data[i] := v; status[v] := Reader.Read(f.op, data, part) END;
+    data[i] := f.data[i]; ASSERT(SHA256.Update(s, status) = SHA256.Ok)
+  END;
+  ASSERT(SHA256.Finish(s, digest) = SHA256.Ok); ASSERT(T.Same(digest, f.digest))
+END Every;
+
+PROCEDURE Random;
+VAR data: Data; status: ARRAY 1 OF BYTE; s: SHA256.State; digest: SHA256.Digest; want: ARRAY 32 OF BYTE; part: Bytes.Range; x, r, j, at, which: INTEGER;
+BEGIN
+  x := 4711; T.Fill(x, stream); SHA256.Open(s);
+  FOR r := 0 TO 3999 DO
+    which := r MOD LEN(files); data := files[which].data; part.count := files[which].size;
+    FOR j := 0 TO stream[13*r] MOD 4 DO
+      at := 13*r + 1 + 3*j; data[(256*stream[at] + stream[at + 1]) MOD part.count] := stream[at + 2]
+    END;
+    status[0] := Reader.Read(files[which].op, data, part); ASSERT(SHA256.Update(s, status) = SHA256.Ok)
+  END;
+  ASSERT(SHA256.Finish(s, digest) = SHA256.Ok); at := 0; T.Take(Cases.random, at, want); ASSERT(T.Same(digest, want))
+END Random;
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  Load; Random;
+  FOR i := 0 TO LEN(files) - 1 DO Every(files[i]) END;
+  RETURN 0
+END main;
+END Main.

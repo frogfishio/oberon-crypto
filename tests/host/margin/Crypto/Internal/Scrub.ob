@@ -1,0 +1,46 @@
+MODULE Crypto.Internal.Scrub;
+
+(* For the client stack-margin only: src/Crypto/Internal/Scrub.ob with a fifth less, 8 KiB and 68 KiB. Every call must still pass
+   tests/stack, so that a compiler with larger frames is noticed before the real sizes are too small. *)
+IMPORT SYSTEM;
+
+VAR
+  never*: BOOLEAN; place: INTEGER;
+  zero, zeroMore, zeroRest, zeroEdge: PROCEDURE;
+
+(* One frame and no nested ones: each frame saves registers once more. *)
+PROCEDURE Zero;
+VAR block: ARRAY 8192 OF BYTE; x: REAL; n: INTEGER;
+BEGIN SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END Zero;
+
+(* Only so that a call goes less deep than what is zeroed, with a fifth to spare. A procedure with more than 65536 bytes of variables gets them
+   from the heap, and then nothing would be zeroed here, so this part has a frame of its own. *)
+PROCEDURE ZeroRest;
+VAR block: ARRAY 4096 OF BYTE; x: REAL; n: INTEGER;
+BEGIN SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END ZeroRest;
+
+(* For ML-KEM, Argon2id and scrypt, which keep a large record in the frame of one procedure, for signing with ECDSA, and where BYTES is made.
+   The deepest of them, scrypt, goes 57 KB down, and 67 KB without -O. A call takes the smaller block only if a fifth of that stays free. The rest comes first:
+   as the last statement it would get the place of block instead of the place below it. *)
+PROCEDURE ZeroMore;
+VAR block: ARRAY 65536 OF BYTE; full: CHAR;
+BEGIN full := 0X; zeroRest; zeroEdge; SYSTEM.WIPE(block) END ZeroMore;
+
+(* Over what ZeroMore leaves out. See src/Crypto/Internal/Scrub.ob. *)
+PROCEDURE ZeroEdge;
+VAR block: ARRAY 64 OF BYTE; x: REAL; n: INTEGER;
+BEGIN SYSTEM.WIPE(block); x := 0.0; UNPK(x, n) END ZeroEdge;
+
+PROCEDURE Stack*;
+VAR full: CHAR;
+BEGIN full := 0X; zero END Stack;
+
+PROCEDURE Deep*;
+VAR full: CHAR;
+BEGIN full := 0X; zeroEdge; zeroEdge; zeroMore END Deep;
+
+BEGIN
+  never := SYSTEM.VAL(INTEGER, SYSTEM.ADR(place)) < 0;
+  zero := Zero; zeroMore := ZeroMore; zeroRest := ZeroRest; zeroEdge := ZeroEdge;
+  IF never THEN zero := ZeroMore; zeroMore := Zero; zeroRest := Zero; zeroEdge := Zero END
+END Crypto.Internal.Scrub.

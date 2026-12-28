@@ -1,0 +1,31 @@
+MODULE Main;
+IMPORT Crypto, Crypto.SHA256;
+
+(* The digest a publisher printed next to a release note. *)
+CONST Published = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+PROCEDURE main(): INTEGER;
+VAR digest: SHA256.Digest; s, header: SHA256.State; status, result: INTEGER;
+BEGIN
+  (* One call to hash text, one more to print or compare it. *)
+  SHA256.HashText("abc", digest);
+  result := 0;
+  IF SHA256.Hex(digest) # Published THEN result := 1 END;
+
+  (* The same digest from pieces. Assigning a state forks it. *)
+  SHA256.Open(s);
+  status := SHA256.UpdateText(s, "a");
+  header := s;
+  IF status = SHA256.Ok THEN status := SHA256.UpdateText(s, "bc") END;
+  IF status = SHA256.Ok THEN status := SHA256.Finish(s, digest) END;
+  IF (status # SHA256.Ok) OR (SHA256.Hex(digest) # Published) THEN result := 2 END;
+
+  (* The fork still holds only "a". The finished state refuses more input. *)
+  IF SHA256.UpdateText(header, "!") # SHA256.Ok THEN result := 3 END;
+  status := SHA256.UpdateText(s, "more");
+  IF Crypto.Describe(status) # "The state is not open. Call Open before Update or Finish." THEN
+    result := 4
+  END;
+  RETURN result
+END main;
+END Main.

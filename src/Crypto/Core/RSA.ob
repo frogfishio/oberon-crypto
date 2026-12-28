@@ -1,0 +1,213 @@
+(** Verifies RSA signatures of RFC 8017. The heap-free core of Crypto.RSA.
+   It neither signs nor decrypts. Everything here is public data, and the time depends on it. *)
+MODULE Crypto.Core.RSA;
+IMPORT Bytes, C := Crypto.Core, SHA256 := Crypto.Core.SHA256, SHA384 := Crypto.Core.SHA384, SHA512 := Crypto.Core.SHA512,
+  M := Crypto.Internal.FieldModulus;
+
+CONST
+  (* How the signature was made, by the names of JSON Web Tokens (RFC 7518). RS is PKCS #1 v1.5.
+     PS is PSS with MGF1, both with the hash named here, and a salt as long as the digest. *)
+  (** PKCS #1 v1.5 with SHA-256. The names of the schemes are those of JSON Web Tokens (RFC 7518). *)
+  RS256* = 1;
+  (** PKCS #1 v1.5 with SHA-384. *)
+  RS384* = 2;
+  (** PKCS #1 v1.5 with SHA-512. *)
+  RS512* = 3;
+  (** PSS with SHA-256, and a salt as long as the digest. MGF1 uses the same hash. *)
+  PS256* = 4;
+  (** PSS with SHA-384, and a salt as long as the digest. MGF1 uses the same hash. *)
+  PS384* = 5;
+  (** PSS with SHA-512, and a salt as long as the digest. MGF1 uses the same hash. *)
+  PS512* = 6;
+  (** The shortest modulus that ImportPublic takes, in bits. *)
+  MinBits* = 2048; (* LIMITS.md#rsa *)
+  (** The longest modulus that ImportPublic takes, in bits. *)
+  MaxBits* = 8192; (* LIMITS.md#rsa *)
+  (** The smallest public exponent that ImportPublic takes. *)
+  MinExponent* = 65537; (* LIMITS.md#rsa *)
+  (** The bytes of the longest signature. *)
+  MaxSignature* = MaxBits DIV 8; (* LIMITS.md#rsa *)
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The message, signature or tag was changed, or the key is not the right one. There is no telling which. *)
+  NotAuthentic* = C.NotAuthentic;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+
+TYPE
+  Block = ARRAY MaxSignature OF BYTE;
+  (* The modulus is in the first (bits + 7) DIV 8 bytes, the highest first. No bits, no key. *)
+  (** A public key for verifying. One never set is refused. Everything in it is public. *)
+  PublicKey* = RECORD bits, exponent: INTEGER; modulus: Block END;
+  Digest = SHA512.Digest;
+
+(** The size of the key, or 0 for one that was never set. *)
+PROCEDURE BitsOf*(key: PublicKey): INTEGER;
+BEGIN RETURN key.bits END BitsOf;
+
+(** ImportPublic for numbers that are only parts of data. InvalidRange when one does not lie in it. On failure key is unchanged. *)
+PROCEDURE ImportRange*(data: ARRAY OF BYTE; modulus, exponent: Bytes.Range; VAR key: PublicKey): INTEGER;
+VAR block: Block; i, bits, value, status: INTEGER;
+BEGIN
+  bits := 0; value := 0;
+  IF ~Bytes.ValidRange(LEN(data), modulus.start, modulus.count)
+     OR ~Bytes.ValidRange(LEN(data), exponent.start, exponent.count) THEN status := InvalidRange
+  ELSE
+    IF (modulus.count >= MinBits DIV 8) & (modulus.count <= MaxSignature) THEN (* LIMITS.md#rsa *)
+      FOR i := 0 TO modulus.count - 1 DO block[i] := data[modulus.start + i] END;
+      IF (block[0] # 0) & ODD(block[modulus.count - 1]) THEN bits := M.Bits(block, modulus.count) END
+    END;
+    IF (exponent.count >= 1) & (exponent.count <= 4) THEN (* LIMITS.md#rsa *)
+      IF data[exponent.start] # 0 THEN
+        FOR i := 0 TO exponent.count - 1 DO value := 256*value + data[exponent.start + i] END
+      END
+    END;
+    IF (bits < MinBits) OR (value < MinExponent) OR ~ODD(value) THEN status := InvalidKey
+    ELSE key.bits := bits; key.exponent := value; key.modulus := block; status := Ok END
+  END;
+  RETURN status
+END ImportRange;
+
+(** Take two numbers with the highest byte first and no zero in front, as in a JSON Web Key. InvalidKey unless the modulus is odd with
+   MinBits through MaxBits bits and the exponent odd from 65537 through 2^32 - 1. On failure key is unchanged. It does not tell whose key
+   it is: take it only from somebody you trust. *)
+PROCEDURE ImportPublic*(modulus, exponent: ARRAY OF BYTE; VAR key: PublicKey): INTEGER;
+VAR both: ARRAY MaxSignature + 4 OF BYTE; m, e: Bytes.Range; i, status: INTEGER;
+BEGIN
+  IF (LEN(modulus) > MaxSignature) OR (LEN(exponent) > 4) THEN status := InvalidKey (* LIMITS.md#rsa *)
+  ELSE
+    m.count := LEN(modulus); e.start := m.count; e.count := LEN(exponent);
+    FOR i := 0 TO m.count - 1 DO both[i] := modulus[i] END;
+    FOR i := 0 TO e.count - 1 DO both[m.count + i] := exponent[i] END;
+    status := ImportRange(both, m, e, key)
+  END;
+  RETURN status
+END ImportPublic;
+
+(** The bytes of the digest that belongs to a scheme, or 0 for an unknown scheme. *)
+PROCEDURE DigestSize*(scheme: INTEGER): INTEGER;
+VAR size: INTEGER;
+BEGIN
+  IF (scheme = RS256) OR (scheme = PS256) THEN size := SHA256.Size
+  ELSIF (scheme = RS384) OR (scheme = PS384) THEN size := SHA384.Size
+  ELSIF (scheme = RS512) OR (scheme = PS512) THEN size := SHA512.Size
+  ELSE size := 0 END;
+  RETURN size
+END DigestSize;
+
+(* The hash with size bytes over the first count bytes of data. *)
+PROCEDURE Hash(size: INTEGER; data: ARRAY OF BYTE; count: INTEGER; VAR digest: Digest);
+VAR part: Bytes.Range; a: SHA256.Digest; b: SHA384.Digest; i: INTEGER;
+BEGIN
+  part.start := 0; part.count := count;
+  IF size = SHA256.Size THEN
+    ASSERT(SHA256.HashRange(data, part, a) = Ok); FOR i := 0 TO size - 1 DO digest[i] := a[i] END
+  ELSIF size = SHA384.Size THEN
+    ASSERT(SHA384.HashRange(data, part, b) = Ok); FOR i := 0 TO size - 1 DO digest[i] := b[i] END
+  ELSE ASSERT(SHA512.HashRange(data, part, digest) = Ok) END
+END Hash;
+
+(* The first count bytes of MGF1 over seed, section B.2.1. *)
+PROCEDURE Mask(size: INTEGER; seed: Digest; count: INTEGER; VAR mask: Block);
+VAR input: ARRAY SHA512.Size + 4 OF BYTE; output: Digest; i: INTEGER;
+BEGIN
+  FOR i := 0 TO size - 1 DO input[i] := seed[i] END;
+  FOR i := 0 TO count - 1 DO
+    IF i MOD size = 0 THEN
+      (* The counter. At most 32 blocks are needed here. *)
+      input[size + 3] := i DIV size; Hash(size, input, size + 4, output)
+    END;
+    mask[i] := output[i MOD size]
+  END
+END Mask;
+
+(* What a PKCS #1 v1.5 signature must decrypt to, section 9.2:
+   0, 1, 255 as often as it takes, 0, the name of the hash, the digest. *)
+PROCEDURE Pad(digest: ARRAY OF BYTE; size: INTEGER; VAR want: Block);
+VAR name: ARRAY 19 OF BYTE; i, at: INTEGER; (* LIMITS.md#rsa-signatures *)
+BEGIN
+  (* SEQUENCE { SEQUENCE { 2.16.840.1.101.3.4.2.x, NULL }, OCTET STRING }. x is 1, 2 or 3. *)
+  name[0] := 30H; name[1] := 17 + LEN(digest); name[2] := 30H; name[3] := 13; name[4] := 6; name[5] := 9;
+  name[6] := 60H; name[7] := 86H; name[8] := 48H; name[9] := 1; name[10] := 65H; name[11] := 3; name[12] := 4;
+  name[13] := 2; name[14] := LEN(digest) DIV 16 - 1; name[15] := 5; name[16] := 0; name[17] := 4; name[18] := LEN(digest);
+  at := size - LEN(digest) - 19;
+  want[0] := 0; want[1] := 1;
+  FOR i := 2 TO at - 2 DO want[i] := 255 END; (* LIMITS.md#rsa-signatures *)
+  want[at - 1] := 0;
+  FOR i := 0 TO 18 DO want[at + i] := name[i] END; (* LIMITS.md#rsa-signatures *)
+  FOR i := 0 TO LEN(digest) - 1 DO want[at + 19 + i] := digest[i] END
+END Pad;
+
+(* What a PSS signature with the salt of seen must decrypt to, section 9.1.1. The salt has a fixed place, at
+   the end of the masked part. It is taken from there, and all else is made anew. *)
+PROCEDURE PadPSS(digest: ARRAY OF BYTE; bits: INTEGER; seen: Block; VAR want: Block);
+VAR input: ARRAY 8 + 2*SHA512.Size OF BYTE; mask: Block; h: Digest; first, count, size, i: INTEGER; (* LIMITS.md#rsa-signatures *)
+BEGIN
+  (* The padded block has one bit less than the modulus, so for 8n + 1 bits it has one byte less. *)
+  size := LEN(digest); first := (bits + 7) DIV 8 - (bits + 6) DIV 8; count := (bits + 6) DIV 8 - size - 1;
+  FOR i := 0 TO size - 1 DO h[i] := seen[first + count + i] END;
+  Mask(size, h, count, mask);
+  FOR i := 0 TO size - 1 DO
+    input[8 + i] := digest[i];
+    input[8 + size + i] := ORD(BITS(seen[first + count - size + i]) / BITS(mask[count - size + i]))
+  END;
+  Hash(size, input, 8 + 2*size, h);
+  Mask(size, h, count, mask);
+  want[0] := 0;
+  FOR i := 0 TO count - 1 DO want[first + i] := mask[i] END;
+  want[first + count - size - 1] := ORD(BITS(mask[count - size - 1]) / BITS(1));
+  FOR i := 0 TO size - 1 DO
+    want[first + count - size + i] := ORD(BITS(mask[count - size + i]) / BITS(input[8 + size + i]));
+    want[first + count + i] := h[i]
+  END;
+  want[first + count + size] := 0BCH;
+  want[first] := want[first] MOD LSL(1, (bits - 2) MOD 8 + 1)
+END PadPSS;
+
+(** VerifyDigest for a signature that is only this part of its array. InvalidRange also when the part does not lie in it. *)
+PROCEDURE VerifyRange*(key: PublicKey; digest, signature: ARRAY OF BYTE; part: Bytes.Range; scheme: INTEGER): INTEGER;
+VAR seen, want: Block; size, i, status: INTEGER; ok: BOOLEAN;
+BEGIN
+  IF (LEN(digest) = 0) OR (LEN(digest) # DigestSize(scheme)) OR ~Bytes.ValidRange(LEN(signature), part.start, part.count) THEN
+    status := InvalidRange
+  ELSIF key.bits = 0 THEN status := InvalidKey
+  ELSE
+    size := (key.bits + 7) DIV 8; ok := part.count = size;
+    IF ok THEN
+      FOR i := 0 TO size - 1 DO seen[i] := signature[part.start + i] END;
+      ok := M.Power(key.modulus, size, key.exponent, seen)
+    END;
+    IF ok THEN
+      IF scheme <= RS512 THEN Pad(digest, size, want) ELSE PadPSS(digest, key.bits, seen, want) END;
+      FOR i := 0 TO size - 1 DO ok := ok & (seen[i] = want[i]) END
+    END;
+    IF ok THEN status := Ok ELSE status := NotAuthentic END
+  END;
+  RETURN status
+END VerifyRange;
+
+(** Ok when signature is right for a digest that you made yourself, with the hash that the scheme names, for example of a long message.
+   Otherwise NotAuthentic. Never take the digest from the sender. InvalidRange for another length of the digest or an unknown scheme,
+   InvalidKey when the key was never set. *)
+PROCEDURE VerifyDigest*(key: PublicKey; digest, signature: ARRAY OF BYTE; scheme: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(signature);
+  RETURN VerifyRange(key, digest, signature, part, scheme)
+END VerifyDigest;
+
+(** Ok when signature is right for the whole array under key, otherwise NotAuthentic. InvalidRange for an unknown scheme, InvalidKey when
+   the key was never set. *)
+PROCEDURE Verify*(key: PublicKey; message, signature: ARRAY OF BYTE; scheme: INTEGER): INTEGER;
+VAR a: SHA256.Digest; b: SHA384.Digest; c: SHA512.Digest; size, status: INTEGER;
+BEGIN
+  size := DigestSize(scheme);
+  IF size = LEN(a) THEN SHA256.Hash(message, a); status := VerifyDigest(key, a, signature, scheme)
+  ELSIF size = LEN(b) THEN SHA384.Hash(message, b); status := VerifyDigest(key, b, signature, scheme)
+  ELSIF size = LEN(c) THEN SHA512.Hash(message, c); status := VerifyDigest(key, c, signature, scheme)
+  ELSE status := InvalidRange END;
+  RETURN status
+END Verify;
+END Crypto.Core.RSA.

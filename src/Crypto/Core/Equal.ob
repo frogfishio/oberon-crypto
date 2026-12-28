@@ -1,0 +1,29 @@
+(** Compare secrets: MAC tags, tokens, keys. The time depends on the lengths and never on
+   the content. The heap-free core of Crypto.Equal and Crypto.EqualBytes. *)
+MODULE Crypto.Core.Equal;
+IMPORT Scrub := Crypto.Internal.Scrub;
+
+PROCEDURE SameWork(a, b: ARRAY OF BYTE): BOOLEAN;
+VAR i, difference: INTEGER; same: BOOLEAN;
+BEGIN
+  same := LEN(a) = LEN(b);
+  IF same THEN
+    difference := 0;
+    FOR i := 0 TO LEN(a) - 1 DO
+      difference := ORD(BITS(difference) + BITS(a[i]) / BITS(b[i]))
+    END;
+    same := difference = 0
+  END;
+  RETURN same
+END SameWork;
+
+(** TRUE when both arrays hold the same bytes. Every byte is read whatever the ones before it were. Arrays of different length differ at
+   once. *)
+PROCEDURE Same*(a, b: ARRAY OF BYTE): BOOLEAN;
+VAR same: BOOLEAN; work: PROCEDURE(a, b: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  work := SameWork; IF Scrub.never THEN work := Same END;
+  same := work(a, b); Scrub.Stack;
+  RETURN same
+END Same;
+END Crypto.Core.Equal.

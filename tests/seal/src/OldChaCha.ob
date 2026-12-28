@@ -1,0 +1,100 @@
+MODULE OldChaCha;
+
+(* The first ChaCha of this package: byte by byte, with its state in arrays. Kept as a second opinion
+   for the faster one, see CheckSecond.
+   The ChaCha20 stream of RFC 8439 and the HChaCha20 key step of XChaCha20.
+   No branch or index depends on the key or the data. *)
+IMPORT SYSTEM, Bytes, W := Crypto.Internal.Words;
+
+CONST Block = 64;
+
+TYPE
+  Words = ARRAY 16 OF INTEGER;
+  (* used bytes of block are spent. v is scratch, kept here so that Wipe reaches it. *)
+  State* = RECORD
+    used: INTEGER;
+    input, v: Words;
+    block: ARRAY Block OF BYTE
+  END;
+
+PROCEDURE Quarter(VAR v: Words; a, b, c, d: INTEGER);
+BEGIN
+  v[a] := SYSTEM.ADD32(v[a], v[b]); v[d] := SYSTEM.ROR32(W.Xor(v[d], v[a]), 16);
+  v[c] := SYSTEM.ADD32(v[c], v[d]); v[b] := SYSTEM.ROR32(W.Xor(v[b], v[c]), 20);
+  v[a] := SYSTEM.ADD32(v[a], v[b]); v[d] := SYSTEM.ROR32(W.Xor(v[d], v[a]), 24);
+  v[c] := SYSTEM.ADD32(v[c], v[d]); v[b] := SYSTEM.ROR32(W.Xor(v[b], v[c]), 25)
+END Quarter;
+
+PROCEDURE Rounds(VAR v: Words);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 1 TO 10 DO
+    Quarter(v, 0, 4, 8, 12); Quarter(v, 1, 5, 9, 13); Quarter(v, 2, 6, 10, 14); Quarter(v, 3, 7, 11, 15);
+    Quarter(v, 0, 5, 10, 15); Quarter(v, 1, 6, 11, 12); Quarter(v, 2, 7, 8, 13); Quarter(v, 3, 4, 9, 14)
+  END
+END Rounds;
+
+PROCEDURE Word(data: ARRAY OF BYTE; at: INTEGER): INTEGER;
+BEGIN RETURN ((data[at + 3]*256 + data[at + 2])*256 + data[at + 1])*256 + data[at] END Word;
+
+(* "expand 32-byte k", then the key. *)
+PROCEDURE Setup(VAR v: Words; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  v[0] := 61707865H; v[1] := 3320646EH; v[2] := 79622D32H; v[3] := 6B206574H;
+  FOR i := 0 TO 7 DO v[4 + i] := Word(key, 4*i) END
+END Setup;
+
+(* key has 32 bytes and nonce 12. The stream starts with block number zero. *)
+PROCEDURE Open*(VAR s: State; key, nonce: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  Setup(s.input, key); s.input[12] := 0;
+  FOR i := 0 TO 2 DO s.input[13 + i] := Word(nonce, 4*i) END;
+  s.used := Block
+END Open;
+
+(* XChaCha20: key has 32 bytes and nonce 24. *)
+PROCEDURE OpenLong*(VAR s: State; key, nonce: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  Setup(s.v, key);
+  FOR i := 0 TO 3 DO s.v[12 + i] := Word(nonce, 4*i) END;
+  Rounds(s.v);
+  FOR i := 0 TO 3 DO s.input[i] := s.v[i]; s.input[4 + i] := s.v[i]; s.input[8 + i] := s.v[12 + i] END;
+  s.input[0] := 61707865H; s.input[1] := 3320646EH; s.input[2] := 79622D32H; s.input[3] := 6B206574H;
+  s.input[12] := 0; s.input[13] := 0; s.input[14] := Word(nonce, 16); s.input[15] := Word(nonce, 20);
+  s.used := Block
+END OpenLong;
+
+PROCEDURE Fill(VAR s: State);
+VAR i, word: INTEGER;
+BEGIN
+  s.v := s.input; Rounds(s.v);
+  FOR i := 0 TO 15 DO
+    word := SYSTEM.ADD32(s.v[i], s.input[i]);
+    s.block[4*i] := word MOD 256; s.block[4*i + 1] := word DIV 100H MOD 256;
+    s.block[4*i + 2] := word DIV 10000H MOD 256; s.block[4*i + 3] := word DIV 1000000H
+  END;
+  s.input[12] := SYSTEM.ADD32(s.input[12], 1); s.used := 0
+END Fill;
+
+(* Combine the range, which must be valid, with the next bytes of the stream. The caller keeps the
+   message below 2^32 blocks. *)
+PROCEDURE Xor*(VAR s: State; VAR data: ARRAY OF BYTE; part: Bytes.Range);
+VAR i: INTEGER;
+BEGIN
+  FOR i := part.start TO part.start + part.count - 1 DO
+    IF s.used = Block THEN Fill(s) END;
+    data[i] := ORD(BITS(data[i]) / BITS(s.block[s.used])); INC(s.used)
+  END
+END Xor;
+
+(* Give the first bytes of the next block and drop the rest of it. *)
+PROCEDURE Take*(VAR s: State; VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  Fill(s); FOR i := 0 TO LEN(data) - 1 DO data[i] := s.block[i] END;
+  s.used := Block
+END Take;
+END OldChaCha.

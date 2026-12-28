@@ -1,0 +1,468 @@
+(* Expected values: as in the Check modules of tests/src, through tests/tools/oracle. *)
+MODULE Main;
+IMPORT SYSTEM, Crypto, Bytes, M := Bytes.Managed, Text,
+  SHA1 := Crypto.Legacy.SHA1, CoreSHA1 := Crypto.Core.Legacy.SHA1,
+  SHA224 := Crypto.SHA224, CoreSHA224 := Crypto.Core.SHA224,
+  SHA256 := Crypto.SHA256, CoreSHA256 := Crypto.Core.SHA256,
+  SHA384 := Crypto.SHA384, CoreSHA384 := Crypto.Core.SHA384,
+  SHA512 := Crypto.SHA512, CoreSHA512 := Crypto.Core.SHA512,
+  SHA512x256 := Crypto.SHA512x256, CoreSHA512x256 := Crypto.Core.SHA512x256,
+  SHA3x256 := Crypto.SHA3x256, CoreSHA3x256 := Crypto.Core.SHA3x256,
+  SHA3x512 := Crypto.SHA3x512, CoreSHA3x512 := Crypto.Core.SHA3x512,
+  BLAKE2b := Crypto.BLAKE2b, CoreBLAKE2b := Crypto.Core.BLAKE2b,
+  BLAKE2s := Crypto.BLAKE2s, CoreBLAKE2s := Crypto.Core.BLAKE2s,
+  BLAKE3 := Crypto.BLAKE3, CoreBLAKE3 := Crypto.Core.BLAKE3;
+
+VAR text: STRING; bytes, empty: BYTES; data: ARRAY 5000 OF BYTE;
+
+PROCEDURE Fill;
+VAR i, x: INTEGER;
+BEGIN
+  x := 1;
+  FOR i := 0 TO LEN(data) - 1 DO
+    x := (x*1103515245 + 12345) MOD 80000000H; data[i] := x DIV 65536 MOD 256
+  END;
+  ASSERT(M.Freeze(data, LEN(data), bytes) = M.Ok);
+  (* Every UTF-8 width, 10 bytes a turn. *)
+  text := "";
+  FOR i := 1 TO 500 DO text := text + "a\u{E9}\u{20AC}\u{1F600}" END
+END Fill;
+
+PROCEDURE TrySHA1;
+VAR s, before: SHA1.State; core: CoreSHA1.State; a, b: SHA1.Digest; part: Bytes.Range;
+BEGIN
+  SHA1.HashText("", a);
+  ASSERT(SHA1.Hex(a) = "da39a3ee5e6b4b0d3255bfef95601890afd80709");   (* fault hex-order *)
+  SHA1.HashText("abc", a);
+  ASSERT(SHA1.Hex(a) = "a9993e364706816aba3e25717850c26c9cd0d89d");
+  SHA1.HashText(text, a);
+  ASSERT(SHA1.Hex(a) = "6ca2f5074269b4a0937a9efbf174959f7558d49c");
+  SHA1.HashBytes(empty, a);
+  ASSERT(SHA1.Hex(a) = "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+  SHA1.HashBytes(bytes, a);
+  ASSERT(SHA1.Hex(a) = "60c36b0d8237c244551be2b3a1153477e5201758");
+  SHA1.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA1.HashRange(data, part, a) = SHA1.Ok);
+  ASSERT(SHA1.Hex(a) = "ed2c18b2e17189841f6b89899da3df9b8c59cb21");
+  part.count := 5000; ASSERT(SHA1.HashRange(data, part, a) = SHA1.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  CoreSHA1.Open(core); s := core;
+  ASSERT(SHA1.UpdateBytes(s, bytes) = SHA1.Ok); ASSERT(SHA1.UpdateText(s, text) = SHA1.Ok);
+  ASSERT(SHA1.UpdateBytes(s, empty) = SHA1.Ok); ASSERT(SHA1.UpdateText(s, "") = SHA1.Ok);
+  ASSERT(SHA1.Update(s, "xyz"::bytes) = SHA1.Ok); ASSERT(SHA1.UpdateRange(s, data, part) = SHA1.Ok);
+  ASSERT(SHA1.Finish(s, a) = SHA1.Ok);
+  ASSERT(SHA1.Hex(a) = "a77985f74c91999a8e44ea45c7075d854f6c3953");
+  ASSERT(SHA1.UpdateText(s, "") = SHA1.Closed); ASSERT(SHA1.UpdateText(s, "a") = SHA1.Closed);
+  ASSERT(SHA1.UpdateBytes(s, empty) = SHA1.Closed); ASSERT(SHA1.UpdateBytes(s, bytes) = SHA1.Closed);
+  ASSERT(SHA1.Finish(s, a) = SHA1.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA1.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA1.MaxBytes - 1500); before := s;
+  ASSERT(SHA1.UpdateBytes(s, bytes) = SHA1.TooLarge); ASSERT(SHA1.UpdateText(s, text) = SHA1.TooLarge);
+  ASSERT(SHA1.Finish(s, a) = SHA1.Ok); ASSERT(SHA1.Finish(before, b) = SHA1.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA1;
+
+PROCEDURE TrySHA224;
+VAR s, before: SHA224.State; core: CoreSHA224.State; a, b: SHA224.Digest; part: Bytes.Range;
+BEGIN
+  SHA224.HashText("", a);
+  ASSERT(SHA224.Hex(a) = "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f");
+  SHA224.HashText("abc", a);
+  ASSERT(SHA224.Hex(a) = "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7");
+  SHA224.HashText(text, a);
+  ASSERT(SHA224.Hex(a) = "2ac74f1eeaf3676bab11011a1cdd365bf25375798d5bb5f9990633cc");
+  SHA224.HashBytes(empty, a);
+  ASSERT(SHA224.Hex(a) = "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f");
+  SHA224.HashBytes(bytes, a);
+  ASSERT(SHA224.Hex(a) = "c91a8a4f1e11aaeb9be5780b24fe9dba07253ad143b68af0abaf5576");
+  SHA224.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA224.HashRange(data, part, a) = SHA224.Ok);
+  ASSERT(SHA224.Hex(a) = "f1082cb31b59f07b9d4ef6c1d6867134315b22aa4a93eec9139f1163");
+  part.count := 5000; ASSERT(SHA224.HashRange(data, part, a) = SHA224.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA224.Open(s); SHA224.Wipe(s); ASSERT(SHA224.Finish(s, b) = SHA224.Closed);
+  CoreSHA224.Open(core); s := core;
+  ASSERT(SHA224.UpdateBytes(s, bytes) = SHA224.Ok); ASSERT(SHA224.UpdateText(s, text) = SHA224.Ok);
+  ASSERT(SHA224.UpdateBytes(s, empty) = SHA224.Ok); ASSERT(SHA224.UpdateText(s, "") = SHA224.Ok);
+  ASSERT(SHA224.Update(s, "xyz"::bytes) = SHA224.Ok); ASSERT(SHA224.UpdateRange(s, data, part) = SHA224.Ok);
+  ASSERT(SHA224.Finish(s, a) = SHA224.Ok);
+  ASSERT(SHA224.Hex(a) = "15ff6edf3d956c0d711dcac895dd28f268420e9f2cfaca199171a01f");
+  ASSERT(SHA224.UpdateText(s, "") = SHA224.Closed); ASSERT(SHA224.UpdateText(s, "a") = SHA224.Closed);
+  ASSERT(SHA224.UpdateBytes(s, empty) = SHA224.Closed); ASSERT(SHA224.UpdateBytes(s, bytes) = SHA224.Closed);
+  ASSERT(SHA224.Finish(s, a) = SHA224.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA224.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA224.MaxBytes - 1500); before := s;
+  ASSERT(SHA224.UpdateBytes(s, bytes) = SHA224.TooLarge); ASSERT(SHA224.UpdateText(s, text) = SHA224.TooLarge);
+  ASSERT(SHA224.Finish(s, a) = SHA224.Ok); ASSERT(SHA224.Finish(before, b) = SHA224.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA224;
+
+PROCEDURE TrySHA256;
+VAR s, before: SHA256.State; core: CoreSHA256.State; a, b: SHA256.Digest; part: Bytes.Range;
+BEGIN
+  SHA256.HashText("", a);
+  ASSERT(SHA256.Hex(a) = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  SHA256.HashText("abc", a);
+  ASSERT(SHA256.Hex(a) = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  SHA256.HashText(text, a);
+  ASSERT(SHA256.Hex(a) = "7725d7423adfe685a828b317284875f1774172591f193e2c48e8edcfb5574fdf");
+  SHA256.HashBytes(empty, a);
+  ASSERT(SHA256.Hex(a) = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  SHA256.HashBytes(bytes, a);
+  ASSERT(SHA256.Hex(a) = "7594b687d7316e4140c522b6e230cf453e0e2ebc045548cd2ea2153ef11abc09");
+  SHA256.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA256.HashRange(data, part, a) = SHA256.Ok);
+  ASSERT(SHA256.Hex(a) = "0eade569392dd0fe6643f6052614f8b5af43f3b633609ede327a6ee7587b3ca5");
+  part.count := 5000; ASSERT(SHA256.HashRange(data, part, a) = SHA256.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA256.Open(s); SHA256.Wipe(s); ASSERT(SHA256.Finish(s, b) = SHA256.Closed);
+  CoreSHA256.Open(core); s := core;
+  ASSERT(SHA256.UpdateBytes(s, bytes) = SHA256.Ok); ASSERT(SHA256.UpdateText(s, text) = SHA256.Ok);
+  ASSERT(SHA256.UpdateBytes(s, empty) = SHA256.Ok); ASSERT(SHA256.UpdateText(s, "") = SHA256.Ok);
+  ASSERT(SHA256.Update(s, "xyz"::bytes) = SHA256.Ok); ASSERT(SHA256.UpdateRange(s, data, part) = SHA256.Ok);
+  ASSERT(SHA256.Finish(s, a) = SHA256.Ok);
+  ASSERT(SHA256.Hex(a) = "0fc2e058657575746b2afd99ab9cbb9733c128ec56900bb9348a15610712b393");
+  ASSERT(SHA256.UpdateText(s, "") = SHA256.Closed); ASSERT(SHA256.UpdateText(s, "a") = SHA256.Closed);
+  ASSERT(SHA256.UpdateBytes(s, empty) = SHA256.Closed); ASSERT(SHA256.UpdateBytes(s, bytes) = SHA256.Closed);
+  ASSERT(SHA256.Finish(s, a) = SHA256.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA256.MaxBytes - 1500); before := s;
+  ASSERT(SHA256.UpdateBytes(s, bytes) = SHA256.TooLarge); ASSERT(SHA256.UpdateText(s, text) = SHA256.TooLarge);
+  ASSERT(SHA256.Finish(s, a) = SHA256.Ok); ASSERT(SHA256.Finish(before, b) = SHA256.Ok);
+  ASSERT(Bytes.Equal(a, b))   (* fault partial-text *)
+END TrySHA256;
+
+PROCEDURE TrySHA384;
+VAR s, before: SHA384.State; core: CoreSHA384.State; a, b: SHA384.Digest; part: Bytes.Range;
+BEGIN
+  SHA384.HashText("", a);
+  ASSERT(SHA384.Hex(a) = "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b");
+  SHA384.HashText("abc", a);
+  ASSERT(SHA384.Hex(a) = "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
+  SHA384.HashText(text, a);
+  ASSERT(SHA384.Hex(a) = "78763b00dc7f2d6399df6e88126cb3fb8978b5a8802a0ae89c83dc8587666e60edb04111f4599c3c0c2c66bf56bdc814");
+  SHA384.HashBytes(empty, a);
+  ASSERT(SHA384.Hex(a) = "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b");
+  SHA384.HashBytes(bytes, a);
+  ASSERT(SHA384.Hex(a) = "42f002b2e1e10cc3f744330c2b75bb82061cc0b7b871d170676490d73879c3299faff5e6be16a27492e4cddf86e1acdb");
+  SHA384.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA384.HashRange(data, part, a) = SHA384.Ok);
+  ASSERT(SHA384.Hex(a) = "ee4e2f9ab45b2c9966de3d56f32ba9bc75a3e30043e46b0356695647b858dbd6cbb6fdd2950ddae8f40f69d57bfd2059");
+  part.count := 5000; ASSERT(SHA384.HashRange(data, part, a) = SHA384.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA384.Open(s); SHA384.Wipe(s); ASSERT(SHA384.Finish(s, b) = SHA384.Closed);
+  CoreSHA384.Open(core); s := core;
+  ASSERT(SHA384.UpdateBytes(s, bytes) = SHA384.Ok); ASSERT(SHA384.UpdateText(s, text) = SHA384.Ok);
+  ASSERT(SHA384.UpdateBytes(s, empty) = SHA384.Ok); ASSERT(SHA384.UpdateText(s, "") = SHA384.Ok);
+  ASSERT(SHA384.Update(s, "xyz"::bytes) = SHA384.Ok); ASSERT(SHA384.UpdateRange(s, data, part) = SHA384.Ok);
+  ASSERT(SHA384.Finish(s, a) = SHA384.Ok);
+  ASSERT(SHA384.Hex(a) = "1d66ba360c7ad875e7cd788b171276c561056943527bb1ab709730c3d724539ba2702d6e808ef705f7cf5e840b43b73f");
+  ASSERT(SHA384.UpdateText(s, "") = SHA384.Closed); ASSERT(SHA384.UpdateText(s, "a") = SHA384.Closed);
+  ASSERT(SHA384.UpdateBytes(s, empty) = SHA384.Closed); ASSERT(SHA384.UpdateBytes(s, bytes) = SHA384.Closed);
+  ASSERT(SHA384.Finish(s, a) = SHA384.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA384.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA384.MaxBytes - 1500); before := s;
+  ASSERT(SHA384.UpdateBytes(s, bytes) = SHA384.TooLarge); ASSERT(SHA384.UpdateText(s, text) = SHA384.TooLarge);
+  ASSERT(SHA384.Finish(s, a) = SHA384.Ok); ASSERT(SHA384.Finish(before, b) = SHA384.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA384;
+
+PROCEDURE TrySHA512;
+VAR s, before: SHA512.State; core: CoreSHA512.State; a, b: SHA512.Digest; part: Bytes.Range;
+BEGIN
+  SHA512.HashText("", a);
+  ASSERT(SHA512.Hex(a) = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+  SHA512.HashText("abc", a);
+  ASSERT(SHA512.Hex(a) = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+  SHA512.HashText(text, a);
+  ASSERT(SHA512.Hex(a) = "14f848a72d37de4161966bdaed7f97e2242aad47dffffa42d3218680ce62cce0a8ef7df9c979603ea0a47ca0d7f0b2fe6ece053410e9881e26802592ab047f6a");
+  SHA512.HashBytes(empty, a);
+  ASSERT(SHA512.Hex(a) = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+  SHA512.HashBytes(bytes, a);
+  ASSERT(SHA512.Hex(a) = "02e908a2d029514521eaa0e92d46b0e69ce7a12b747c1d7ea60a20142a7bd5021edce64ceeedcd320a12d55d115387caa15b31fe357aae130fbf13e1dde3ff57");
+  SHA512.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA512.HashRange(data, part, a) = SHA512.Ok);
+  ASSERT(SHA512.Hex(a) = "1a589d0a5213d47241f8b9d300903a3aa5b7b77cc6d4597489a82dcd4595291788682113975fefcc92af2ace8f815d511c250f38605533e47ce8795110ce8261");
+  part.count := 5000; ASSERT(SHA512.HashRange(data, part, a) = SHA512.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA512.Open(s); SHA512.Wipe(s); ASSERT(SHA512.Finish(s, b) = SHA512.Closed);
+  CoreSHA512.Open(core); s := core;
+  ASSERT(SHA512.UpdateBytes(s, bytes) = SHA512.Ok); ASSERT(SHA512.UpdateText(s, text) = SHA512.Ok);
+  ASSERT(SHA512.UpdateBytes(s, empty) = SHA512.Ok); ASSERT(SHA512.UpdateText(s, "") = SHA512.Ok);
+  ASSERT(SHA512.Update(s, "xyz"::bytes) = SHA512.Ok); ASSERT(SHA512.UpdateRange(s, data, part) = SHA512.Ok);
+  ASSERT(SHA512.Finish(s, a) = SHA512.Ok);
+  ASSERT(SHA512.Hex(a) = "058d3bab8c48bcb2a797c2c248e3e64d0aef29382bdf19e80005344a08073e315b2b910dead0d5f991cffbe6da0c6720044cc5b0d0cd9904e64973efbd21950e");
+  ASSERT(SHA512.UpdateText(s, "") = SHA512.Closed); ASSERT(SHA512.UpdateText(s, "a") = SHA512.Closed);
+  ASSERT(SHA512.UpdateBytes(s, empty) = SHA512.Closed); ASSERT(SHA512.UpdateBytes(s, bytes) = SHA512.Closed);
+  ASSERT(SHA512.Finish(s, a) = SHA512.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA512.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA512.MaxBytes - 1500); before := s;
+  ASSERT(SHA512.UpdateBytes(s, bytes) = SHA512.TooLarge); ASSERT(SHA512.UpdateText(s, text) = SHA512.TooLarge);
+  ASSERT(SHA512.Finish(s, a) = SHA512.Ok); ASSERT(SHA512.Finish(before, b) = SHA512.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA512;
+
+PROCEDURE TrySHA512x256;
+VAR s, before: SHA512x256.State; core: CoreSHA512x256.State; a, b: SHA512x256.Digest; part: Bytes.Range;
+BEGIN
+  SHA512x256.HashText("", a);
+  ASSERT(SHA512x256.Hex(a) = "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a");
+  SHA512x256.HashText("abc", a);
+  ASSERT(SHA512x256.Hex(a) = "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23");
+  SHA512x256.HashText(text, a);
+  ASSERT(SHA512x256.Hex(a) = "29c321e02304b2416494e322d56b3e6f6f2273ab1365d37a9f193cd286d3b6bc");
+  SHA512x256.HashBytes(empty, a);
+  ASSERT(SHA512x256.Hex(a) = "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a");
+  SHA512x256.HashBytes(bytes, a);
+  ASSERT(SHA512x256.Hex(a) = "2175a92816b566847d93d84f3dd7becf17f3511180f3125a059e4329d4a2d7be");
+  SHA512x256.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA512x256.HashRange(data, part, a) = SHA512x256.Ok);
+  ASSERT(SHA512x256.Hex(a) = "cd6eb6016efbd09bc9ddc7ad6c2c66941cdd7016c1c47444e4b8783ed5326ead");
+  part.count := 5000; ASSERT(SHA512x256.HashRange(data, part, a) = SHA512x256.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA512x256.Open(s); SHA512x256.Wipe(s); ASSERT(SHA512x256.Finish(s, b) = SHA512x256.Closed);
+  CoreSHA512x256.Open(core); s := core;
+  ASSERT(SHA512x256.UpdateBytes(s, bytes) = SHA512x256.Ok); ASSERT(SHA512x256.UpdateText(s, text) = SHA512x256.Ok);
+  ASSERT(SHA512x256.UpdateBytes(s, empty) = SHA512x256.Ok); ASSERT(SHA512x256.UpdateText(s, "") = SHA512x256.Ok);
+  ASSERT(SHA512x256.Update(s, "xyz"::bytes) = SHA512x256.Ok); ASSERT(SHA512x256.UpdateRange(s, data, part) = SHA512x256.Ok);
+  ASSERT(SHA512x256.Finish(s, a) = SHA512x256.Ok);
+  ASSERT(SHA512x256.Hex(a) = "f2860ca477d0af71e1c2a48fabe3c647a051aa7b5d2badcf9d52bfe937044e8c");
+  ASSERT(SHA512x256.UpdateText(s, "") = SHA512x256.Closed); ASSERT(SHA512x256.UpdateText(s, "a") = SHA512x256.Closed);
+  ASSERT(SHA512x256.UpdateBytes(s, empty) = SHA512x256.Closed); ASSERT(SHA512x256.UpdateBytes(s, bytes) = SHA512x256.Closed);
+  ASSERT(SHA512x256.Finish(s, a) = SHA512x256.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA512x256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA512x256.MaxBytes - 1500); before := s;
+  ASSERT(SHA512x256.UpdateBytes(s, bytes) = SHA512x256.TooLarge); ASSERT(SHA512x256.UpdateText(s, text) = SHA512x256.TooLarge);
+  ASSERT(SHA512x256.Finish(s, a) = SHA512x256.Ok); ASSERT(SHA512x256.Finish(before, b) = SHA512x256.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA512x256;
+
+PROCEDURE TrySHA3x256;
+VAR s, before: SHA3x256.State; core: CoreSHA3x256.State; a, b: SHA3x256.Digest; part: Bytes.Range;
+BEGIN
+  SHA3x256.HashText("", a);
+  ASSERT(SHA3x256.Hex(a) = "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+  SHA3x256.HashText("abc", a);
+  ASSERT(SHA3x256.Hex(a) = "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
+  SHA3x256.HashText(text, a);
+  ASSERT(SHA3x256.Hex(a) = "1ca793daa21efcc8596fd849023f58d9064b9d81c519120fc3fdd10e277cf4e5");
+  SHA3x256.HashBytes(empty, a);
+  ASSERT(SHA3x256.Hex(a) = "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+  SHA3x256.HashBytes(bytes, a);
+  ASSERT(SHA3x256.Hex(a) = "c5bd2c7fdcb9657415582898bcffcd9d36751e4c8c663476d0fa2993d25bb738");
+  SHA3x256.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA3x256.HashRange(data, part, a) = SHA3x256.Ok);
+  ASSERT(SHA3x256.Hex(a) = "9b52838927e5324d1a3e179695b4be0fa07c268d9ff463e4ab406c13a204db8b");
+  part.count := 5000; ASSERT(SHA3x256.HashRange(data, part, a) = SHA3x256.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA3x256.Open(s); SHA3x256.Wipe(s); ASSERT(SHA3x256.Finish(s, b) = SHA3x256.Closed);
+  CoreSHA3x256.Open(core); s := core;
+  ASSERT(SHA3x256.UpdateBytes(s, bytes) = SHA3x256.Ok); ASSERT(SHA3x256.UpdateText(s, text) = SHA3x256.Ok);
+  ASSERT(SHA3x256.UpdateBytes(s, empty) = SHA3x256.Ok); ASSERT(SHA3x256.UpdateText(s, "") = SHA3x256.Ok);
+  ASSERT(SHA3x256.Update(s, "xyz"::bytes) = SHA3x256.Ok); ASSERT(SHA3x256.UpdateRange(s, data, part) = SHA3x256.Ok);
+  ASSERT(SHA3x256.Finish(s, a) = SHA3x256.Ok);
+  ASSERT(SHA3x256.Hex(a) = "d3571200c459e6bca7fae375000bc1bd468700401563bfd0ae7bd0773fa3139c");
+  ASSERT(SHA3x256.UpdateText(s, "") = SHA3x256.Closed); ASSERT(SHA3x256.UpdateText(s, "a") = SHA3x256.Closed);
+  ASSERT(SHA3x256.UpdateBytes(s, empty) = SHA3x256.Closed); ASSERT(SHA3x256.UpdateBytes(s, bytes) = SHA3x256.Closed);
+  ASSERT(SHA3x256.Finish(s, a) = SHA3x256.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA3x256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA3x256.MaxBytes - 1500); before := s;
+  ASSERT(SHA3x256.UpdateBytes(s, bytes) = SHA3x256.TooLarge); ASSERT(SHA3x256.UpdateText(s, text) = SHA3x256.TooLarge);
+  ASSERT(SHA3x256.Finish(s, a) = SHA3x256.Ok); ASSERT(SHA3x256.Finish(before, b) = SHA3x256.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA3x256;
+
+PROCEDURE TrySHA3x512;
+VAR s, before: SHA3x512.State; core: CoreSHA3x512.State; a, b: SHA3x512.Digest; part: Bytes.Range;
+BEGIN
+  SHA3x512.HashText("", a);
+  ASSERT(SHA3x512.Hex(a) = "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26");
+  SHA3x512.HashText("abc", a);
+  ASSERT(SHA3x512.Hex(a) = "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0");
+  SHA3x512.HashText(text, a);
+  ASSERT(SHA3x512.Hex(a) = "f1daa096d125160452ffc5cbd998bdd6f10b530f9e04052fefab3daa4692e1630d6443bef2d935999da014e41fd276be8a4b9265ce0be1724d52d27c7df53e25");
+  SHA3x512.HashBytes(empty, a);
+  ASSERT(SHA3x512.Hex(a) = "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26");
+  SHA3x512.HashBytes(bytes, a);
+  ASSERT(SHA3x512.Hex(a) = "749085deed87729f6daf868c3ae147b231bd1d1757674060bb066b24827d91346a49ef5b40b909c10dd27032afcd739cd2507da9d940234f7e9804e6b3cd9d65");
+  SHA3x512.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(SHA3x512.HashRange(data, part, a) = SHA3x512.Ok);
+  ASSERT(SHA3x512.Hex(a) = "6e1d644b2301263d65c73588aebc93fc88a4c6906773685cfbdc034f2a417de5aadce426b6b6e89ef2f4e93ba8971f5a021e1452cc0b3125680820d2fbc1aa7d");
+  part.count := 5000; ASSERT(SHA3x512.HashRange(data, part, a) = SHA3x512.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  SHA3x512.Open(s); SHA3x512.Wipe(s); ASSERT(SHA3x512.Finish(s, b) = SHA3x512.Closed);
+  CoreSHA3x512.Open(core); s := core;
+  ASSERT(SHA3x512.UpdateBytes(s, bytes) = SHA3x512.Ok); ASSERT(SHA3x512.UpdateText(s, text) = SHA3x512.Ok);
+  ASSERT(SHA3x512.UpdateBytes(s, empty) = SHA3x512.Ok); ASSERT(SHA3x512.UpdateText(s, "") = SHA3x512.Ok);
+  ASSERT(SHA3x512.Update(s, "xyz"::bytes) = SHA3x512.Ok); ASSERT(SHA3x512.UpdateRange(s, data, part) = SHA3x512.Ok);
+  ASSERT(SHA3x512.Finish(s, a) = SHA3x512.Ok);
+  ASSERT(SHA3x512.Hex(a) = "5e9655fbbb7bb4e2ccb9496516ba9e90cf42cf49d3921e507d2b8e3b6999c3814ac5e62e16351c6b150a241576344af16fefdd358298a4bd7abd8309a19b9ab2");
+  ASSERT(SHA3x512.UpdateText(s, "") = SHA3x512.Closed); ASSERT(SHA3x512.UpdateText(s, "a") = SHA3x512.Closed);
+  ASSERT(SHA3x512.UpdateBytes(s, empty) = SHA3x512.Closed); ASSERT(SHA3x512.UpdateBytes(s, bytes) = SHA3x512.Closed);
+  ASSERT(SHA3x512.Finish(s, a) = SHA3x512.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  SHA3x512.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA3x512.MaxBytes - 1500); before := s;
+  ASSERT(SHA3x512.UpdateBytes(s, bytes) = SHA3x512.TooLarge); ASSERT(SHA3x512.UpdateText(s, text) = SHA3x512.TooLarge);
+  ASSERT(SHA3x512.Finish(s, a) = SHA3x512.Ok); ASSERT(SHA3x512.Finish(before, b) = SHA3x512.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TrySHA3x512;
+
+PROCEDURE TryBLAKE2b;
+VAR s, before: BLAKE2b.State; core: CoreBLAKE2b.State; a, b: BLAKE2b.Digest; part: Bytes.Range;
+BEGIN
+  BLAKE2b.HashText("", a);
+  ASSERT(BLAKE2b.Hex(a) = "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce");
+  BLAKE2b.HashText("abc", a);
+  ASSERT(BLAKE2b.Hex(a) = "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923");
+  BLAKE2b.HashText(text, a);
+  ASSERT(BLAKE2b.Hex(a) = "9568559326c264b6b8013ea751ed77a7da9745c11f436e281f418d816d505f4e3e6b8207f82092495fe16ef1feec443513103e0ea487c848916019f169db58a9");
+  BLAKE2b.HashBytes(empty, a);
+  ASSERT(BLAKE2b.Hex(a) = "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce");
+  BLAKE2b.HashBytes(bytes, a);
+  ASSERT(BLAKE2b.Hex(a) = "76d88bd90a1773870780862a71b7aecc25ef27ffcc92434040404b6bfab115568e558be44ab73a0c3f358e6e1017116c3539495a2b055988172a5cd151e1081a");
+  BLAKE2b.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(BLAKE2b.HashRange(data, part, a) = BLAKE2b.Ok);
+  ASSERT(BLAKE2b.Hex(a) = "7a6141c54c3011fbb23f6d18c637b725f56d3db34fe263dd1f85d8acc9987ccd0a1105d570dd8e7bfcc2b77bc8983539d70957865342b5234433a14690a3cf80");
+  part.count := 5000; ASSERT(BLAKE2b.HashRange(data, part, a) = BLAKE2b.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  BLAKE2b.Open(s); BLAKE2b.Wipe(s); ASSERT(BLAKE2b.Finish(s, b) = BLAKE2b.Closed);
+  CoreBLAKE2b.Open(core); s := core;
+  ASSERT(BLAKE2b.UpdateBytes(s, bytes) = BLAKE2b.Ok); ASSERT(BLAKE2b.UpdateText(s, text) = BLAKE2b.Ok);
+  ASSERT(BLAKE2b.UpdateBytes(s, empty) = BLAKE2b.Ok); ASSERT(BLAKE2b.UpdateText(s, "") = BLAKE2b.Ok);
+  ASSERT(BLAKE2b.Update(s, "xyz"::bytes) = BLAKE2b.Ok); ASSERT(BLAKE2b.UpdateRange(s, data, part) = BLAKE2b.Ok);
+  ASSERT(BLAKE2b.Finish(s, a) = BLAKE2b.Ok);
+  ASSERT(BLAKE2b.Hex(a) = "871809c6e591586c764ef748444fb244578200261c6a2ec5d8c0aa4cca7b055c2f6d31b3e8dce4ace011a780f7a9fd54927907f2cdfda7bc40e33ab9b85b4fd1");
+  ASSERT(BLAKE2b.UpdateText(s, "") = BLAKE2b.Closed); ASSERT(BLAKE2b.UpdateText(s, "a") = BLAKE2b.Closed);
+  ASSERT(BLAKE2b.UpdateBytes(s, empty) = BLAKE2b.Closed); ASSERT(BLAKE2b.UpdateBytes(s, bytes) = BLAKE2b.Closed);
+  ASSERT(BLAKE2b.Finish(s, a) = BLAKE2b.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  BLAKE2b.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), BLAKE2b.MaxBytes - 1500); before := s;
+  ASSERT(BLAKE2b.UpdateBytes(s, bytes) = BLAKE2b.TooLarge); ASSERT(BLAKE2b.UpdateText(s, text) = BLAKE2b.TooLarge);
+  ASSERT(BLAKE2b.Finish(s, a) = BLAKE2b.Ok); ASSERT(BLAKE2b.Finish(before, b) = BLAKE2b.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TryBLAKE2b;
+
+PROCEDURE TryBLAKE2s;
+VAR s, before: BLAKE2s.State; core: CoreBLAKE2s.State; a, b: BLAKE2s.Digest; part: Bytes.Range;
+BEGIN
+  BLAKE2s.HashText("", a);
+  ASSERT(BLAKE2s.Hex(a) = "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9");
+  BLAKE2s.HashText("abc", a);
+  ASSERT(BLAKE2s.Hex(a) = "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982");
+  BLAKE2s.HashText(text, a);
+  ASSERT(BLAKE2s.Hex(a) = "dbf01f40c2dfb3cde42610e030b0f93eb6f94e8bb5b94f2e3d7da5622e474524");
+  BLAKE2s.HashBytes(empty, a);
+  ASSERT(BLAKE2s.Hex(a) = "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9");
+  BLAKE2s.HashBytes(bytes, a);
+  ASSERT(BLAKE2s.Hex(a) = "dcf874b54428d2aaa0bc45169f9071c1b84d23013e61f40cb5e7fd781e1180f5");
+  BLAKE2s.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(BLAKE2s.HashRange(data, part, a) = BLAKE2s.Ok);
+  ASSERT(BLAKE2s.Hex(a) = "7e3189c149e7369f4d674c763e2f3a496bbd557d7b8170b7b2baddd76ed22e75");
+  part.count := 5000; ASSERT(BLAKE2s.HashRange(data, part, a) = BLAKE2s.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  BLAKE2s.Open(s); BLAKE2s.Wipe(s); ASSERT(BLAKE2s.Finish(s, b) = BLAKE2s.Closed);
+  CoreBLAKE2s.Open(core); s := core;
+  ASSERT(BLAKE2s.UpdateBytes(s, bytes) = BLAKE2s.Ok); ASSERT(BLAKE2s.UpdateText(s, text) = BLAKE2s.Ok);
+  ASSERT(BLAKE2s.UpdateBytes(s, empty) = BLAKE2s.Ok); ASSERT(BLAKE2s.UpdateText(s, "") = BLAKE2s.Ok);
+  ASSERT(BLAKE2s.Update(s, "xyz"::bytes) = BLAKE2s.Ok); ASSERT(BLAKE2s.UpdateRange(s, data, part) = BLAKE2s.Ok);
+  ASSERT(BLAKE2s.Finish(s, a) = BLAKE2s.Ok);
+  ASSERT(BLAKE2s.Hex(a) = "6226706cfe901af026c9454bccfc7166d05ed1b2c3f0462b391ee87657ce16be");
+  ASSERT(BLAKE2s.UpdateText(s, "") = BLAKE2s.Closed); ASSERT(BLAKE2s.UpdateText(s, "a") = BLAKE2s.Closed);
+  ASSERT(BLAKE2s.UpdateBytes(s, empty) = BLAKE2s.Closed); ASSERT(BLAKE2s.UpdateBytes(s, bytes) = BLAKE2s.Closed);
+  ASSERT(BLAKE2s.Finish(s, a) = BLAKE2s.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  BLAKE2s.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), BLAKE2s.MaxBytes - 1500); before := s;
+  ASSERT(BLAKE2s.UpdateBytes(s, bytes) = BLAKE2s.TooLarge); ASSERT(BLAKE2s.UpdateText(s, text) = BLAKE2s.TooLarge);
+  ASSERT(BLAKE2s.Finish(s, a) = BLAKE2s.Ok); ASSERT(BLAKE2s.Finish(before, b) = BLAKE2s.Ok);
+  ASSERT(Bytes.Equal(a, b))
+END TryBLAKE2s;
+
+PROCEDURE TryBLAKE3;
+VAR long: ARRAY 50 OF BYTE; s, before: BLAKE3.State; core: CoreBLAKE3.State; a, b: BLAKE3.Digest; part: Bytes.Range;
+BEGIN
+  BLAKE3.HashText("", a);
+  ASSERT(BLAKE3.Hex(a) = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
+  BLAKE3.HashText("abc", a);
+  ASSERT(BLAKE3.Hex(a) = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");
+  BLAKE3.HashText(text, a);
+  ASSERT(BLAKE3.Hex(a) = "71f64c7eefe92fefe8966a99607f19879d8ce4863321577991033e60269c20cd");
+  BLAKE3.HashBytes(empty, a);
+  ASSERT(BLAKE3.Hex(a) = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
+  BLAKE3.HashBytes(bytes, a);
+  ASSERT(BLAKE3.Hex(a) = "561446c75fd0174cf08e72428423a0b7508fed8711ea49ecade8fbf67c8ce28a");
+  BLAKE3.Hash(data, b); ASSERT(Bytes.Equal(a, b));
+  part.start := 10; part.count := 20;
+  ASSERT(BLAKE3.HashRange(data, part, a) = BLAKE3.Ok);
+  ASSERT(BLAKE3.Hex(a) = "fa8fb5f993ffe1ed70f893088ee4fb769954d0a13cc2c43cfadc7f247703a2fc");
+  part.count := 5000; ASSERT(BLAKE3.HashRange(data, part, a) = BLAKE3.InvalidRange);
+  part.count := 20;
+  (* A state from either layer works in the other. *)
+  BLAKE3.Open(s); BLAKE3.Wipe(s); ASSERT(BLAKE3.Finish(s, b) = BLAKE3.Closed);
+  CoreBLAKE3.Open(core); s := core;
+  ASSERT(BLAKE3.UpdateBytes(s, bytes) = BLAKE3.Ok); ASSERT(BLAKE3.UpdateText(s, text) = BLAKE3.Ok);
+  ASSERT(BLAKE3.UpdateBytes(s, empty) = BLAKE3.Ok); ASSERT(BLAKE3.UpdateText(s, "") = BLAKE3.Ok);
+  ASSERT(BLAKE3.Update(s, "xyz"::bytes) = BLAKE3.Ok); ASSERT(BLAKE3.UpdateRange(s, data, part) = BLAKE3.Ok);
+  ASSERT(BLAKE3.Finish(s, a) = BLAKE3.Ok);
+  ASSERT(BLAKE3.Hex(a) = "7b9db322ec738eda724c48f8f17ebce65ec8663c449d90c99919570bb6399a5d");
+  ASSERT(BLAKE3.UpdateText(s, "") = BLAKE3.Closed); ASSERT(BLAKE3.UpdateText(s, "a") = BLAKE3.Closed);
+  ASSERT(BLAKE3.UpdateBytes(s, empty) = BLAKE3.Closed); ASSERT(BLAKE3.UpdateBytes(s, bytes) = BLAKE3.Closed);
+  ASSERT(BLAKE3.Finish(s, a) = BLAKE3.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  BLAKE3.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), BLAKE3.MaxBytes - 1500); before := s;
+  ASSERT(BLAKE3.UpdateBytes(s, bytes) = BLAKE3.TooLarge); ASSERT(BLAKE3.UpdateText(s, text) = BLAKE3.TooLarge);
+  ASSERT(BLAKE3.Finish(s, a) = BLAKE3.Ok); ASSERT(BLAKE3.Finish(before, b) = BLAKE3.Ok);
+  ASSERT(Bytes.Equal(a, b));   (* fault partial-bytes *)
+  BLAKE3.Open(s); ASSERT(BLAKE3.UpdateText(s, "abc") = BLAKE3.Ok); ASSERT(BLAKE3.FinishLong(s, long) = BLAKE3.Ok);
+  BLAKE3.HashText("abc", a); ASSERT(Bytes.StartsWith(long, a)); ASSERT(long[49] = 155)
+END TryBLAKE3;
+
+PROCEDURE Descriptions;
+VAR i, j: INTEGER;
+BEGIN
+  ASSERT(Crypto.Describe(Crypto.Ok) = "The operation succeeded.");
+  FOR i := -1 TO 12 DO
+    ASSERT(LEN(Crypto.Describe(i)) > 0);
+    FOR j := 0 TO i - 1 DO ASSERT(Crypto.Describe(i) # Crypto.Describe(j)) END
+  END;
+  ASSERT(Crypto.Describe(-1) = Crypto.Describe(13))
+END Descriptions;
+
+(* Move every character width across the edge of the internal block. *)
+PROCEDURE Windows;
+VAR moved: STRING; a, b: SHA256.Digest; i: INTEGER;
+BEGIN
+  moved := text;
+  FOR i := 1 TO 10 DO
+    moved := "b" + moved;
+    SHA256.HashText(moved, a); SHA256.HashBytes(Text.Encode(moved), b);
+    ASSERT(Bytes.Equal(a, b))
+  END
+END Windows;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Fill; Descriptions; Windows;
+  TrySHA1; TrySHA224; TrySHA256; TrySHA384; TrySHA512; TrySHA512x256; TrySHA3x256; TrySHA3x512; TryBLAKE2b; TryBLAKE2s; TryBLAKE3;
+  RETURN 0
+END main;
+END Main.

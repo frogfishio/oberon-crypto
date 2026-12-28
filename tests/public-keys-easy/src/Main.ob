@@ -1,0 +1,78 @@
+MODULE Main;
+(* The STRING and BYTES calls for key files. *)
+IMPORT K := Crypto.Keys, Ed := Crypto.Ed25519, X := Crypto.X25519, EC := Crypto.ECDSA, R := Crypto.RSA, T := Vectors, Cases;
+
+(* The next word of a table as BYTES and, for a PEM file, as STRING. *)
+PROCEDURE Take(table: ARRAY OF BYTE; VAR at: INTEGER; VAR text: STRING): BYTES;
+VAR block: ARRAY 3200 OF BYTE; one: ARRAY 1 OF BYTE; characters: ARRAY 3200 OF CHAR; value: BYTES; count, i: INTEGER;
+BEGIN
+  ASSERT(T.Next(table, at, block, count));
+  FOR i := 0 TO count - 1 DO one[0] := block[i]; value := value + BYTES(one); IF block[0] = 45 THEN characters[i] := CHR(block[i]) END END;
+  characters[count] := 0X; text := STR(characters);
+  RETURN value
+END Take;
+
+PROCEDURE Public(VAR p: Ed.PublicKey; VAR x: X.PublicKey);
+VAR row, at, form, kind: INTEGER; der, pem, file, out: BYTES; text, none, written: STRING; which: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; ec, ec2: EC.PublicKey; rsa, rsa2: R.PublicKey;
+    p2: Ed.PublicKey; x2: X.PublicKey; a, b: BYTES;
+BEGIN
+  at := 0;
+  FOR row := 0 TO 6 DO
+    T.Take(Cases.public, at, which); T.Take(Cases.public, at, op); kind := 256*which[0] + which[1];
+    der := Take(Cases.public, at, none); pem := Take(Cases.public, at, text);
+    ASSERT(K.KindOfText(text) = kind); ASSERT(K.KindOfText("") = K.Unknown);
+    FOR form := 0 TO 1 DO
+      IF form = 0 THEN file := der ELSE file := pem END;
+      ASSERT(K.KindOfBytes(file) = kind); ASSERT(K.KindOfBytes(file + file) = K.Unknown);
+      IF kind = K.Ed25519 THEN
+        ASSERT(K.ReadEd25519Bytes(file, p) = K.Ok); ASSERT(K.ReadEd25519Text(text, p2) = K.Ok);
+        ASSERT(K.WriteEd25519Bytes(p2, out) = K.Ok); ASSERT(out = der); ASSERT(K.WriteEd25519Text(p, written) = K.Ok); ASSERT(written = text);
+        ASSERT(K.ReadX25519Text(text, x) = K.Unsupported); ASSERT(K.ReadRSAText(text, rsa) = K.Unsupported); ASSERT(K.ReadECDSABytes(file, ec) = K.Unsupported)
+      ELSIF kind = K.X25519 THEN
+        ASSERT(K.ReadX25519Bytes(file, x) = K.Ok); ASSERT(K.ReadX25519Text(text, x2) = K.Ok);
+        ASSERT(K.WriteX25519Bytes(x2, out) = K.Ok); ASSERT(out = der); ASSERT(K.WriteX25519Text(x, written) = K.Ok); ASSERT(written = text);
+        ASSERT(K.ReadEd25519Text(text, p2) = K.Unsupported)
+      ELSIF kind = K.RSA THEN
+        ASSERT(K.ReadRSABytes(file, rsa) = K.Ok); ASSERT(K.ReadRSAText(text, rsa2) = K.Ok); ASSERT(R.BitsOf(rsa) = R.BitsOf(rsa2)); ASSERT(R.BitsOf(rsa) >= 2048)
+      ELSE
+        ASSERT(K.ReadECDSABytes(file, ec) = K.Ok); ASSERT(K.ReadECDSAText(text, ec2) = K.Ok); ASSERT(EC.CurveOf(ec) = kind);
+        ASSERT(EC.ExportPublic(ec, a) = K.Ok); ASSERT(EC.ExportPublic(ec2, b) = K.Ok); ASSERT(a = b)
+      END
+    END
+  END
+END Public;
+
+PROCEDURE Private(p: Ed.PublicKey; x: X.PublicKey);
+VAR at: INTEGER; seed, der, pem, one, two: BYTES; text, none, written: STRING; a, a2, empty: Ed.PrivateKey; b, b2, void: X.PrivateKey; q: Ed.PublicKey; y: X.PublicKey;
+    file: ARRAY 119 OF BYTE; short: ARRAY 48 OF BYTE; big: ARRAY 2000 OF BYTE; i: INTEGER;
+BEGIN
+  at := 0; seed := Take(Cases.private, at, none);
+  der := Take(Cases.private, at, none); pem := Take(Cases.private, at, text);
+  ASSERT(K.ReadEd25519PrivateText(text, a) = K.Ok); ASSERT(Ed.PublicOf(a, q) = K.Ok);
+  ASSERT(K.WriteEd25519Bytes(p, one) = K.Ok); ASSERT(K.WriteEd25519Bytes(q, two) = K.Ok); ASSERT(one = two);
+  ASSERT(K.WriteEd25519PrivateText(a, written) = K.Ok); ASSERT(written = text);
+  ASSERT(K.WriteEd25519Private(a, file) = K.Ok); ASSERT(BYTES(file) = pem); ASSERT(K.WriteEd25519Private(a, short) = K.Ok); ASSERT(BYTES(short) = der);
+  ASSERT(K.ReadEd25519Private(file, a2) = K.Ok); ASSERT(K.ReadEd25519Private(short, a2) = K.Ok); ASSERT(K.WriteEd25519PrivateText(a2, written) = K.Ok); ASSERT(written = text);
+  ASSERT(K.ReadX25519PrivateText(text, b) = K.Unsupported); ASSERT(K.ReadEd25519Text(text, q) = K.Unsupported);
+  ASSERT(K.WriteEd25519PrivateText(empty, written) = K.InvalidKey); ASSERT(written = text);
+  der := Take(Cases.private, at, none); pem := Take(Cases.private, at, text);
+  ASSERT(K.ReadX25519PrivateText(text, b) = K.Ok); ASSERT(X.PublicOf(b, y) = K.Ok);
+  ASSERT(K.WriteX25519Bytes(x, one) = K.Ok); ASSERT(K.WriteX25519Bytes(y, two) = K.Ok); ASSERT(one = two);
+  ASSERT(K.WriteX25519PrivateText(b, written) = K.Ok); ASSERT(written = text);
+  ASSERT(K.WriteX25519Private(b, file) = K.Ok); ASSERT(BYTES(file) = pem); ASSERT(K.WriteX25519Private(b, short) = K.Ok); ASSERT(BYTES(short) = der);
+  ASSERT(K.ReadX25519Private(file, b2) = K.Ok); ASSERT(K.ReadX25519Private(short, b2) = K.Ok); ASSERT(K.WriteX25519PrivateText(b2, written) = K.Ok); ASSERT(written = text);
+  ASSERT(K.WriteX25519PrivateText(void, written) = K.InvalidKey); ASSERT(written = text);
+  (* Spaces up to the limit and one more, also with characters of several bytes. *)
+  FOR i := 1 TO 2048 - 119 DO text := text + " " END;
+  ASSERT(K.ReadX25519PrivateText(text, b) = K.Ok); ASSERT(K.ReadX25519PrivateText(text + " ", b) = K.TooLarge); ASSERT(K.ReadX25519PrivateText(text + "€", b) = K.TooLarge);
+  ASSERT(K.ReadX25519PrivateText(text + text, b) = K.TooLarge); ASSERT(K.ReadEd25519PrivateText(text + text, a) = K.TooLarge); ASSERT(K.ReadEd25519Text(text + text, q) = K.TooLarge);
+  ASSERT(K.ReadEd25519Bytes(pem + BYTES(big), q) = K.TooLarge); ASSERT(K.ReadEd25519Text("€€", q) = K.Syntax); ASSERT(K.KindOfText(text + text) = K.Unknown)
+END Private;
+
+PROCEDURE main(): INTEGER;
+VAR p: Ed.PublicKey; x: X.PublicKey;
+BEGIN
+  Public(p, x); Private(p, x);
+  RETURN 0
+END main;
+END Main.

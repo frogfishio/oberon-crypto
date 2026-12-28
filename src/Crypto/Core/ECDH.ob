@@ -1,0 +1,178 @@
+(** Key agreement on P-256 and P-384, the one-pass scheme of section 5.7.1.2 of SP 800-56A.
+   The heap-free core of Crypto.ECDH. PublicOf and Agree take the same steps for every private key. *)
+MODULE Crypto.Core.ECDH;
+IMPORT SYSTEM, C := Crypto.Core, E := Crypto.Internal.CurvePrime, F := Crypto.Internal.FieldPrime,
+  L := Crypto.Internal.FieldLimbs, K := Crypto.Internal.CurveKeys, Scrub := Crypto.Internal.Scrub;
+
+CONST
+  (** The curve P-256, also called secp256r1 and prime256v1. *)
+  P256* = K.P256;
+  (** The curve P-384, also called secp384r1. *)
+  P384* = K.P384;
+  (** It has succeeded. No other status means so. *)
+  Ok* = C.Ok;
+  (** A part does not lie in its array, or a count, size or format is not allowed. *)
+  InvalidRange* = C.InvalidRange;
+  (** The system gives no random bytes. Nothing was made. *)
+  Unavailable* = C.Unavailable;
+  (** The key was never set, has a wrong length, is malformed or is unsafe. *)
+  InvalidKey* = C.InvalidKey;
+  (** The bytes of the longest exported public key. *)
+  MaxPublic* = K.MaxPublic;
+
+TYPE
+  (** The key to send to the other side. One never set is refused. *)
+  PublicKey* = RECORD key: K.Public END;
+  (* The curve, or 0 for a key that is not set. *)
+  (** The key that stays with you. One never set, or wiped, is refused. Call Wipe when you no longer need it. A copy must be wiped as
+     well. *)
+  PrivateKey* = RECORD curve: INTEGER; data: K.Scalar END;
+  (** What Agree gives on P-256. It is not a key yet. *)
+  Secret256* = ARRAY 32 OF BYTE; (* LIMITS.md#p-256-and-p-384 *)
+  (** What Agree gives on P-384. It is not a key yet. *)
+  Secret384* = ARRAY 48 OF BYTE; (* LIMITS.md#p-256-and-p-384 *)
+
+(** Forget the key. It is refused until it is set again. *)
+PROCEDURE Wipe*(VAR key: PrivateKey);
+BEGIN SYSTEM.WIPE(key.data); key.curve := 0 END Wipe;
+
+(** P256, P384, or 0 for a key that was never set. *)
+PROCEDURE CurveOf*(key: PublicKey): INTEGER;
+BEGIN RETURN key.key.curve END CurveOf;
+
+(** The bytes of an exported key: 65 on P-256, 97 on P-384, or 0 for a key that was never set. *)
+PROCEDURE SizeOf*(key: PublicKey): INTEGER;
+BEGIN RETURN K.SizeOf(key.key) END SizeOf;
+
+(** Take what the peer sent, an uncompressed point: the byte 4, then x and y. InvalidKey for anything but a point on P-256 in 65 bytes or
+   on P-384 in 97. On failure key is unchanged. *)
+PROCEDURE ImportPublic*(data: ARRAY OF BYTE; VAR key: PublicKey): INTEGER;
+BEGIN RETURN K.Import(data, key.key) END ImportPublic;
+
+(** Write the public key. data must have SizeOf(key) elements, otherwise InvalidRange. InvalidKey when the key was never set. On failure
+   data is unchanged. *)
+PROCEDURE ExportPublic*(key: PublicKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN RETURN K.Export(key.key, data) END ExportPublic;
+
+PROCEDURE ImportPrivateWork(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR i, curve, good, status: INTEGER;
+BEGIN
+  curve := 8*LEN(data); good := 0; status := InvalidKey;
+  IF curve = P256 THEN good := F.InRange(E.p256.n, data) ELSIF curve = P384 THEN good := F.InRange(E.p384.n, data) END;
+  (* The caller learns whether the key is refused. Nothing else decides here. *)
+  IF good = 1 THEN
+    SYSTEM.WIPE(key.data);
+    FOR i := 0 TO LEN(data) - 1 DO key.data[i] := data[i] END;
+    key.curve := curve; status := Ok
+  END;
+  RETURN status
+END ImportPrivateWork;
+
+(** Take a private key, the highest byte first: 32 bytes are one on P-256 and 48 one on P-384. InvalidKey for another length, for 0 and
+   for a number that is not below the group order. On failure key is unchanged. The bytes stay in an array because a BYTES value cannot
+   be wiped: wipe yours after the call. *)
+PROCEDURE ImportPrivate*(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(data: ARRAY OF BYTE; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := ImportPrivateWork; IF Scrub.never THEN work := ImportPrivate END;
+  status := work(data, key); Scrub.Stack;
+  RETURN status
+END ImportPrivate;
+
+PROCEDURE ExportPrivateWork(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  IF key.curve = 0 THEN status := InvalidKey
+  ELSIF 8*LEN(data) # key.curve THEN status := InvalidRange
+  ELSE FOR i := 0 TO LEN(data) - 1 DO data[i] := key.data[i] END; status := Ok END;
+  RETURN status
+END ExportPrivateWork;
+
+(** Write the private key, to store it in a safe place. data must have 32 elements for P-256 and 48 for P-384, otherwise InvalidRange.
+   InvalidKey when the key is not set. On failure data is unchanged. Wipe data after use. *)
+PROCEDURE ExportPrivate*(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR data: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := ExportPrivateWork; IF Scrub.never THEN work := ExportPrivate END;
+  status := work(key, data); Scrub.Stack;
+  RETURN status
+END ExportPrivate;
+
+PROCEDURE GenerateWork(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+VAR scalar: K.Scalar; status: INTEGER;
+BEGIN
+  IF curve = P256 THEN status := K.Draw(E.p256, scalar)
+  ELSIF curve = P384 THEN status := K.Draw(E.p384, scalar)
+  ELSE status := InvalidRange END;
+  IF status = Ok THEN key.data := scalar; key.curve := curve END;
+  SYSTEM.WIPE(scalar);
+  RETURN status
+END GenerateWork;
+
+(** Make a new key on this curve, P256 or P384, from the operating system's random source. InvalidRange for another number, Unavailable
+   when the system gives nothing. On failure key is unchanged. *)
+PROCEDURE Generate*(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(curve: INTEGER; VAR key: PrivateKey): INTEGER;
+BEGIN
+  work := GenerateWork; IF Scrub.never THEN work := Generate END;
+  status := work(curve, key); Scrub.Stack;
+  RETURN status
+END Generate;
+
+PROCEDURE PublicOfWork(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Ok;
+  IF key.curve = P256 THEN K.PublicOf(E.p256, P256, key.data, public.key)
+  ELSIF key.curve = P384 THEN K.PublicOf(E.p384, P384, key.data, public.key)
+  ELSE status := InvalidKey END;
+  RETURN status
+END PublicOfWork;
+
+(** The public key to send to the peer. InvalidKey when the private key is not set, and public is then unchanged. *)
+PROCEDURE PublicOf*(key: PrivateKey; VAR public: PublicKey): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; VAR public: PublicKey): INTEGER;
+BEGIN
+  work := PublicOfWork; IF Scrub.never THEN work := PublicOf END;
+  status := work(key, public); Scrub.Deep;
+  RETURN status
+END PublicOf;
+
+(* shared := x and y of the scalar times the peer's point, after checking the point once more.
+   FALSE when it is not on the curve. The caller sweeps the stack. *)
+PROCEDURE Multiply(c: E.Curve; key: PrivateKey; peer: PublicKey; VAR shared: ARRAY OF BYTE): BOOLEAN;
+VAR p: E.Point; ok: BOOLEAN;
+BEGIN
+  ok := E.Load(c, peer.key.data, 1, p);
+  IF ok THEN E.Multiply(c, key.data, p, p); E.Store(c, p, shared, 0) END;
+  RETURN ok
+END Multiply;
+
+PROCEDURE AgreeWork(key: PrivateKey; peer: PublicKey; VAR secret: ARRAY OF BYTE): INTEGER;
+VAR shared: ARRAY 96 OF BYTE; all, i, status: INTEGER; ok: BOOLEAN; (* LIMITS.md#p-256-and-p-384 *)
+BEGIN
+  IF (key.curve = 0) OR (key.curve # peer.key.curve) THEN status := InvalidKey
+  ELSIF 8*LEN(secret) # key.curve THEN status := InvalidRange
+  ELSE
+    IF key.curve = P256 THEN ok := Multiply(E.p256, key, peer, shared) ELSE ok := Multiply(E.p384, key, peer, shared) END;
+    all := 0; FOR i := 0 TO LEN(secret) - 1 DO all := L.Or(all, shared[i]) END;
+    (* Only whether the secret is refused decides here, and the caller learns that anyway. *)
+    IF ~ok OR (L.Zero(all) = 1) THEN status := InvalidKey
+    ELSE FOR i := 0 TO LEN(secret) - 1 DO secret[i] := shared[i] END; status := Ok END;
+    SYSTEM.WIPE(shared)
+  END;
+  RETURN status
+END AgreeWork;
+
+(** The secret that both sides share, the x coordinate: secret is a Secret256 or a Secret384. DO NOT USE IT AS A KEY: make one from it
+   with Crypto.HKDF, and put both public keys into info. InvalidKey when a key is not set or the two are on different curves, and when
+   the secret would be all zeros. InvalidRange for a secret of the wrong length. On failure secret is unchanged. It does not tell who the
+   peer is: his public key has to come from a source you trust, or be signed. *)
+PROCEDURE Agree*(key: PrivateKey; peer: PublicKey; VAR secret: ARRAY OF BYTE): INTEGER;
+VAR status: INTEGER; work: PROCEDURE(key: PrivateKey; peer: PublicKey; VAR secret: ARRAY OF BYTE): INTEGER;
+BEGIN
+  work := AgreeWork; IF Scrub.never THEN work := Agree END;
+  status := work(key, peer, secret); Scrub.Deep;
+  RETURN status
+END Agree;
+END Crypto.Core.ECDH.

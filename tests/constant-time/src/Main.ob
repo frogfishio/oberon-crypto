@@ -1,0 +1,94 @@
+MODULE Main;
+(* The ciphers, codes and derivations on random keys and random data, for tests/tools/public_constant_time.capt. Everything is
+   in module variables, so that what is left on the stack is only what the library left. Lengths and nonces are public. *)
+IMPORT Bytes, R := Crypto.Core.Random, Q := Crypto.Core.Equal, G := Crypto.ExplicitNonce.AESGCM, C1 := Crypto.ExplicitNonce.ChaCha20Poly1305,
+  X1 := Crypto.ExplicitNonce.XChaCha20Poly1305, B := Crypto.Core.SecretBox, H2 := Crypto.Core.HMAC256, H3 := Crypto.Core.HMAC384, H5 := Crypto.Core.HMAC512,
+  K := Crypto.HKDF, P := Crypto.Core.PBKDF2, S := Crypto.Core.SHAKE256, B2 := Crypto.Core.BLAKE2b, B1 := Crypto.Core.BLAKE2s, B3 := Crypto.Core.BLAKE3;
+
+VAR secret, output, other: ARRAY 32 OF BYTE; long, message: ARRAY 200 OF BYTE; data, before: ARRAY 90 OF BYTE; all, some: Bytes.Range;
+    aes: G.Key; aesState: G.State; aesNonce: G.Nonce; aesTag: G.Tag; chacha: C1.Key; chachaState: C1.State; chachaNonce: C1.Nonce; chachaTag: C1.Tag;
+    xchacha: X1.Key; xchachaState: X1.State; xchachaNonce: X1.Nonce; xchachaTag: X1.Tag; box: B.Key; sealed: ARRAY 130 OF BYTE;
+    mac2: H2.Key; mac3: H3.Key; mac5: H5.Key; tag2: H2.Tag; tag3: H3.Tag; tag5: H5.Tag;
+    stretched: ARRAY 16320 OF BYTE; wide: ARRAY 150 OF BYTE; first, second: Bytes.Range; shared: ARRAY 150 OF BYTE; blank: ARRAY 32 OF BYTE;
+    blake2b: B2.State; blake2s: B1.State; blake3: B3.State; wrong: INTEGER;
+
+(* sysconf of the system, which does nothing here. The tool looks at the stack at each point, right after a call. There is none after
+   Update and Finish of keyed BLAKE: the state keeps the secret until Wipe, and the stack may, too. *)
+EXTERN "C" PROCEDURE Point(number: INT32) ["sysconf"];
+
+(* Kept without a branch or an addition that is checked, so that all findings are in the library. *)
+PROCEDURE Want(good: BOOLEAN);
+BEGIN wrong := ORD(BITS(wrong) + BITS(ORD(~good))) END Want;
+
+(* Seal and open again. The answer whether the tag is right is public, and each cipher has one branch on it. *)
+PROCEDURE Ciphers;
+BEGIN
+  Want(G.LoadKeyRange(aes, secret, some) = G.Ok); Point(1); Want(G.LoadKey(aes, secret) = G.Ok); Point(2);
+  Want(G.Open(aesState, aes, aesNonce) = G.Ok); Point(3); Want(G.Associate(aesState, message) = G.Ok); Point(4); Want(G.Encrypt(aesState, data, all, aesTag) = G.Ok); Point(5);
+  Want(G.Open(aesState, aes, aesNonce) = G.Ok); Point(6); Want(G.Associate(aesState, message) = G.Ok); Point(7); Want(G.Decrypt(aesState, data, all, aesTag) = G.Ok); Point(8); G.WipeKey(aes); Point(9);
+  Want(C1.LoadKey(chacha, secret) = C1.Ok); Point(10);
+  Want(C1.Open(chachaState, chacha, chachaNonce) = C1.Ok); Point(11); Want(C1.Associate(chachaState, message) = C1.Ok); Point(12); Want(C1.Encrypt(chachaState, data, all, chachaTag) = C1.Ok); Point(13);
+  Want(C1.Open(chachaState, chacha, chachaNonce) = C1.Ok); Point(14); Want(C1.Associate(chachaState, message) = C1.Ok); Point(15); Want(C1.Decrypt(chachaState, data, all, chachaTag) = C1.Ok); Point(16); C1.WipeKey(chacha); Point(17);
+  Want(X1.LoadKey(xchacha, secret) = X1.Ok); Point(18);
+  Want(X1.Open(xchachaState, xchacha, xchachaNonce) = X1.Ok); Point(19); Want(X1.Encrypt(xchachaState, data, all, xchachaTag) = X1.Ok); Point(20);
+  Want(X1.Open(xchachaState, xchacha, xchachaNonce) = X1.Ok); Point(21); Want(X1.Decrypt(xchachaState, data, all, xchachaTag) = X1.Ok); Point(22); X1.WipeKey(xchacha); Point(23);
+  Want(B.LoadKey(box, secret) = B.Ok); Point(24); Want(B.Seal(box, data, message, sealed) = B.Ok); Point(25); B.WipeKey(box); Point(26)
+END Ciphers;
+
+PROCEDURE Codes;
+BEGIN
+  Want(H2.LoadKey(mac2, secret) = H2.Ok); Point(27); Want(H2.LoadKey(mac2, long) = H2.Ok); Point(28); Want(H2.Sign(mac2, message, tag2) = H2.Ok); Point(29); Want(H2.Verify(mac2, message, tag2)); Point(30); H2.WipeKey(mac2); Point(31);
+  Want(H3.LoadKey(mac3, secret) = H3.Ok); Point(32); Want(H3.LoadKey(mac3, long) = H3.Ok); Point(33); Want(H3.Sign(mac3, message, tag3) = H3.Ok); Point(34); Want(H3.Verify(mac3, message, tag3)); Point(35); H3.WipeKey(mac3); Point(36);
+  Want(H5.LoadKey(mac5, secret) = H5.Ok); Point(37); Want(H5.LoadKey(mac5, long) = H5.Ok); Point(38); Want(H5.Sign(mac5, message, tag5) = H5.Ok); Point(39); Want(H5.Verify(mac5, message, tag5)); Point(40); H5.WipeKey(mac5); Point(41);
+  Want(B2.OpenKeyed(blake2b, secret, 32) = B2.Ok); Point(42); Want(B2.Update(blake2b, message) = B2.Ok); Want(B2.FinishTo(blake2b, output) = B2.Ok); B2.Wipe(blake2b); Point(45);
+  Want(B1.OpenKeyed(blake2s, secret, 32) = B1.Ok); Point(46); Want(B1.Update(blake2s, message) = B1.Ok); Want(B1.FinishTo(blake2s, output) = B1.Ok); B1.Wipe(blake2s); Point(49);
+  Want(B3.OpenKeyed(blake3, secret) = B3.Ok); Point(50); Want(B3.Update(blake3, message) = B3.Ok); Want(B3.FinishLong(blake3, output) = B3.Ok); B3.Wipe(blake3); Point(53);
+  S.Hash(message, output); Point(54)
+END Codes;
+
+PROCEDURE Derivations;
+BEGIN
+  Want(K.SHA256(secret, "salt"::bytes, "info"::bytes, output) = K.Ok); Point(55); Want(K.SHA384(long, "salt"::bytes, "info"::bytes, output) = K.Ok); Point(56);
+  Want(K.SHA512(secret, "salt"::bytes, "info"::bytes, output) = K.Ok); Point(57); Want(P.SHA256(secret, "salt"::bytes, 3, output) = P.Ok); Point(58);
+  Want(B3.DeriveKey("context"::bytes, secret, output) = B3.Ok); Point(59);
+
+  (* Longer than one digest, once the longest that there is, and the calls for a part of an array. *)
+  first.start := 3; first.count := 25; second.start := 7; second.count := 150;
+  Want(K.SHA256(secret, "salt"::bytes, "info"::bytes, wide) = K.Ok); Point(60); Want(K.SHA384(secret, "salt"::bytes, "info"::bytes, wide) = K.Ok); Point(61);
+  Want(K.SHA512(secret, "salt"::bytes, "info"::bytes, wide) = K.Ok); Point(62); Want(K.SHA512(secret, "salt"::bytes, "info"::bytes, stretched) = K.Ok); Point(63);
+  Want(K.SHA256Range(secret, first, message, second, "info"::bytes, wide) = K.Ok); Point(64); Want(K.SHA384Range(secret, first, message, second, "info"::bytes, wide) = K.Ok); Point(65);
+  Want(K.SHA512Range(secret, first, message, second, "info"::bytes, wide) = K.Ok); Point(66); Want(B3.DeriveKeyRange("context"::bytes, secret, first, wide) = B3.Ok); Point(67);
+  (* A salt of more than a block of each hash, so that the state after it is saved, and more than one block of output. *)
+  Want(P.SHA256Range(secret, message, second, 3, wide) = P.Ok); Point(68); Want(P.SHA384Range(secret, message, second, 3, wide) = P.Ok); Point(69);
+  Want(P.SHA512Range(secret, message, second, 3, wide) = P.Ok); Point(70)
+END Derivations;
+
+(* One array for the text and for what is sealed: the text moves up in it. *)
+PROCEDURE InPlace;
+BEGIN
+  Want(B.LoadKey(box, secret) = B.Ok); Point(71); first.start := 0; first.count := 90; second.start := 0; second.count := 130;
+  Want(B.SealRange(box, shared, first, message, shared) = B.Ok); Point(72); Want(B.OpenRange(box, shared, second, message, shared) = B.Ok); Point(73);
+  first.start := 60; Want(B.SealRange(box, shared, first, message, shared) = B.Ok); Point(74); Want(B.OpenRange(box, shared, second, message, shared) = B.Ok); Point(75); B.WipeKey(box); Point(76)
+END InPlace;
+
+(* What is refused after a look at something secret: one array for text and tag, and a key of zeros that only the program knows. *)
+PROCEDURE Refusals;
+VAR i: INTEGER;
+BEGIN
+  first.start := 0; first.count := 16;
+  Want(G.LoadKey(aes, secret) = G.Ok); Want(G.Open(aesState, aes, aesNonce) = G.Ok); Want(G.Encrypt(aesState, aesTag, first, aesTag) = G.InvalidRange); Point(77); G.Wipe(aesState); G.WipeKey(aes); Point(78);
+  Want(C1.LoadKey(chacha, secret) = C1.Ok); Want(C1.Open(chachaState, chacha, chachaNonce) = C1.Ok); Want(C1.Encrypt(chachaState, chachaTag, first, chachaTag) = C1.InvalidRange); Point(79); C1.Wipe(chachaState); C1.WipeKey(chacha); Point(80);
+  Want(X1.LoadKey(xchacha, secret) = X1.Ok); Want(X1.Open(xchachaState, xchacha, xchachaNonce) = X1.Ok); Want(X1.Encrypt(xchachaState, xchachaTag, first, xchachaTag) = X1.InvalidRange); Point(81); X1.Wipe(xchachaState); X1.WipeKey(xchacha); Point(82);
+  FOR i := 0 TO 31 DO blank[i] := ORD(BITS(secret[i]) / BITS(other[i])) END;
+  Want(B2.OpenKeyed(blake2b, blank, 32) = B2.InvalidKey); Point(83); Want(B1.OpenKeyed(blake2s, blank, 32) = B1.InvalidKey); Point(84); Want(B3.OpenKeyed(blake3, blank) = B3.InvalidKey); Point(85)
+END Refusals;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  all.count := LEN(data); some.count := 16; wrong := 0;
+  Want(R.Fill(secret) = R.Ok); Want(R.Fill(long) = R.Ok); Want(R.Fill(message) = R.Ok); Want(R.Fill(data) = R.Ok); before := data; Want(R.Fill(shared) = R.Ok);
+  Ciphers; Codes; Derivations; InPlace; other := secret; Refusals;
+  other := secret; Want(Q.Same(secret, other)); other[31] := (other[31] + 1) MOD 256; Want(~Q.Same(secret, other)); Want(Q.Same(data, before));
+  RETURN wrong
+END main;
+END Main.

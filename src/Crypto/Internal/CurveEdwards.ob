@@ -1,0 +1,150 @@
+MODULE Crypto.Internal.CurveEdwards;
+
+(* Private to this package. The curve edwards25519 of RFC 8032 and numbers modulo its group order.
+   Points use the extended coordinates of the RFC. The addition law is complete on this curve:
+   it is right for every pair of points, equal, opposite or neutral, so it has no cases.
+   Multiply, Encode, Clamp, Reduce and Answer take the same steps for all values.
+   Decode, LowOrder and Below are for public values. *)
+IMPORT C := Crypto.Internal.Curve25519, F := Crypto.Internal.FieldPrime, L := Crypto.Internal.FieldLimbs;
+
+CONST Size* = 32; (* LIMITS.md#x25519-and-ed25519 *)
+
+TYPE Point* = RECORD x, y, z, t: F.Element END;
+
+(* Written once by the module body. *)
+VAR base*: Point; order: F.Field; d, twice, root: F.Element;
+
+(* r := a to the power of the number whose first byte is top, last is low and the 30 between are 255. *)
+PROCEDURE Raise(a: F.Element; top, low: INTEGER; VAR r: F.Element);
+VAR exponent: ARRAY Size OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 1 TO Size - 2 DO exponent[i] := 255 END;
+  exponent[0] := top; exponent[Size - 1] := low;
+  F.Power(C.p, a, exponent, r)
+END Raise;
+
+(* r := the neutral point. *)
+PROCEDURE Neutral(VAR r: Point);
+VAR zero: F.Element;
+BEGIN r.x := zero; r.y := C.p.one; r.z := C.p.one; r.t := zero END Neutral;
+
+(* r := p + q, also when they are the same point. *)
+PROCEDURE Add*(p, q: Point; VAR r: Point);
+VAR a, b, c, e, f, g, h, u: F.Element;
+BEGIN
+  F.Sub(C.p, p.y, p.x, a); F.Sub(C.p, q.y, q.x, u); F.Mul(C.p, a, u, a);
+  F.Add(C.p, p.y, p.x, b); F.Add(C.p, q.y, q.x, u); F.Mul(C.p, b, u, b);
+  F.Mul(C.p, p.t, twice, c); F.Mul(C.p, c, q.t, c);
+  F.Mul(C.p, p.z, q.z, u); F.Add(C.p, u, u, u);
+  F.Sub(C.p, b, a, e); F.Sub(C.p, u, c, f); F.Add(C.p, u, c, g); F.Add(C.p, b, a, h);
+  F.Mul(C.p, e, f, r.x); F.Mul(C.p, g, h, r.y); F.Mul(C.p, e, h, r.t); F.Mul(C.p, f, g, r.z)
+END Add;
+
+(* r := -p. *)
+PROCEDURE Negate*(p: Point; VAR r: Point);
+BEGIN
+  F.Negate(C.p, p.x, r.x); r.y := p.y; r.z := p.z; F.Negate(C.p, p.t, r.t)
+END Negate;
+
+(* r := scalar * p for any little-endian number of 32 bytes. 256 doublings and 256 additions,
+   whatever the scalar is. *)
+PROCEDURE Multiply*(scalar: ARRAY OF BYTE; p: Point; VAR r: Point);
+VAR sum, more: Point; i, bit: INTEGER;
+BEGIN
+  Neutral(sum);
+  FOR i := 8*Size - 1 TO 0 BY -1 DO
+    Add(sum, sum, sum); Add(sum, p, more);
+    bit := L.And(ASR(scalar[i DIV 8], i MOD 8), 1);
+    F.Choose(C.p, bit, more.x, sum.x, sum.x); F.Choose(C.p, bit, more.y, sum.y, sum.y);
+    F.Choose(C.p, bit, more.z, sum.z, sum.z); F.Choose(C.p, bit, more.t, sum.t, sum.t)
+  END;
+  r := sum
+END Multiply;
+
+(* The 32 bytes of a point: y, with the lowest bit of x on top. Always the canonical ones. *)
+PROCEDURE Encode*(p: Point; VAR data: ARRAY OF BYTE);
+VAR z, x, y: F.Element; other: ARRAY Size OF BYTE;
+BEGIN
+  F.Invert(C.p, p.z, z); F.Mul(C.p, p.x, z, x); F.Mul(C.p, p.y, z, y);
+  F.Store(C.p, x, TRUE, other, 0); F.Store(C.p, y, TRUE, data, 0);
+  data[31] := L.Or(data[31], LSL(L.And(other[0], 1), 7))
+END Encode;
+
+(* The point of a canonical encoding. FALSE when y is not below p, when no point has this y,
+   or for the second spelling of x = 0. Public data only. *)
+PROCEDURE Decode*(data: ARRAY OF BYTE; VAR r: Point): BOOLEAN;
+VAR bytes: ARRAY Size OF BYTE; y2, x2, v, check: F.Element; i, sign: INTEGER; ok: BOOLEAN; q: Point;
+BEGIN
+  FOR i := 0 TO Size - 1 DO bytes[i] := data[i] END;
+  sign := bytes[31] DIV 128; bytes[31] := bytes[31] MOD 128;
+  ok := F.Load(C.p, bytes, 0, TRUE, q.y) = 1;
+  IF ok THEN
+    (* x^2 = (y^2 - 1) / (d y^2 + 1). The divisor is never 0 because -1/d is not a square. *)
+    F.Square(C.p, q.y, y2); F.Sub(C.p, y2, C.p.one, x2);
+    F.Mul(C.p, y2, d, v); F.Add(C.p, v, C.p.one, v); F.Invert(C.p, v, v); F.Mul(C.p, x2, v, x2);
+    (* The power (p + 3) / 8 = 2^252 - 2 is a root of x^2 or of -x^2. *)
+    Raise(x2, 15, 254, q.x); F.Square(C.p, q.x, check);
+    IF F.Same(C.p, check, x2) = 0 THEN
+      F.Mul(C.p, q.x, root, q.x); F.Square(C.p, q.x, check); ok := F.Same(C.p, check, x2) = 1
+    END
+  END;
+  IF ok THEN
+    F.Store(C.p, q.x, TRUE, bytes, 0);
+    IF bytes[0] MOD 2 # sign THEN
+      ok := F.IsZero(C.p, q.x) = 0; F.Negate(C.p, q.x, q.x)
+    END
+  END;
+  IF ok THEN q.z := C.p.one; F.Mul(C.p, q.x, q.y, q.t); r := q END;
+  RETURN ok
+END Decode;
+
+(* TRUE for the eight points whose order divides 8. *)
+PROCEDURE LowOrder*(p: Point): BOOLEAN;
+VAR q: Point;
+BEGIN
+  Add(p, p, q); Add(q, q, q); Add(q, q, q);
+  RETURN (F.IsZero(C.p, q.x) = 1) & (F.Same(C.p, q.y, q.z) = 1)
+END LowOrder;
+
+(* Set and clear the bits that section 5.1.5 of the RFC fixes in a secret scalar. *)
+PROCEDURE Clamp*(VAR scalar: ARRAY OF BYTE);
+BEGIN scalar[0] := L.And(scalar[0], 248); scalar[31] := L.Or(L.And(scalar[31], 127), 64) END Clamp;
+
+(* scalar := the little-endian number of 64 bytes modulo the group order. *)
+PROCEDURE Reduce*(hash: ARRAY OF BYTE; VAR scalar: ARRAY OF BYTE);
+VAR low, high: F.Element; ignored: INTEGER;
+BEGIN
+  ignored := F.Load(order, hash, 0, TRUE, low); ignored := F.Load(order, hash, Size, TRUE, high);
+  F.Lift(order, high, high); F.Add(order, low, high, low);
+  F.Store(order, low, TRUE, scalar, 0)
+END Reduce;
+
+(* s := (r + k * a) modulo the group order, the second half of a signature. *)
+PROCEDURE Answer*(r, k, a: ARRAY OF BYTE; VAR s: ARRAY OF BYTE);
+VAR x, y, z: F.Element; ignored: INTEGER;
+BEGIN
+  ignored := F.Load(order, k, 0, TRUE, x); ignored := F.Load(order, a, 0, TRUE, y);
+  ignored := F.Load(order, r, 0, TRUE, z);
+  F.Mul(order, x, y, x); F.Add(order, x, z, x); F.Store(order, x, TRUE, s, 0)
+END Answer;
+
+(* TRUE when the little-endian number of 32 bytes is below the group order. *)
+PROCEDURE Below*(scalar: ARRAY OF BYTE): BOOLEAN;
+VAR x: F.Element;
+BEGIN RETURN F.Load(order, scalar, 0, TRUE, x) = 1 END Below;
+
+PROCEDURE Start;
+VAR a, b: F.Element; data: ARRAY Size OF BYTE; i: INTEGER;
+BEGIN
+  F.Open(order, "1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"::bytes);
+  (* d = -121665/121666, and a root of -1 as 2 to the power (p - 1) / 4 = 2^253 - 5. *)
+  C.Small(121665, a); C.Small(121666, b); F.Invert(C.p, b, b); F.Mul(C.p, a, b, a);
+  F.Negate(C.p, a, d); F.Add(C.p, d, d, twice);
+  F.Add(C.p, C.p.one, C.p.one, a); Raise(a, 31, 251, root);
+  (* The base point has y = 4/5 and an even x. *)
+  data[0] := 58H; FOR i := 1 TO Size - 1 DO data[i] := 66H END;
+  ASSERT(Decode(data, base))
+END Start;
+
+BEGIN Start
+END Crypto.Internal.CurveEdwards.

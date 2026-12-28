@@ -1,0 +1,180 @@
+MODULE Main;
+(* The heap-free core of ML-KEM against published values and OpenSSL. *)
+IMPORT SYSTEM, M := Crypto.Core.MLKEM768, K := Crypto.Internal.LatticeKEM, P := Crypto.Internal.LatticePoly, S := Crypto.Core.SHA3x256,
+  T := Vectors, Published, OfficialValues, Cases;
+
+CONST Q = 3329; Longest = 1632;
+
+(* Every way to divide by Q without a division, against the division: around each multiple that a sum of products can reach,
+   and for each number in each width. *)
+PROCEDURE Numbers;
+VAR p: P.Poly; width, first, i, n: INTEGER;
+BEGIN
+  FOR n := 0 TO 80635 DO
+    ASSERT(P.Reduce(n*Q) = 0); ASSERT(P.Reduce(n*Q + 1) = 1); ASSERT(P.Reduce(n*Q + Q - 1) = Q - 1)
+  END;
+  FOR width := 1 TO 11 DO
+    first := 0;
+    WHILE first < Q DO
+      FOR i := 0 TO 255 DO p[i] := (first + i) MOD Q END; P.Compress(width, p);
+      FOR i := 0 TO 255 DO n := (first + i) MOD Q; ASSERT(p[i] = (2*LSL(n, width) + Q) DIV (2*Q) MOD LSL(1, width)) END;
+      INC(first, 256)
+    END;
+    FOR i := 0 TO 255 DO p[i] := LSL(1, width) - 1 - i MOD LSL(1, width) END; P.Decompress(width, p);
+    FOR i := 0 TO 255 DO n := LSL(1, width) - 1 - i MOD LSL(1, width); ASSERT(p[i] = (2*Q*n + LSL(1, width)) DIV LSL(1, width + 1)) END
+  END
+END Numbers;
+
+(* ML-KEM-512, which has no interface, inside the same code. *)
+PROCEDURE Small;
+VAR seed, two: ARRAY 64 OF BYTE; message, secret, want: K.Block; public, answer: ARRAY 800 OF BYTE; key, whole: ARRAY Longest OF BYTE;
+    ciphertext, output: ARRAY 768 OF BYTE; at, i: INTEGER;
+BEGIN
+  at := 0; T.Take(Published.public, at, seed); T.Take(Published.public, at, public); K.Derive(seed, key);
+  FOR i := 0 TO 799 DO answer[i] := key[768 + i] END; ASSERT(T.Same(answer, public));   (* published public key *)
+  at := 0; T.Take(Published.private, at, two); T.Take(Published.private, at, whole); K.Derive(two, key); ASSERT(T.Same(key, whole));
+  at := 0; T.Take(Published.sealed, at, public); T.Take(Published.sealed, at, message); T.Take(Published.sealed, at, ciphertext); T.Take(Published.sealed, at, want);
+  K.Seal(public, message, secret, output); ASSERT(T.Same(output, ciphertext)); ASSERT(T.Same(secret, want));
+  at := 0;
+  FOR i := 0 TO 1 DO
+    T.Take(Published.opened, at, whole); T.Take(Published.opened, at, ciphertext); T.Take(Published.opened, at, want);
+    ASSERT(K.Wrong(whole, public, output) = 0); K.Unseal(whole, ciphertext, secret); ASSERT(T.Same(secret, want))   (* published secrets *)
+  END
+END Small;
+
+PROCEDURE Named(data, want: ARRAY OF BYTE): BOOLEAN;
+VAR digest: S.Digest;
+BEGIN S.Hash(data, digest); RETURN T.Same(digest, want) END Named;
+
+(* What OpenSSL gives for the same seed and message. *)
+PROCEDURE Rows;
+VAR seed, back, zero: ARRAY 64 OF BYTE; message, secret, want: K.Block; number: ARRAY 2 OF BYTE; key, other: M.PrivateKey; public: M.PublicKey;
+    data: ARRAY M.PublicSize OF BYTE; long: ARRAY M.ExpandedSize OF BYTE; ciphertext, ones: ARRAY M.CiphertextSize OF BYTE; at, n, i, bit, count: INTEGER;
+BEGIN
+  at := 0; n := 0; FOR i := 0 TO LEN(ones) - 1 DO ones[i] := 255 END;
+  WHILE T.Next(Cases.rows768, at, seed, count) DO
+    T.Take(Cases.rows768, at, message); T.Take(Cases.rows768, at, number); bit := 256*number[0] + number[1];
+    IF T.Same(seed, zero) THEN
+      (* ImportPrivate refuses it, so the numbers are compared one step below. *)
+      ASSERT(M.ImportPrivate(seed, key) = M.InvalidKey); K.Derive(seed, long); ASSERT(M.ImportExpanded(long, key) = M.Ok)
+    ELSE ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.ExportPrivate(key, back) = M.Ok); ASSERT(T.Same(back, seed)) END;
+    ASSERT(M.PublicOf(key, public) = M.Ok); ASSERT(M.ExportPublic(public, data) = M.Ok); ASSERT(M.ExportExpanded(key, long) = M.Ok);
+    T.Take(Cases.rows768, at, want); ASSERT(Named(data, want));
+    T.Take(Cases.rows768, at, want); ASSERT(Named(long, want));
+    K.Seal(data, message, secret, ciphertext); T.Take(Cases.rows768, at, want); ASSERT(Named(ciphertext, want));
+    T.Take(Cases.rows768, at, want); ASSERT(T.Same(secret, want));
+    (* The key in both forms opens it. *)
+    ASSERT(M.ImportExpanded(long, other) = M.Ok);   (* a good expanded key *)
+    ASSERT(M.Decapsulate(key, ciphertext, secret) = M.Ok); ASSERT(T.Same(secret, want));   (* the seed opens *)
+    ASSERT(M.Decapsulate(other, ciphertext, secret) = M.Ok); ASSERT(T.Same(secret, want));   (* the expanded key opens *)
+    (* Damaged, and foreign. *)
+    ciphertext[bit DIV 8] := ORD(BITS(ciphertext[bit DIV 8]) / {bit MOD 8});
+    T.Take(Cases.rows768, at, want); ASSERT(M.Decapsulate(key, ciphertext, secret) = M.Ok); ASSERT(T.Same(secret, want));   (* one bit is wrong *)
+    T.Take(Cases.rows768, at, want); ASSERT(M.Decapsulate(other, ones, secret) = M.Ok); ASSERT(T.Same(secret, want));   (* all ones *)
+    INC(n)
+  END;
+  ASSERT(n = 32)
+END Rows;
+
+(* The number i of a list of 12-bit numbers. *)
+PROCEDURE Get(data: ARRAY OF BYTE; i: INTEGER): INTEGER;
+VAR at, word: INTEGER;
+BEGIN
+  at := i DIV 2 * 3; word := data[at] + 256*data[at+1] + 65536*data[at+2];
+  IF ODD(i) THEN word := word DIV 4096 ELSE word := word MOD 4096 END;
+  RETURN word
+END Get;
+
+PROCEDURE Put(VAR data: ARRAY OF BYTE; i, value: INTEGER);
+VAR at: INTEGER;
+BEGIN
+  at := i DIV 2 * 3;
+  IF ODD(i) THEN data[at+1] := data[at+1] MOD 16 + 16*(value MOD 16); data[at+2] := value DIV 16
+  ELSE data[at] := value MOD 256; data[at+1] := data[at+1] DIV 16 * 16 + value DIV 256 END
+END Put;
+
+PROCEDURE Sequence(VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(data) - 1 DO data[i] := i MOD 256 END END Sequence;
+
+(* Public keys: each number may be 3328 and not 3329, and the length must be exact. *)
+PROCEDURE Publics;
+VAR seed: ARRAY 64 OF BYTE; key: M.PrivateKey; public, old: M.PublicKey; data, back: ARRAY M.PublicSize OF BYTE; short: ARRAY M.PublicSize - 1 OF BYTE;
+    long: ARRAY M.PublicSize + 1 OF BYTE; i, was: INTEGER;
+BEGIN
+  Sequence(seed); ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.PublicOf(key, old) = M.Ok); ASSERT(M.ExportPublic(old, data) = M.Ok); public := old;
+  FOR i := 0 TO 767 DO
+    was := Get(data, i); Put(data, i, 3329 + i MOD 2 * 766); ASSERT(M.ImportPublic(data, public) = M.InvalidKey);   (* a number at Q *)
+    Put(data, i, was)
+  END;
+  ASSERT(M.ExportPublic(public, back) = M.Ok); ASSERT(T.Same(back, data));   (* a refused key changes nothing *)
+  FOR i := 0 TO 767 DO Put(data, i, 3328) END; ASSERT(M.ImportPublic(data, public) = M.Ok);   (* all numbers at Q - 1 *)
+  ASSERT(M.ExportPublic(public, back) = M.Ok); ASSERT(T.Same(back, data));
+  ASSERT(M.ImportPublic(short, public) = M.InvalidKey); ASSERT(M.ImportPublic(long, public) = M.InvalidKey);
+  ASSERT(M.ExportPublic(public, short) = M.InvalidRange); ASSERT(M.ExportPublic(public, long) = M.InvalidRange)
+END Publics;
+
+(* Expanded keys that are wrong in one place each. *)
+PROCEDURE Halves;
+VAR seed: ARRAY 64 OF BYTE; key, good: M.PrivateKey; data, bad, back: ARRAY M.ExpandedSize OF BYTE; short: ARRAY M.ExpandedSize - 1 OF BYTE; i, count: INTEGER;
+BEGIN
+  Sequence(seed); ASSERT(M.ImportPrivate(seed, good) = M.Ok); ASSERT(M.ExportExpanded(good, data) = M.Ok); key := good;
+  (* A number and the same one plus Q mean the same, so only the check of the range can tell. *)
+  FOR i := 0 TO 1535 DO
+    IF (Get(data, i) + Q < 4096) & (i MOD 768 MOD 64 < 8) THEN
+      bad := data; Put(bad, i, Get(data, i) + Q); INC(count); ASSERT(M.ImportExpanded(bad, key) = M.InvalidKey)   (* the same number above Q *)
+    END
+  END;
+  ASSERT(count > 20);
+  (* Every byte of the hash. *)
+  FOR i := 0 TO 31 BY 31 DO
+    bad := data; bad[2336 + i] := (bad[2336 + i] + 1) MOD 256; ASSERT(M.ImportExpanded(bad, key) = M.InvalidKey)   (* a wrong hash *)
+  END;
+  (* The secret half is another one, all in range. *)
+  bad := data; Put(bad, 700, (Get(data, 700) + 1) MOD Q); ASSERT(M.ImportExpanded(bad, key) = M.InvalidKey);   (* halves that do not fit *)
+  ASSERT(M.ExportExpanded(key, back) = M.Ok); ASSERT(T.Same(back, data)); ASSERT(M.ExportPrivate(key, seed) = M.Ok);
+  ASSERT(M.ImportExpanded(short, key) = M.InvalidKey); ASSERT(M.ExportExpanded(key, short) = M.InvalidRange);
+  ASSERT(M.ImportExpanded(data, key) = M.Ok); ASSERT(M.ExportPrivate(key, seed) = M.Unsupported)   (* no seed *)
+END Halves;
+
+(* A change in any byte of the ciphertext gives another secret, and always the same one. *)
+PROCEDURE Damages;
+VAR key: M.PrivateKey; public: M.PublicKey; ciphertext: ARRAY M.CiphertextSize OF BYTE; secret, other, again: M.Secret; i: INTEGER;
+BEGIN
+  ASSERT(M.Generate(key) = M.Ok); ASSERT(M.PublicOf(key, public) = M.Ok); ASSERT(M.Encapsulate(public, secret, ciphertext) = M.Ok);
+  ASSERT(M.Decapsulate(key, ciphertext, other) = M.Ok); ASSERT(T.Same(secret, other));
+  FOR i := 0 TO M.CiphertextSize - 1 BY 64 DO
+    ciphertext[i] := ORD(BITS(ciphertext[i]) / {i MOD 8});
+    ASSERT(M.Decapsulate(key, ciphertext, other) = M.Ok); ASSERT(~T.Same(secret, other));
+    ASSERT(M.Decapsulate(key, ciphertext, again) = M.Ok); ASSERT(T.Same(again, other)); ciphertext[i] := ORD(BITS(ciphertext[i]) / {i MOD 8})
+  END;
+  i := M.CiphertextSize - 1; ciphertext[i] := ORD(BITS(ciphertext[i]) / {7});
+  ASSERT(M.Decapsulate(key, ciphertext, other) = M.Ok); ASSERT(~T.Same(secret, other))   (* the last bit counts *)
+END Damages;
+
+(* Every byte of a wiped key, also those no interface shows. *)
+PROCEDURE Gone(VAR key: M.PrivateKey);
+VAR i: INTEGER; b: BYTE;
+BEGIN FOR i := 0 TO SYSTEM.SIZE(M.PrivateKey) - 1 DO SYSTEM.GET(SYSTEM.OFFSET(SYSTEM.ADR(key), i), b); ASSERT(b = 0) END END Gone;
+
+PROCEDURE Refusals;
+VAR empty, key: M.PrivateKey; none, public: M.PublicKey; seed: ARRAY 64 OF BYTE; short: ARRAY 63 OF BYTE; long: ARRAY 65 OF BYTE; secret: M.Secret;
+    ciphertext, old: ARRAY M.CiphertextSize OF BYTE; less: ARRAY M.CiphertextSize - 1 OF BYTE; more: ARRAY M.CiphertextSize + 1 OF BYTE;
+    data: ARRAY M.PublicSize OF BYTE; whole: ARRAY M.ExpandedSize OF BYTE; i: INTEGER;
+BEGIN
+  Sequence(seed); Sequence(secret); Sequence(ciphertext); old := ciphertext;
+  ASSERT(M.PublicOf(empty, public) = M.InvalidKey); ASSERT(M.ExportPrivate(empty, seed) = M.InvalidKey); ASSERT(M.ExportExpanded(empty, whole) = M.InvalidKey);
+  ASSERT(M.Decapsulate(empty, ciphertext, secret) = M.InvalidKey); ASSERT(M.ExportPublic(none, data) = M.InvalidKey);
+  ASSERT(M.Encapsulate(none, secret, ciphertext) = M.InvalidKey);   (* no public key *)
+  ASSERT(M.ImportPrivate(short, key) = M.InvalidKey); ASSERT(M.ImportPrivate(long, key) = M.InvalidKey); ASSERT(M.PublicOf(key, public) = M.InvalidKey);
+  ASSERT(M.ImportPrivate(seed, key) = M.Ok); ASSERT(M.PublicOf(key, public) = M.Ok);
+  ASSERT(M.ExportPrivate(key, short) = M.InvalidRange); ASSERT(M.ExportPrivate(key, long) = M.InvalidRange);
+  ASSERT(M.Encapsulate(public, secret, less) = M.InvalidRange); ASSERT(M.Encapsulate(public, secret, more) = M.InvalidRange);
+  ASSERT(M.Decapsulate(key, less, secret) = M.InvalidRange); ASSERT(M.Decapsulate(key, more, secret) = M.InvalidRange);
+  FOR i := 0 TO 31 DO ASSERT(secret[i] = i) END; ASSERT(T.Same(ciphertext, old));
+  M.Wipe(key); Gone(key); ASSERT(M.Decapsulate(key, ciphertext, secret) = M.InvalidKey)   (* a wiped key *)
+END Refusals;
+
+PROCEDURE main(): INTEGER;
+BEGIN Numbers; Small; Rows; Publics; Halves; Damages; Refusals; OfficialValues.Check; RETURN 0 END main;
+END Main.

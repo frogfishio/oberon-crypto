@@ -1,0 +1,127 @@
+MODULE TimeMAC;
+IMPORT Bytes, T := Trace, H := Crypto.Core.HMAC256, H5 := Crypto.Core.HMAC512, H3 := Crypto.Core.HMAC384, S3 := Crypto.Core.SHA384, K := Crypto.HKDF, P := Crypto.Core.PBKDF2;
+
+VAR longest: ARRAY 16320 OF BYTE;
+
+(* Key, message and tag are secret. Their lengths are not. *)
+PROCEDURE MAC256;
+VAR secret, message: ARRAY 100 OF BYTE; k: H.Key; tag: H.Tag; round: INTEGER; same: BOOLEAN;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, message);
+    T.Begin("HMAC256 load and sign"::cstr);
+    ASSERT(H.LoadKey(k, secret) = H.Ok); ASSERT(H.Sign(k, message, tag) = H.Ok);
+    T.End;
+    IF ODD(round) THEN T.Secret(round, tag) END;
+    same := H.Verify(k, message, tag); H.WipeKey(k); ASSERT(same # ODD(round))
+  END;
+  T.Report(0); T.Residue(secret, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, message); ASSERT(H.LoadKey(k, secret) = H.Ok);
+    ASSERT(H.Sign(k, message, tag) = H.Ok); IF ODD(round) THEN T.Secret(round, tag) END;
+    T.Begin("HMAC256.Verify"::cstr); same := H.Verify(k, message, tag); T.End;
+    H.WipeKey(k)
+  END;
+  T.Report(0)
+END MAC256;
+
+PROCEDURE MAC512;
+VAR secret, message: ARRAY 64 OF BYTE; k: H5.Key; tag: H5.Tag; round: INTEGER;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, message);
+    T.Begin("HMAC512 load and sign"::cstr);
+    ASSERT(H5.LoadKey(k, secret) = H5.Ok); ASSERT(H5.Sign(k, message, tag) = H5.Ok); H5.WipeKey(k);
+    T.End
+  END;
+  T.Report(0); T.Residue(secret, 0)
+END MAC512;
+
+(* SHA-384 alone, then the HMAC that TLS uses, with a key longer than the block too. *)
+PROCEDURE MAC384;
+VAR secret, message: ARRAY 200 OF BYTE; part: Bytes.Range; digest: S3.Digest; k: H3.Key; tag: H3.Tag; round: INTEGER; same: BOOLEAN;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, message);
+    T.Begin("SHA384"::cstr); S3.Hash(message, digest); T.End
+  END;
+  T.Report(0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, message); part.start := 0; part.count := 48;
+    T.Begin("HMAC384 load and sign"::cstr);
+    ASSERT(H3.LoadKeyRange(k, secret, part) = H3.Ok); ASSERT(H3.Sign(k, message, tag) = H3.Ok);
+    ASSERT(H3.LoadKey(k, secret) = H3.Ok); ASSERT(H3.Sign(k, message, tag) = H3.Ok);
+    T.End; H3.WipeKey(k)
+  END;
+  T.Report(0); T.Residue(secret, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, message);
+    ASSERT(H3.LoadKeyRange(k, secret, part) = H3.Ok); ASSERT(H3.Sign(k, message, tag) = H3.Ok);
+    IF ODD(round) THEN T.Secret(round, tag) END;
+    T.Begin("HMAC384.Verify"::cstr); same := H3.Verify(k, message, tag); T.End;
+    H3.WipeKey(k); ASSERT(same # ODD(round))
+  END;
+  T.Report(0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret);
+    T.Begin("HKDF.SHA384"::cstr); ASSERT(K.SHA384(secret, "salt"::bytes, "info"::bytes, tag) = K.Ok); T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(tag, 0)
+END MAC384;
+
+PROCEDURE Derive;
+VAR secret, output: ARRAY 48 OF BYTE; round: INTEGER;
+BEGIN
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret);
+    T.Begin("HKDF.SHA256"::cstr);
+    ASSERT(K.SHA256(secret, "salt"::bytes, "info"::bytes, output) = K.Ok);
+    T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(output, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret);
+    T.Begin("PBKDF2.SHA256"::cstr);
+    ASSERT(P.SHA256(secret, "salt"::bytes, 3, output) = P.Ok);
+    T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(output, 0)
+END Derive;
+
+(* The calls for a part of an array, with an output longer than one digest and a salt longer than one block, so that PBKDF2 keeps the state after it. *)
+PROCEDURE Ranges;
+VAR secret, salt, output: ARRAY 150 OF BYTE; some, all: Bytes.Range; round: INTEGER;
+BEGIN
+  some.start := 3; some.count := 40; all.start := 0; all.count := 150;
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, salt);
+    T.Begin("HKDF.SHA256Range"::cstr); ASSERT(K.SHA256Range(secret, some, salt, all, "info"::bytes, output) = K.Ok); T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(output, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, salt);
+    T.Begin("HKDF.SHA384Range"::cstr); ASSERT(K.SHA384Range(secret, some, salt, all, "info"::bytes, output) = K.Ok); T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(output, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, salt);
+    T.Begin("HKDF.SHA512Range"::cstr); ASSERT(K.SHA512Range(secret, some, salt, all, "info"::bytes, output) = K.Ok); T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(output, 0);
+  FOR round := 0 TO T.Rounds DO
+    T.Secret(round, secret); T.Secret(round, salt);
+    T.Begin("PBKDF2, a long salt"::cstr);
+    ASSERT(P.SHA256Range(secret, salt, all, 3, output) = P.Ok); ASSERT(P.SHA384Range(secret, salt, all, 3, output) = P.Ok); ASSERT(P.SHA512Range(secret, salt, all, 3, output) = P.Ok);
+    T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); T.Residue(output, 0);
+  FOR round := 0 TO 3 DO
+    T.Secret(round, secret);
+    T.Begin("HKDF.SHA512, all it can give"::cstr); ASSERT(K.SHA512(secret, "salt"::bytes, "info"::bytes, longest) = K.Ok); T.End
+  END;
+  T.Report(0); T.Residue(secret, 0); FOR round := 0 TO 149 DO output[round] := longest[LEN(longest) - 150 + round] END; T.Residue(output, 0)
+END Ranges;
+
+PROCEDURE Run*;
+BEGIN MAC256; MAC512; MAC384; Derive; Ranges END Run;
+END TimeMAC.
