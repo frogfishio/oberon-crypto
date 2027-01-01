@@ -1,0 +1,24 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* The contract tests: the engines, then the published vectors. Each module
+   counts its checks in Check and prints every failure by name. *)
+MODULE Main;
+IMPORT Check, Engines, Sha2Vectors, Sha3Vectors, Blake2Vectors, ShakeVectors,
+  MonteVectors, KmacVectors, MacVectors, KdfVectors, CipherVectors, AeadVectors,
+  SequenceVectors, KmacXofVectors, Contracts, Surface, Blake3Vectors, Blake3Laws,
+  Curve25519Vectors, Curve25519Laws;
+
+PROCEDURE main(): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  Engines.Run; Sha2Vectors.Run; Sha3Vectors.Run; Blake2Vectors.Run; ShakeVectors.Run;
+  KmacVectors.Run; MacVectors.Run; KdfVectors.Run; CipherVectors.Run; AeadVectors.Run;
+  SequenceVectors.Run; KmacXofVectors.Run; Contracts.Run; Surface.Run;
+  Blake3Vectors.Run; Blake3Laws.Run; Curve25519Vectors.Run; Curve25519Laws.Run;
+  MonteVectors.Run;
+  IF Check.Report() THEN status := 0 ELSE status := 1 END
+  RETURN status
+END main;
+
+END Main.

@@ -1,0 +1,59 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** XChaCha20-Poly1305 with the caller's nonce (draft-irtf-cfrg-xchacha 2):
+    ChaCha20-Poly1305 under a subkey that HChaCha20 makes from the key and
+    the first 16 bytes of a 24-byte nonce.
+
+        XChaCha20Poly1305.Seal(key, nonce, plaintext, header, sealed);
+        IF XChaCha20Poly1305.Open(key, nonce, sealed, header, plaintext) THEN ... END
+
+    The 24-byte nonce is long enough to draw at random for every message
+    (draft-irtf-cfrg-xchacha 3.1), which is what this construction is
+    for; a counter works as well. A nonce used twice under one key is as
+    fatal as in ChaCha20-Poly1305. Everything else, lengths and failures
+    included, is as Crypto.Hazmat.ChaCha20Poly1305 says. *)
+MODULE Crypto.Hazmat.XChaCha20Poly1305;
+IMPORT SYSTEM, ChaCha20 := Crypto.Hazmat.ChaCha20, Aead := Crypto.Hazmat.ChaCha20Poly1305;
+
+CONST
+  KeySize* = 32;  (* LIMITS.md#aead-lengths *)
+  NonceSize* = 24;
+  Overhead* = Aead.Overhead;
+  MaxText* = Aead.MaxText;
+
+(* The subkey and the 12-byte ChaCha20 nonce: four zero bytes, then the
+   last 8 bytes of the long nonce. LIMITS.md#aead-lengths *)
+PROCEDURE Derive(key, nonce: ARRAY OF BYTE; VAR subkey, short: ARRAY OF BYTE);
+VAR prefix: ARRAY 16 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT((LEN(key) = KeySize) & (LEN(nonce) = NonceSize));
+  FOR i := 0 TO 15 DO prefix[i] := nonce[i] END;
+  ChaCha20.HChaCha20(key, prefix, subkey);
+  FOR i := 0 TO 3 DO short[i] := 0 END;
+  FOR i := 0 TO 7 DO short[4 + i] := nonce[16 + i] END
+END Derive;
+
+(** Encrypts plaintext and authenticates it with associated under the
+    24-byte nonce: sealed receives the ciphertext followed by the tag. *)
+PROCEDURE Seal*(key, nonce, plaintext, associated: ARRAY OF BYTE; VAR sealed: ARRAY OF BYTE);
+VAR subkey: ARRAY KeySize OF BYTE; short: ARRAY Aead.NonceSize OF BYTE;
+BEGIN
+  Derive(key, nonce, subkey, short);
+  Aead.Seal(subkey, short, plaintext, associated, sealed);
+  SYSTEM.WIPE(subkey)
+END Seal;
+
+(** Checks and decrypts sealed with associated under the 24-byte nonce into
+    plaintext, which must be LEN(sealed) - Overhead bytes. Whether the tag
+    matched. *)
+PROCEDURE Open*(key, nonce, sealed, associated: ARRAY OF BYTE; VAR plaintext: ARRAY OF BYTE): BOOLEAN;
+VAR subkey: ARRAY KeySize OF BYTE; short: ARRAY Aead.NonceSize OF BYTE; ok: BOOLEAN;
+BEGIN
+  Derive(key, nonce, subkey, short);
+  ok := Aead.Open(subkey, short, sealed, associated, plaintext);
+  SYSTEM.WIPE(subkey)
+  RETURN ok
+END Open;
+
+END Crypto.Hazmat.XChaCha20Poly1305.

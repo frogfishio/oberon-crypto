@@ -1,0 +1,98 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** ChaCha20-Poly1305 with the caller's nonce (RFC 8439 2.8): a 32-byte
+    key, a 12-byte nonce, and a 16-byte tag over the associated data and
+    the ciphertext.
+
+        ChaCha20Poly1305.Seal(key, nonce, plaintext, header, sealed);
+        IF ChaCha20Poly1305.Open(key, nonce, sealed, header, plaintext) THEN ... END
+
+    Hazmat: the nonce is the caller's, and a nonce used twice under one key
+    reveals the XOR of two plaintexts and lets an attacker forge.
+    Protocols use Crypto.Aead.ChaCha20Poly1305, whose sealer keeps the
+    nonce sequence with the key. The key is the caller's: keeping and
+    wiping it is the caller's job.
+
+    Sealed text is the ciphertext, as long as the plaintext, then the tag:
+    LEN(sealed) = LEN(plaintext) + Overhead, or the call traps. Open checks
+    the tag over the whole input before it writes one byte of plaintext.
+    When the tag does not match it returns FALSE and the plaintext is all
+    zeros; when sealed is shorter than a tag it returns FALSE and leaves
+    plaintext alone. One nonce encrypts at most 274,877,906,880 bytes
+    (2^32 - 1 blocks of 64, RFC 8439 2.8); a longer text traps. *)
+MODULE Crypto.Hazmat.ChaCha20Poly1305;
+IMPORT SYSTEM, ChaCha20 := Crypto.Hazmat.ChaCha20, Poly1305 := Crypto.Hazmat.Poly1305,
+  B := Crypto.Bytes, W := Crypto.Words;
+
+CONST
+  KeySize* = 32;
+  NonceSize* = 12;  (* LIMITS.md#aead-lengths *)
+  (** Bytes that sealing adds: the tag. *)
+  Overhead* = 16;  (* LIMITS.md#aead-lengths *)
+  (** The longest plaintext under one nonce, in bytes: blocks 1 to
+      2^32 - 1 of the keystream. LIMITS.md#aead-lengths *)
+  MaxText* = (ChaCha20.Blocks - 1) * ChaCha20.BlockSize;
+
+VAR
+  zeros: ARRAY 16 OF BYTE;  (* LIMITS.md#aead-lengths *)
+
+(* The tag over associated and text[0 .. count - 1] (RFC 8439 2.8): the
+   Poly1305 key is the first 32 bytes of keystream block 0. LIMITS.md#aead-lengths *)
+PROCEDURE Authenticate(key, nonce, associated, text: ARRAY OF BYTE; count: INTEGER;
+  VAR tag: ARRAY OF BYTE; at: INTEGER);
+VAR block: ARRAY ChaCha20.BlockSize OF BYTE; oneTime: ARRAY Poly1305.KeySize OF BYTE;
+  lengths: ARRAY 16 OF BYTE; m: Poly1305.Mac; i: INTEGER;
+BEGIN
+  ChaCha20.Block(key, 0, nonce, block);
+  FOR i := 0 TO Poly1305.KeySize - 1 DO oneTime[i] := block[i] END;
+  Poly1305.Start(m, oneTime);
+  SYSTEM.WIPE(block); SYSTEM.WIPE(oneTime);
+  Poly1305.Update(m, associated);
+  Poly1305.UpdatePart(m, zeros, 0, (16 - LEN(associated) MOD 16) MOD 16);
+  Poly1305.UpdatePart(m, text, 0, count);
+  Poly1305.UpdatePart(m, zeros, 0, (16 - count MOD 16) MOD 16);
+  B.StoreLe64(LEN(associated), lengths, 0); B.StoreLe64(count, lengths, 8);
+  Poly1305.Update(m, lengths);
+  Poly1305.FinishPart(m, tag, at)
+END Authenticate;
+
+(** Encrypts plaintext and authenticates it with associated under nonce:
+    sealed receives the ciphertext followed by the 16-byte tag. The nonce
+    must never repeat under one key. *)
+PROCEDURE Seal*(key, nonce, plaintext, associated: ARRAY OF BYTE; VAR sealed: ARRAY OF BYTE);
+VAR n: INTEGER;
+BEGIN
+  n := LEN(plaintext);
+  ASSERT((LEN(key) = KeySize) & (LEN(nonce) = NonceSize) & (n <= MaxText)
+    & (LEN(sealed) - Overhead = n));
+  ChaCha20.XorPart(key, nonce, 1, plaintext, 0, sealed, 0, n);
+  Authenticate(key, nonce, associated, sealed, n, sealed, n)
+END Seal;
+
+(** Checks and decrypts sealed (ciphertext and tag) with associated under
+    nonce into plaintext, which must be LEN(sealed) - Overhead bytes.
+    Whether the tag matched; see the module comment for what plaintext
+    holds when it did not. *)
+PROCEDURE Open*(key, nonce, sealed, associated: ARRAY OF BYTE; VAR plaintext: ARRAY OF BYTE): BOOLEAN;
+VAR tag: ARRAY Overhead OF BYTE; n, diff, i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ASSERT((LEN(key) = KeySize) & (LEN(nonce) = NonceSize));
+  ok := FALSE;
+  IF LEN(sealed) >= Overhead THEN
+    n := LEN(sealed) - Overhead;
+    ASSERT((LEN(plaintext) = n) & (n <= MaxText));
+    Authenticate(key, nonce, associated, sealed, n, tag, 0);
+    diff := 0;
+    FOR i := 0 TO Overhead - 1 DO diff := W.Or(diff, W.Xor(tag[i], sealed[n + i])) END;
+    SYSTEM.WIPE(tag);
+    IF diff = 0 THEN
+      ChaCha20.XorPart(key, nonce, 1, sealed, 0, plaintext, 0, n); ok := TRUE
+    ELSE
+      FOR i := 0 TO n - 1 DO plaintext[i] := 0 END
+    END
+  END
+  RETURN ok
+END Open;
+
+END Crypto.Hazmat.ChaCha20Poly1305.

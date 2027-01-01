@@ -1,0 +1,216 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Keccak (FIPS 202): the permutation Keccak-f[1600], the sponge built on
+    it, and the encodings of SP 800-185 section 2.3. What SHA-3, SHAKE,
+    cSHAKE and KMAC share.
+
+    Applications use Crypto.Hash, Crypto.Shake and Crypto.Kmac. This module
+    is the layer below them. The state is 200 bytes: 25 lanes of 64 bits,
+    each little-endian (FIPS 202 B.1), so absorbing a byte is an XOR into
+    the state at the current position and squeezing one is a read. Keeping
+    the state as bytes lets Wipe clear it with SYSTEM.WIPE. A sponge's rate
+    is public, between 1 and 199 bytes. *)
+MODULE Crypto.Keccak;
+IMPORT SYSTEM, W := Crypto.Words, B := Crypto.Bytes;
+
+CONST
+  (** Bytes in the state (FIPS 202: b = 1600 bits). LIMITS.md#keccak *)
+  Width* = 200;
+  (** Rounds of Keccak-f[1600] (FIPS 202 3.4: 12 + 2l with l = 6). LIMITS.md#keccak *)
+  Rounds* = 24;
+
+TYPE
+  (** A sponge: the state, its rate in bytes, the byte position in the
+      current block, and whether it has started squeezing. Assigning one
+      copies it, and the copy continues alone. *)
+  Sponge* = RECORD
+    state: ARRAY Width OF BYTE;
+    rate, position: INTEGER;
+    squeezing: BOOLEAN
+  END;
+
+VAR
+  roundConstants: ARRAY Rounds OF INTEGER;
+  rotations: ARRAY 25 OF INTEGER;  (* LIMITS.md#keccak *)
+
+(** Applies Keccak-f[1600] to the 200 bytes state[0 .. 199]. LIMITS.md#keccak *)
+PROCEDURE Permute*(VAR state: ARRAY OF BYTE);
+VAR a, m: ARRAY 25 OF INTEGER; c: ARRAY 5 OF INTEGER;
+    round, x, y, d: INTEGER;
+BEGIN
+  FOR x := 0 TO 24 DO a[x] := B.LoadLe64(state, 8 * x) END;
+  FOR round := 0 TO Rounds - 1 DO
+    (* theta: each lane takes the parity of two neighbouring columns *)
+    FOR x := 0 TO 4 DO
+      c[x] := W.Xor(W.Xor(W.Xor(a[x], a[x + 5]), W.Xor(a[x + 10], a[x + 15])), a[x + 20])
+    END;
+    FOR x := 0 TO 4 DO
+      d := W.Xor(c[(x + 4) MOD 5], W.Rol64(c[(x + 1) MOD 5], 1));
+      FOR y := 0 TO 4 DO a[x + 5 * y] := W.Xor(a[x + 5 * y], d) END
+    END;
+    (* rho and pi: rotate each lane and move (x, y) to (y, 2x + 3y) *)
+    FOR x := 0 TO 4 DO
+      FOR y := 0 TO 4 DO
+        m[y + 5 * ((2 * x + 3 * y) MOD 5)] := W.Rol64(a[x + 5 * y], rotations[x + 5 * y])
+      END
+    END;
+    (* chi: the one non-linear step, along each row *)
+    FOR y := 0 TO 4 DO
+      FOR x := 0 TO 4 DO
+        a[x + 5 * y] := W.Xor(m[x + 5 * y], W.AndNot(m[(x + 2) MOD 5 + 5 * y], m[(x + 1) MOD 5 + 5 * y]))
+      END
+    END;
+    (* iota *)
+    a[0] := W.Xor(a[0], roundConstants[round])
+  END;
+  FOR x := 0 TO 24 DO B.StoreLe64(a[x], state, 8 * x) END
+END Permute;
+
+(** Makes s an empty sponge of rate bytes. A rate outside 1 .. 199 traps:
+    the algorithm fixes it, so another is a programming error. *)
+PROCEDURE Start*(VAR s: Sponge; rate: INTEGER);
+BEGIN
+  ASSERT((rate > 0) & (rate < Width));
+  SYSTEM.WIPE(s.state); s.rate := rate; s.position := 0; s.squeezing := FALSE
+END Start;
+
+(** The rate in bytes. *)
+PROCEDURE Rate*(VAR s: Sponge): INTEGER;
+  RETURN s.rate
+END Rate;
+
+(** Absorbs one byte, permuting when the block fills. *)
+PROCEDURE AbsorbByte*(VAR s: Sponge; byte: INTEGER);
+BEGIN
+  ASSERT(~s.squeezing);
+  s.state[s.position] := W.Xor(s.state[s.position], byte);
+  INC(s.position);
+  IF s.position = s.rate THEN Permute(s.state); s.position := 0 END
+END AbsorbByte;
+
+(** Absorbs all of data. Absorbing after Pad traps. *)
+PROCEDURE Absorb*(VAR s: Sponge; data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(~s.squeezing);
+  FOR i := 0 TO LEN(data) - 1 DO
+    s.state[s.position] := W.Xor(s.state[s.position], data[i]);
+    INC(s.position);
+    IF s.position = s.rate THEN Permute(s.state); s.position := 0 END
+  END
+END Absorb;
+
+(** Ends absorbing. domain holds the domain-separation bits followed by the
+    first bit of pad10*1, least significant first: 06H for SHA-3, 1FH for
+    SHAKE, 04H for cSHAKE (FIPS 202 6, SP 800-185 3.3). Sets the last bit
+    of the block and permutes, so squeezing starts on a fresh block. *)
+PROCEDURE Pad*(VAR s: Sponge; domain: INTEGER);
+BEGIN
+  ASSERT(~s.squeezing);
+  s.state[s.position] := W.Xor(s.state[s.position], domain);
+  s.state[s.rate - 1] := W.Xor(s.state[s.rate - 1], 80H);
+  Permute(s.state); s.position := 0; s.squeezing := TRUE
+END Pad;
+
+(** Fills all of out with the next output bytes. Squeezing 10 bytes and then
+    20 gives the same 30 bytes as squeezing 30. Squeezing before Pad traps. *)
+PROCEDURE Squeeze*(VAR s: Sponge; VAR out: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(s.squeezing);
+  FOR i := 0 TO LEN(out) - 1 DO
+    IF s.position = s.rate THEN Permute(s.state); s.position := 0 END;
+    out[i] := s.state[s.position]; INC(s.position)
+  END
+END Squeeze;
+
+(* The number of bytes in the big-endian form of value, at least one. The
+   value is a public length. LIMITS.md#keccak *)
+PROCEDURE WidthOf(value: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 1;
+  WHILE (n < 8) & (W.Shr64(value, 8 * n) # 0) DO INC(n) END
+  RETURN n
+END WidthOf;
+
+(** Absorbs left_encode(value) (SP 800-185 2.3.1): the byte count, then
+    value big-endian. value is read as an unsigned 64-bit word. *)
+PROCEDURE AbsorbLeftEncoded*(VAR s: Sponge; value: INTEGER);
+VAR n, i: INTEGER;
+BEGIN
+  n := WidthOf(value); AbsorbByte(s, n);
+  FOR i := n - 1 TO 0 BY -1 DO AbsorbByte(s, W.And(W.Shr64(value, 8 * i), 0FFH)) END
+END AbsorbLeftEncoded;
+
+(** Absorbs right_encode(value) (SP 800-185 2.3.1): value big-endian, then
+    the byte count. *)
+PROCEDURE AbsorbRightEncoded*(VAR s: Sponge; value: INTEGER);
+VAR n, i: INTEGER;
+BEGIN
+  n := WidthOf(value);
+  FOR i := n - 1 TO 0 BY -1 DO AbsorbByte(s, W.And(W.Shr64(value, 8 * i), 0FFH)) END;
+  AbsorbByte(s, n)
+END AbsorbRightEncoded;
+
+(** Absorbs encode_string(text) (SP 800-185 2.3.2): left_encode of its
+    length in bits, then its bytes. *)
+PROCEDURE AbsorbEncodedString*(VAR s: Sponge; text: ARRAY OF BYTE);
+BEGIN
+  AbsorbLeftEncoded(s, W.Shl64(LEN(text), 3)); Absorb(s, text)
+END AbsorbEncodedString;
+
+(** Absorbs the start of bytepad(X, rate) (SP 800-185 2.3.3): left_encode of
+    the rate. X follows, then FillBlock ends it. *)
+PROCEDURE AbsorbBytepadStart*(VAR s: Sponge);
+BEGIN
+  AbsorbLeftEncoded(s, s.rate)
+END AbsorbBytepadStart;
+
+(** Absorbs zeros up to the next block boundary, none when the absorbed
+    bytes already end on one: the end of bytepad. *)
+PROCEDURE FillBlock*(VAR s: Sponge);
+BEGIN
+  WHILE s.position # 0 DO AbsorbByte(s, 0) END
+END FillBlock;
+
+(** Overwrites the sponge's state with zeros. Do it when a sponge that
+    absorbed a key is no longer needed. *)
+PROCEDURE Wipe*(VAR s: Sponge);
+BEGIN
+  SYSTEM.WIPE(s.state); s.rate := 0; s.position := 0; s.squeezing := FALSE
+END Wipe;
+
+PROCEDURE SetRound(i, high, low: INTEGER);
+BEGIN
+  roundConstants[i] := W.Or(LSL(high, 32), low)
+END SetRound;
+
+PROCEDURE SetRotations(i, a, b, c, d, e: INTEGER);
+BEGIN
+  rotations[i] := a; rotations[i + 1] := b; rotations[i + 2] := c;
+  rotations[i + 3] := d; rotations[i + 4] := e
+END SetRotations;
+
+BEGIN
+  (* FIPS 202 Algorithm 5 and 3.2.2; tests/model/constants.py recomputes
+     both from their definitions. *)
+  SetRound(0, 0, 000000001H); SetRound(1, 0, 000008082H);
+  SetRound(2, 080000000H, 00000808AH); SetRound(3, 080000000H, 080008000H);
+  SetRound(4, 0, 00000808BH); SetRound(5, 0, 080000001H);
+  SetRound(6, 080000000H, 080008081H); SetRound(7, 080000000H, 000008009H);
+  SetRound(8, 0, 00000008AH); SetRound(9, 0, 000000088H);
+  SetRound(10, 0, 080008009H); SetRound(11, 0, 08000000AH);
+  SetRound(12, 0, 08000808BH); SetRound(13, 080000000H, 00000008BH);
+  SetRound(14, 080000000H, 000008089H); SetRound(15, 080000000H, 000008003H);
+  SetRound(16, 080000000H, 000008002H); SetRound(17, 080000000H, 000000080H);
+  SetRound(18, 0, 00000800AH); SetRound(19, 080000000H, 08000000AH);
+  SetRound(20, 080000000H, 080008081H); SetRound(21, 080000000H, 000008080H);
+  SetRound(22, 0, 080000001H); SetRound(23, 080000000H, 080008008H);
+  SetRotations(0, 0, 1, 62, 28, 27);
+  SetRotations(5, 36, 44, 6, 55, 20);
+  SetRotations(10, 3, 10, 43, 25, 39);
+  SetRotations(15, 41, 45, 15, 21, 8);
+  SetRotations(20, 18, 2, 61, 56, 14)
+END Crypto.Keccak.

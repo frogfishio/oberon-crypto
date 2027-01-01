@@ -1,0 +1,143 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** HMAC (FIPS 198-1, RFC 2104) over any hash of Crypto.Hash: a tag that
+    authenticates a message under a secret key.
+
+        Hmac.Tag(Hash.Sha256, key, message, tag);         (* tag: 32 bytes *)
+        IF Hmac.Verify(Hash.Sha256, key, message, received) THEN ... END
+
+        Hmac.Start(m, Hash.Sha256, key);
+        Hmac.Update(m, header); Hmac.Update(m, body);
+        Hmac.Finish(m, tag)
+
+    A tag is Hash.Size(alg) bytes. Verify takes the same time wherever the
+    tags differ, and accepts a received tag truncated to its first bytes
+    (FIPS 198-1 5; RFC 4231 4.6), never an empty one. Any key length is
+    admitted: a key longer than the block is hashed first, a shorter one
+    padded with zeros. A key shorter than the digest weakens the MAC
+    (RFC 2104 3). Nothing allocates.
+
+    A Mac holds the key, mixed into its two hash states, from Start until
+    Finish, FinishVerify or Wipe, each of which wipes it. Assigning a Mac
+    copies it, key and all: the copy is a second MAC to finish or wipe. *)
+MODULE Crypto.Hmac;
+IMPORT SYSTEM, H := Crypto.Hash, W := Crypto.Words;
+
+TYPE
+  (** An HMAC in progress: the inner state has absorbed K0 XOR ipad and the
+      message so far; the outer state has absorbed K0 XOR opad. *)
+  Mac* = RECORD
+    inner, outer: H.State;
+    alg: INTEGER
+  END;
+
+(** Starts an HMAC over alg keyed with key[at .. at + count - 1]. For layers
+    that hold a key inside a larger array, as Crypto.Hkdf does. *)
+PROCEDURE StartPart*(VAR m: Mac; alg: INTEGER; key: ARRAY OF BYTE; at, count: INTEGER);
+VAR k0, pad: ARRAY H.MaxBlock OF BYTE; t: H.State; block, i: INTEGER;
+BEGIN
+  ASSERT(H.Valid(alg) & (at >= 0) & (count >= 0) & (count <= LEN(key) - at));
+  block := H.BlockSize(alg);
+  (* FIPS 198-1 4 steps 1 to 3: K0 *)
+  IF count > block THEN
+    H.Start(t, alg); H.UpdatePart(t, key, at, count); H.FinishPart(t, k0, 0);
+    FOR i := H.Size(alg) TO block - 1 DO k0[i] := 0 END
+  ELSE
+    FOR i := 0 TO count - 1 DO k0[i] := key[at + i] END;
+    FOR i := count TO block - 1 DO k0[i] := 0 END
+  END;
+  (* steps 4 and 7: K0 XOR ipad, K0 XOR opad *)
+  FOR i := 0 TO block - 1 DO pad[i] := W.Xor(k0[i], 36H) END;
+  H.Start(m.inner, alg); H.UpdatePart(m.inner, pad, 0, block);
+  FOR i := 0 TO block - 1 DO pad[i] := W.Xor(k0[i], 5CH) END;
+  H.Start(m.outer, alg); H.UpdatePart(m.outer, pad, 0, block);
+  SYSTEM.WIPE(k0); SYSTEM.WIPE(pad);
+  m.alg := alg
+END StartPart;
+
+(** Starts an HMAC over alg keyed with key, which may be any length. *)
+PROCEDURE Start*(VAR m: Mac; alg: INTEGER; key: ARRAY OF BYTE);
+BEGIN
+  StartPart(m, alg, key, 0, LEN(key))
+END Start;
+
+(** The tag length of m in bytes, 0 once it has ended. *)
+PROCEDURE Size*(VAR m: Mac): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF m.alg = 0 THEN n := 0 ELSE n := H.Size(m.alg) END
+  RETURN n
+END Size;
+
+(** Absorbs data[at .. at + count - 1]. *)
+PROCEDURE UpdatePart*(VAR m: Mac; data: ARRAY OF BYTE; at, count: INTEGER);
+BEGIN
+  ASSERT(m.alg # 0);
+  H.UpdatePart(m.inner, data, at, count)
+END UpdatePart;
+
+(** Absorbs all of data. *)
+PROCEDURE Update*(VAR m: Mac; data: ARRAY OF BYTE);
+BEGIN
+  UpdatePart(m, data, 0, LEN(data))
+END Update;
+
+(** Overwrites both states with zeros and ends the HMAC. *)
+PROCEDURE Wipe*(VAR m: Mac);
+BEGIN
+  H.Wipe(m.inner); H.Wipe(m.outer); m.alg := 0
+END Wipe;
+
+(** Writes the tag of everything absorbed into tag[at ..], which must hold
+    Size(m) bytes from at, and ends the HMAC. *)
+PROCEDURE FinishPart*(VAR m: Mac; VAR tag: ARRAY OF BYTE; at: INTEGER);
+VAR d: ARRAY H.MaxSize OF BYTE; n: INTEGER;
+BEGIN
+  ASSERT(m.alg # 0);
+  n := H.Size(m.alg);
+  H.FinishPart(m.inner, d, 0);
+  H.UpdatePart(m.outer, d, 0, n); H.FinishPart(m.outer, tag, at);
+  SYSTEM.WIPE(d); Wipe(m)
+END FinishPart;
+
+(** Writes the tag of everything absorbed into tag, which must be exactly
+    Size(m) bytes, and ends the HMAC. *)
+PROCEDURE Finish*(VAR m: Mac; VAR tag: ARRAY OF BYTE);
+BEGIN
+  ASSERT((m.alg # 0) & (LEN(tag) = H.Size(m.alg)));
+  FinishPart(m, tag, 0)
+END Finish;
+
+(** Whether tag is the tag of everything absorbed, or its first LEN(tag)
+    bytes, and ends the HMAC. The comparison takes the same time wherever
+    the tags differ. A tag longer than Size(m), or empty, traps. *)
+PROCEDURE FinishVerify*(VAR m: Mac; tag: ARRAY OF BYTE): BOOLEAN;
+VAR expected: ARRAY H.MaxSize OF BYTE; diff, i: INTEGER;
+BEGIN
+  ASSERT((m.alg # 0) & (LEN(tag) > 0) & (LEN(tag) <= H.Size(m.alg)));
+  FinishPart(m, expected, 0);
+  diff := 0;
+  FOR i := 0 TO LEN(tag) - 1 DO diff := W.Or(diff, W.Xor(expected[i], tag[i])) END;
+  SYSTEM.WIPE(expected)
+  RETURN diff = 0
+END FinishVerify;
+
+(** Writes the HMAC of message under key into tag, exactly Hash.Size(alg)
+    bytes, in one call. *)
+PROCEDURE Tag*(alg: INTEGER; key, message: ARRAY OF BYTE; VAR tag: ARRAY OF BYTE);
+VAR m: Mac;
+BEGIN
+  Start(m, alg, key); Update(m, message); Finish(m, tag)
+END Tag;
+
+(** Whether tag is the HMAC of message under key, or its first LEN(tag)
+    bytes, in one call. *)
+PROCEDURE Verify*(alg: INTEGER; key, message, tag: ARRAY OF BYTE): BOOLEAN;
+VAR m: Mac;
+BEGIN
+  Start(m, alg, key); Update(m, message)
+  RETURN FinishVerify(m, tag)
+END Verify;
+
+END Crypto.Hmac.

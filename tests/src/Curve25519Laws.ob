@@ -1,0 +1,406 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* edwards25519 under Ed25519: what each generated vector checks, and the
+   laws of the field, the scalars and the group.
+
+   Published is held to RFC 8032 section 7.1. The other procedures that take
+   strings are called by Curve25519Vectors with values of the independent
+   model, tests/model/curve25519.capt. Every string is hexadecimal, least
+   significant byte first, except a name and a flag ("1" or "0"). Run checks
+   the laws, on elements, scalars and points made from SHA-512 digests, and
+   that a result may be the variable of any operand. *)
+MODULE Curve25519Laws;
+IMPORT Check, Text, H := Crypto.Hash, F := Crypto.Hazmat.Field25519, S := Crypto.Hazmat.Scalar25519,
+  E := Crypto.Hazmat.Edwards25519;
+
+CONST
+  Zero = "0000000000000000000000000000000000000000000000000000000000000000";
+  One = "0100000000000000000000000000000000000000000000000000000000000000";
+  LessOne = "ecd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010";   (* the order less 1 *)
+  (* y = 4/5, and x not negative: RFC 8032 5.1 *)
+  BasePoint = "5866666666666666666666666666666666666666666666666666666666666666";
+
+(* --- fields, scalars and points from text, and compared with it *)
+
+PROCEDURE LoadField(text: STRING; VAR a: F.Element);
+VAR bytes: ARRAY 32 OF BYTE;
+BEGIN
+  Check.Decode(text, bytes); F.Load(bytes, a)
+END LoadField;
+
+PROCEDURE IsField(a: F.Element; text: STRING): BOOLEAN;
+VAR bytes: ARRAY 32 OF BYTE;
+BEGIN
+  F.Store(a, bytes)
+  RETURN Check.Same(bytes, text)
+END IsField;
+
+PROCEDURE LoadScalar(text: STRING; VAR a: S.Scalar);
+VAR bytes: ARRAY 32 OF BYTE;
+BEGIN
+  Check.Decode(text, bytes); Check.That(S.Decode(bytes, a), "the scalar " + text)
+END LoadScalar;
+
+PROCEDURE IsScalar(a: S.Scalar; text: STRING): BOOLEAN;
+VAR bytes: ARRAY 32 OF BYTE;
+BEGIN
+  S.Store(a, bytes)
+  RETURN Check.Same(bytes, text)
+END IsScalar;
+
+PROCEDURE LoadPoint(text: STRING; VAR p: E.Point);
+VAR bytes: ARRAY 32 OF BYTE;
+BEGIN
+  Check.Decode(text, bytes); Check.That(E.Decode(bytes, p), "the point " + text)
+END LoadPoint;
+
+PROCEDURE IsPoint(p: E.Point; text: STRING): BOOLEAN;
+VAR bytes: ARRAY 32 OF BYTE;
+BEGIN
+  E.Encode(p, bytes)
+  RETURN Check.Same(bytes, text)
+END IsPoint;
+
+(* --- the vectors *)
+
+(* For the elements a and b: a + b, a - b, a b and (a + b)(a - b). The last
+   multiplies results that were never stored, with limbs at their bounds. *)
+PROCEDURE FieldPair*(name, a, b, sum, difference, product, compound: STRING);
+VAR x, y, s, d, r: F.Element;
+BEGIN
+  LoadField(a, x); LoadField(b, y);
+  F.Add(x, y, s); Check.That(IsField(s, sum), name + " sum");
+  F.Subtract(x, y, d); Check.That(IsField(d, difference), name + " difference");
+  F.Multiply(x, y, r); Check.That(IsField(r, product), name + " product");
+  F.Multiply(s, d, r); Check.That(IsField(r, compound), name + " compound");
+  Check.That((F.Equal(x, y) = 1) = (difference = Zero), name + " equality");
+  (* s squared is (x - y) squared + 4 x y *)
+  F.Square(s, s); F.Square(d, d); F.Multiply(x, y, r); F.Add(r, r, r); F.Add(r, r, r); F.Add(d, r, d);
+  Check.That(F.Equal(s, d) = 1, name + " squares")
+END FieldPair;
+
+(* For the encoding a: whether it is canonical, its value, and the value's
+   negative, square and inverse. *)
+PROCEDURE FieldOne*(name, a, canonical, value, negative, square, inverse: STRING);
+VAR bytes: ARRAY 32 OF BYTE; x, r: F.Element;
+BEGIN
+  Check.Decode(a, bytes);
+  Check.That((F.Canonical(bytes) = 1) = (canonical = "1"), name + " canonical");
+  F.Load(bytes, x);
+  Check.That(IsField(x, value), name + " value");
+  F.Negate(x, r); Check.That(IsField(r, negative), name + " negative");
+  F.Square(x, r); Check.That(IsField(r, square), name + " square");
+  F.Invert(x, r); Check.That(IsField(r, inverse), name + " inverse");
+  Check.That((F.IsZero(x) = 1) = (value = Zero), name + " zero");
+  Check.Decode(value, bytes); Check.That(F.IsNegative(x) = bytes[0] MOD 2, name + " sign")
+END FieldOne;
+
+(* Whether u / v has a square root, and the even one, or 0. *)
+PROCEDURE FieldRoot*(name, u, v, found, root: STRING);
+VAR x, y, r: F.Element;
+BEGIN
+  LoadField(u, x); LoadField(v, y); F.Small(7, r);
+  Check.That((F.SquareRootRatio(x, y, r) = 1) = (found = "1"), name + " found");
+  Check.That(IsField(r, root), name + " root")
+END FieldRoot;
+
+(* 32 bytes: whether they are below the order, which decides Decode, and their
+   value modulo it. *)
+PROCEDURE ScalarShort*(name, a, canonical, value: STRING);
+VAR bytes: ARRAY 32 OF BYTE; s: S.Scalar;
+BEGIN
+  Check.Decode(a, bytes);
+  Check.That((S.Canonical(bytes) = 1) = (canonical = "1"), name + " canonical");
+  S.Reduce(bytes, s); Check.That(IsScalar(s, value), name + " value");
+  Check.That(S.Decode(bytes, s) = (canonical = "1"), name + " decode");
+  IF canonical = "1" THEN Check.That(IsScalar(s, a), name + " decoded")
+  ELSE Check.That(IsScalar(s, Zero), name + " refused leaves 0")
+  END
+END ScalarShort;
+
+(* 64 bytes modulo the order. *)
+PROCEDURE ScalarWide*(name, a, value: STRING);
+VAR bytes: ARRAY 64 OF BYTE; s: S.Scalar;
+BEGIN
+  Check.Decode(a, bytes); S.Reduce(bytes, s); Check.That(IsScalar(s, value), name)
+END ScalarWide;
+
+(* a b + c modulo the order. *)
+PROCEDURE ScalarMultiplyAdd*(name, a, b, c, value: STRING);
+VAR x, y, z, r: S.Scalar;
+BEGIN
+  LoadScalar(a, x); LoadScalar(b, y); LoadScalar(c, z);
+  S.MultiplyAdd(x, y, z, r); Check.That(IsScalar(r, value), name)
+END ScalarMultiplyAdd;
+
+(* A point, its double, its negative, 8 times it, and whether it is the
+   identity and whether it has small order. *)
+PROCEDURE PointOne*(name, p, double, negative, eight, identity, small: STRING);
+VAR a, b, r: E.Point;
+BEGIN
+  LoadPoint(p, a);
+  Check.That(IsPoint(a, p), name + " encodes to what it was decoded from");
+  E.Double(a, r); Check.That(IsPoint(r, double), name + " double");
+  E.Add(a, a, b); Check.That((E.Equal(b, r) = 1) & IsPoint(b, double), name + " plus itself");
+  E.Negate(a, r); Check.That(IsPoint(r, negative), name + " negative");
+  E.Add(a, r, b); Check.That((E.IsIdentity(b) = 1) & IsPoint(b, One), name + " less itself");
+  E.Identity(b); E.Add(a, b, b); Check.That((E.Equal(a, b) = 1) & IsPoint(b, p), name + " plus the identity");
+  E.MultiplyByCofactor(a, r); Check.That(IsPoint(r, eight), name + " times 8");
+  Check.That((E.IsIdentity(a) = 1) = (identity = "1"), name + " identity");
+  Check.That((E.IsSmallOrder(a) = 1) = (small = "1"), name + " small order")
+END PointOne;
+
+PROCEDURE PointPair*(name, p, q, sum: STRING);
+VAR a, b, r: E.Point;
+BEGIN
+  LoadPoint(p, a); LoadPoint(q, b);
+  E.Add(a, b, r); Check.That(IsPoint(r, sum), name);
+  Check.That((E.Equal(a, b) = 1) = (p = q), name + " equality")
+END PointPair;
+
+(* An encoding of no point leaves the identity. *)
+PROCEDURE PointRefused*(name, p: STRING);
+VAR bytes: ARRAY 32 OF BYTE; a: E.Point;
+BEGIN
+  Check.Decode(p, bytes); E.Base(a);
+  Check.That(~E.Decode(bytes, a), name + " is accepted");
+  Check.That(E.IsIdentity(a) = 1, name + " leaves the identity")
+END PointRefused;
+
+(* k times the base point, in constant time and by the public procedure. *)
+PROCEDURE BaseProduct*(name, k, value: STRING);
+VAR a: S.Scalar; none: S.Scalar; p: E.Point;
+BEGIN
+  LoadScalar(k, a);
+  E.MultiplyBase(a, p); Check.That(IsPoint(p, value), name);
+  E.Identity(p); E.DoubleMultiplyPublic(none, p, a, p); Check.That(IsPoint(p, value), name + " public")
+END BaseProduct;
+
+(* k p, in constant time and by the public procedure. *)
+PROCEDURE PointProduct*(name, k, p, value: STRING);
+VAR a, none: S.Scalar; q, r: E.Point;
+BEGIN
+  LoadScalar(k, a); LoadPoint(p, q);
+  E.Multiply(a, q, r); Check.That(IsPoint(r, value), name);
+  E.DoubleMultiplyPublic(a, q, none, r); Check.That(IsPoint(r, value), name + " public")
+END PointProduct;
+
+(* a p + b times the base point. *)
+PROCEDURE DoubleProduct*(name, a, p, b, value: STRING);
+VAR x, y: S.Scalar; q, r: E.Point;
+BEGIN
+  LoadScalar(a, x); LoadScalar(b, y); LoadPoint(p, q);
+  E.DoubleMultiplyPublic(x, q, y, r); Check.That(IsPoint(r, value), name)
+END DoubleProduct;
+
+(* RFC 8032 section 7.1, with SHA-512 from Crypto.Hash. The clamped half of
+   the secret's digest gives the public key (5.1.5); and the arithmetic of
+   signing (5.1.6) and verifying (5.1.7) gives the published signature's S,
+   and its R. *)
+PROCEDURE Published*(name, secret, public, message, signature: STRING);
+VAR key: ARRAY 32 OF BYTE; digest, sig, h: ARRAY 64 OF BYTE; text: ARRAY 1024 OF BYTE; n: INTEGER;
+  s, r, k, t: S.Scalar; p, q: E.Point; hash: H.State;
+BEGIN
+  n := Check.Length(message);
+  Check.Decode(message, WINDOW(text, 0, n)); Check.Decode(signature, sig);
+  Check.Decode(secret, key); H.Digest(H.Sha512, key, digest);
+  H.Start(hash, H.Sha512); H.Update(hash, WINDOW(digest, 32, 32)); H.Update(hash, WINDOW(text, 0, n));
+  H.Finish(hash, h); S.Reduce(h, r);
+  digest[0] := digest[0] DIV 8 * 8; digest[31] := digest[31] MOD 64 + 64;
+  S.Reduce(WINDOW(digest, 0, 32), s);
+  E.MultiplyBase(s, p); Check.That(IsPoint(p, public), name + " public key");
+  E.MultiplyBase(r, q); E.Encode(q, key);
+  Check.That(Check.Same(key, Check.Hex(WINDOW(sig, 0, 32))), name + " R");
+  Check.Decode(public, key);
+  H.Start(hash, H.Sha512); H.Update(hash, WINDOW(sig, 0, 32)); H.Update(hash, key); H.Update(hash, WINDOW(text, 0, n));
+  H.Finish(hash, h); S.Reduce(h, k);
+  S.MultiplyAdd(k, s, r, t);
+  Check.That(IsScalar(t, Check.Hex(WINDOW(sig, 32, 32))), name + " S");
+  Check.That(E.Decode(key, p) & S.Decode(WINDOW(sig, 32, 32), t), name + " decodes");
+  E.Negate(p, p); E.DoubleMultiplyPublic(k, p, t, q); E.Encode(q, key);
+  Check.That(Check.Same(key, Check.Hex(WINDOW(sig, 0, 32))), name + " S B - k A")
+END Published;
+
+(* --- the laws *)
+
+(* The 64 sample bytes number n of a kind. *)
+PROCEDURE Sample(kind, n: INTEGER; VAR out: ARRAY OF BYTE);
+VAR seed: ARRAY 2 OF BYTE;
+BEGIN
+  seed[0] := kind; seed[1] := n; H.Digest(H.Sha512, seed, out)
+END Sample;
+
+PROCEDURE SampleField(kind, n: INTEGER; VAR a: F.Element);
+VAR bytes: ARRAY 64 OF BYTE;
+BEGIN
+  Sample(kind, n, bytes); F.Load(WINDOW(bytes, 0, 32), a)
+END SampleField;
+
+PROCEDURE SampleScalar(kind, n: INTEGER; VAR a: S.Scalar);
+VAR bytes: ARRAY 64 OF BYTE;
+BEGIN
+  Sample(kind, n, bytes); S.Reduce(bytes, a)
+END SampleScalar;
+
+PROCEDURE FieldLaws(n: INTEGER);
+VAR a, b, c, x, y, z, one, zero: F.Element; name: STRING;
+BEGIN
+  name := "field laws " + Text.FromInt(n);
+  SampleField(1, n, a); SampleField(2, n, b); SampleField(3, n, c); F.Small(1, one); F.Small(0, zero);
+  F.Add(a, b, x); F.Add(b, a, y); Check.That(F.Equal(x, y) = 1, name + " a + b = b + a");
+  F.Multiply(a, b, x); F.Multiply(b, a, y); Check.That(F.Equal(x, y) = 1, name + " a b = b a");
+  F.Add(a, b, x); F.Add(x, c, x); F.Add(b, c, y); F.Add(a, y, y);
+  Check.That(F.Equal(x, y) = 1, name + " (a + b) + c = a + (b + c)");
+  F.Multiply(a, b, x); F.Multiply(x, c, x); F.Multiply(b, c, y); F.Multiply(a, y, y);
+  Check.That(F.Equal(x, y) = 1, name + " (a b) c = a (b c)");
+  F.Add(b, c, x); F.Multiply(a, x, x); F.Multiply(a, b, y); F.Multiply(a, c, z); F.Add(y, z, y);
+  Check.That(F.Equal(x, y) = 1, name + " a (b + c) = a b + a c");
+  F.Multiply(a, a, x); F.Square(a, y); Check.That(F.Equal(x, y) = 1, name + " square");
+  F.Invert(a, x); F.Multiply(a, x, x); Check.That(F.Equal(x, one) = 1, name + " a / a = 1");
+  F.Subtract(a, a, x); Check.That((F.IsZero(x) = 1) & (F.Equal(x, zero) = 1), name + " a - a = 0");
+  F.Negate(a, x); F.Add(a, x, y); Check.That(F.IsZero(y) = 1, name + " a + -a = 0");
+  Check.That(F.IsNegative(a) + F.IsNegative(x) = 1, name + " one of a and -a is negative");
+  (* a root of a^2 b / b is a or -a *)
+  F.Square(a, x); F.Multiply(x, b, x);
+  Check.That(F.SquareRootRatio(x, b, y) = 1, name + " root");
+  F.Negate(y, z); Check.That((F.Equal(y, a) = 1) # (F.Equal(z, a) = 1), name + " root of a^2");
+  F.Select(1, a, b, x); F.Select(0, a, b, y);
+  Check.That((F.Equal(x, a) = 1) & (F.Equal(y, b) = 1), name + " select");
+  F.Swap(0, x, y); Check.That((F.Equal(x, a) = 1) & (F.Equal(y, b) = 1), name + " swap 0");
+  F.Swap(1, x, y); Check.That((F.Equal(x, b) = 1) & (F.Equal(y, a) = 1), name + " swap 1");
+  F.Wipe(x); Check.That(F.IsZero(x) = 1, name + " wipe")
+END FieldLaws;
+
+(* Each result in the variable of each operand. *)
+PROCEDURE FieldAliases;
+VAR a, b, x, y: F.Element; found: INTEGER;
+BEGIN
+  SampleField(4, 0, a); SampleField(4, 1, b);
+  F.Add(a, b, y);
+  x := a; F.Add(x, b, x); Check.That(F.Equal(x, y) = 1, "field a := a + b");
+  x := b; F.Add(a, x, x); Check.That(F.Equal(x, y) = 1, "field b := a + b");
+  F.Subtract(a, b, y);
+  x := a; F.Subtract(x, b, x); Check.That(F.Equal(x, y) = 1, "field a := a - b");
+  x := b; F.Subtract(a, x, x); Check.That(F.Equal(x, y) = 1, "field b := a - b");
+  F.Multiply(a, b, y);
+  x := a; F.Multiply(x, b, x); Check.That(F.Equal(x, y) = 1, "field a := a b");
+  x := b; F.Multiply(a, x, x); Check.That(F.Equal(x, y) = 1, "field b := a b");
+  F.Add(a, a, y); x := a; F.Add(x, x, x); Check.That(F.Equal(x, y) = 1, "field a := a + a");
+  x := a; F.Subtract(x, x, x); Check.That(F.IsZero(x) = 1, "field a := a - a");
+  F.Square(a, y);
+  x := a; F.Multiply(x, x, x); Check.That(F.Equal(x, y) = 1, "field a := a a");
+  x := a; F.Square(x, x); Check.That(F.Equal(x, y) = 1, "field a := a squared");
+  F.Negate(a, y); x := a; F.Negate(x, x); Check.That(F.Equal(x, y) = 1, "field a := -a");
+  F.Invert(a, y); x := a; F.Invert(x, x); Check.That(F.Equal(x, y) = 1, "field a := 1 / a");
+  x := a; F.Select(0, x, b, x); Check.That(F.Equal(x, b) = 1, "field a := select a, b");
+  x := b; F.Select(1, a, x, x); Check.That(F.Equal(x, a) = 1, "field b := select a, b");
+  x := a; F.Swap(1, x, x); Check.That(F.Equal(x, a) = 1, "field swap a, a");
+  F.Square(a, a); F.Multiply(a, b, a); found := F.SquareRootRatio(a, b, y);
+  x := a; Check.That((found = 1) & (F.SquareRootRatio(x, b, x) = 1) & (F.Equal(x, y) = 1), "field u := root u / v");
+  x := b; Check.That((F.SquareRootRatio(a, x, x) = 1) & (F.Equal(x, y) = 1), "field v := root u / v");
+  (* the root of 1 that is not negative is -1, as p - 1 is even *)
+  F.Small(1, y); F.Negate(y, y); x := a; Check.That((F.SquareRootRatio(x, x, x) = 1) & (F.Equal(x, y) = 1), "field u := root u / u")
+END FieldAliases;
+
+PROCEDURE SameScalar(a, b: S.Scalar): BOOLEAN;
+VAR x, y: ARRAY 32 OF BYTE;
+BEGIN
+  S.Store(a, x); S.Store(b, y)
+  RETURN Check.Hex(x) = Check.Hex(y)
+END SameScalar;
+
+PROCEDURE ScalarLaws(n: INTEGER);
+VAR a, b, c, x, y, z, one, zero: S.Scalar; wide: ARRAY 64 OF BYTE; i: INTEGER; name: STRING;
+BEGIN
+  name := "scalar laws " + Text.FromInt(n);
+  SampleScalar(5, n, a); SampleScalar(6, n, b); SampleScalar(7, n, c); LoadScalar(One, one);
+  S.MultiplyAdd(a, b, c, x); S.MultiplyAdd(b, a, c, y); Check.That(SameScalar(x, y), name + " a b + c = b a + c");
+  (* a (b + c) = a b + a c *)
+  S.MultiplyAdd(b, one, c, x); S.MultiplyAdd(a, x, zero, x);
+  S.MultiplyAdd(a, c, zero, y); S.MultiplyAdd(a, b, y, y);
+  Check.That(SameScalar(x, y), name + " a (b + c) = a b + a c");
+  S.MultiplyAdd(a, b, zero, x); S.MultiplyAdd(x, c, zero, x); S.MultiplyAdd(b, c, zero, y); S.MultiplyAdd(a, y, zero, y);
+  Check.That(SameScalar(x, y), name + " (a b) c = a (b c)");
+  (* the number low + 2^256 high, by its halves *)
+  Sample(8, n, wide); S.Reduce(wide, x);
+  S.Reduce(WINDOW(wide, 0, 32), y); S.Reduce(WINDOW(wide, 32, 32), z);
+  FOR i := 0 TO 63 DO wide[i] := 0 END; wide[32] := 1; S.Reduce(wide, c);
+  S.MultiplyAdd(z, c, y, y); Check.That(SameScalar(x, y), name + " halves");
+  S.MultiplyAdd(a, b, a, y);
+  x := a; S.MultiplyAdd(x, b, x, x); Check.That(SameScalar(x, y), name + " a := a b + a");
+  x := b; S.MultiplyAdd(a, x, a, x); Check.That(SameScalar(x, y), name + " b := a b + a");
+  S.MultiplyAdd(a, a, a, y); x := a; S.MultiplyAdd(x, x, x, x); Check.That(SameScalar(x, y), name + " a := a a + a");
+  S.Wipe(x); Check.That(IsScalar(x, Zero), name + " wipe")
+END ScalarLaws;
+
+(* The point of the first y of 16 that has one: seldom a multiple of the base
+   point. *)
+PROCEDURE SamplePoint(kind, n: INTEGER; VAR p: E.Point);
+VAR bytes: ARRAY 64 OF BYTE; i: INTEGER; found: BOOLEAN;
+BEGIN
+  i := 0; found := FALSE;
+  WHILE ~found & (i < 16) DO
+    Sample(kind, n + 16 * i, bytes); found := E.Decode(WINDOW(bytes, 0, 32), p); INC(i)
+  END;
+  Check.That(found, "a sample point")
+END SamplePoint;
+
+PROCEDURE PointLaws(n: INTEGER);
+VAR p, q, r, x, y, base: E.Point; a, b, c, one, zero, last: S.Scalar; bytes: ARRAY 32 OF BYTE; name: STRING;
+BEGIN
+  name := "point laws " + Text.FromInt(n);
+  SamplePoint(9, n, p); SamplePoint(10, n, q); SamplePoint(11, n, r); E.Base(base);
+  SampleScalar(12, n, a); SampleScalar(13, n, b); LoadScalar(One, one);
+  E.Add(p, q, x); E.Add(q, p, y); Check.That(E.Equal(x, y) = 1, name + " p + q = q + p");
+  E.Add(x, r, x); E.Add(q, r, y); E.Add(p, y, y); Check.That(E.Equal(x, y) = 1, name + " (p + q) + r = p + (q + r)");
+  E.Encode(x, bytes); Check.That(E.Decode(bytes, y) & (E.Equal(x, y) = 1), name + " decode(encode(p)) = p");
+  Check.That(E.Equal(p, q) = 0, name + " p # q");
+  E.Negate(p, y); Check.That(E.Equal(p, y) = 0, name + " p # -p");
+  (* a (b B) = (a b) B, and a B + b B = (a + b) B: the order is L *)
+  E.MultiplyBase(b, x); E.Multiply(a, x, x); S.MultiplyAdd(a, b, zero, c); E.MultiplyBase(c, y);
+  Check.That(E.Equal(x, y) = 1, name + " a (b B) = (a b) B");
+  E.MultiplyBase(a, x); E.MultiplyBase(b, y); E.Add(x, y, x); S.MultiplyAdd(a, one, b, c); E.MultiplyBase(c, y);
+  Check.That(E.Equal(x, y) = 1, name + " a B + b B = (a + b) B");
+  E.Multiply(a, base, x); E.MultiplyBase(a, y); Check.That(E.Equal(x, y) = 1, name + " base");
+  (* the two routes, on a point with a part of small order *)
+  E.Multiply(a, p, x); E.DoubleMultiplyPublic(a, p, zero, y);
+  Check.That(E.Equal(x, y) = 1, name + " constant time and public agree");
+  E.MultiplyBase(b, y); E.Add(x, y, x); E.DoubleMultiplyPublic(a, p, b, y);
+  Check.That(E.Equal(x, y) = 1, name + " a p + b B");
+  (* L times a multiple of the base point, and L - 1 times it *)
+  Check.Decode(LessOne, bytes); Check.That(S.Decode(bytes, last), name + " L - 1");
+  E.MultiplyByCofactor(p, q); E.Multiply(last, q, x); E.Negate(q, y);
+  Check.That(E.Equal(x, y) = 1, name + " (L - 1) p = -p");
+  E.Add(x, q, x); Check.That(E.IsIdentity(x) = 1, name + " L p = 0")
+END PointLaws;
+
+PROCEDURE PointAliases;
+VAR p, q, x, y: E.Point; a, b: S.Scalar;
+BEGIN
+  SamplePoint(14, 0, p); SamplePoint(14, 1, q); SampleScalar(15, 0, a); SampleScalar(15, 1, b);
+  E.Add(p, q, y);
+  x := p; E.Add(x, q, x); Check.That(E.Equal(x, y) = 1, "point p := p + q");
+  x := q; E.Add(p, x, x); Check.That(E.Equal(x, y) = 1, "point q := p + q");
+  E.Double(p, y);
+  x := p; E.Add(x, x, x); Check.That(E.Equal(x, y) = 1, "point p := p + p");
+  x := p; E.Double(x, x); Check.That(E.Equal(x, y) = 1, "point p := 2 p");
+  E.Negate(p, y); x := p; E.Negate(x, x); Check.That(E.Equal(x, y) = 1, "point p := -p");
+  E.Add(x, p, x); Check.That(E.IsIdentity(x) = 1, "point -p + p");
+  E.MultiplyByCofactor(p, y); x := p; E.MultiplyByCofactor(x, x); Check.That(E.Equal(x, y) = 1, "point p := 8 p");
+  E.Multiply(a, p, y); x := p; E.Multiply(a, x, x); Check.That(E.Equal(x, y) = 1, "point p := a p");
+  E.DoubleMultiplyPublic(a, p, b, y); x := p; E.DoubleMultiplyPublic(a, x, b, x);
+  Check.That(E.Equal(x, y) = 1, "point p := a p + b B")
+END PointAliases;
+
+PROCEDURE Run*;
+VAR n: INTEGER; b: E.Point;
+BEGIN
+  E.Base(b); Check.That(IsPoint(b, BasePoint), "the base point, RFC 8032 5.1");
+  E.Identity(b); Check.That(IsPoint(b, One) & (E.IsIdentity(b) = 1), "the identity");
+  FieldAliases; PointAliases;
+  FOR n := 0 TO 15 DO FieldLaws(n); ScalarLaws(n) END;
+  FOR n := 0 TO 3 DO PointLaws(n) END
+END Run;
+
+END Curve25519Laws.

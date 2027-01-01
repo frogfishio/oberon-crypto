@@ -1,0 +1,125 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** KMAC128 and KMAC256, and their XOF forms (SP 800-185 section 4): a MAC
+    built on cSHAKE, keyed with a secret of any length, customized with a
+    public string, with a tag of any length.
+
+        Kmac.Tag(Kmac.Kmac256, key, customization, message, tag);
+        ok := Kmac.Verify(Kmac.Kmac256, key, customization, message, tag)
+
+        Kmac.Start(m, Kmac.Kmac128, key, Check.Empty);
+        Kmac.Update(m, header); Kmac.Update(m, body);
+        Kmac.Finish(m, tag)              (* the tag's length is part of the input *)
+
+    The tag's length L is part of what is authenticated, so a 16-byte and a
+    32-byte tag of one message are unrelated. FinishXof encodes 0 instead
+    and gives a stream of secret bytes, for use as a key derivation.
+    SP 800-185 8.4.1 asks for a key at least as long as the strength: 16
+    bytes for KMAC128, 32 for KMAC256. Nothing allocates. A Mac holds the
+    key in its state from Start until Finish, FinishXof or Wipe, each of
+    which wipes it. *)
+MODULE Crypto.Kmac;
+IMPORT SYSTEM, Keccak := Crypto.Keccak, Shake := Crypto.Shake, W := Crypto.Words;
+
+CONST
+  Kmac128* = 128;
+  Kmac256* = 256;
+
+TYPE
+  (** A KMAC in progress. *)
+  Mac* = RECORD
+    sponge: Keccak.Sponge;
+    started: BOOLEAN
+  END;
+
+VAR
+  Name: ARRAY 4 OF BYTE;          (* "KMAC", SP 800-185 4.3 *)  (* LIMITS.md#kmac *)
+
+(** Starts KMAC128 or KMAC256 keyed with key, customized with S (empty for
+    none). The key may be any length. *)
+PROCEDURE Start*(VAR m: Mac; width: INTEGER; key, customization: ARRAY OF BYTE);
+BEGIN
+  ASSERT((width = Kmac128) OR (width = Kmac256));
+  Keccak.Start(m.sponge, Keccak.Width - width DIV 4);
+  Keccak.AbsorbBytepadStart(m.sponge);
+  Keccak.AbsorbEncodedString(m.sponge, Name);
+  Keccak.AbsorbEncodedString(m.sponge, customization);
+  Keccak.FillBlock(m.sponge);
+  Keccak.AbsorbBytepadStart(m.sponge);
+  Keccak.AbsorbEncodedString(m.sponge, key);
+  Keccak.FillBlock(m.sponge);
+  m.started := TRUE
+END Start;
+
+(** Absorbs all of data. *)
+PROCEDURE Update*(VAR m: Mac; data: ARRAY OF BYTE);
+BEGIN
+  ASSERT(m.started);
+  Keccak.Absorb(m.sponge, data)
+END Update;
+
+(** Overwrites the state with zeros and ends the KMAC. *)
+PROCEDURE Wipe*(VAR m: Mac);
+BEGIN
+  Keccak.Wipe(m.sponge); m.started := FALSE
+END Wipe;
+
+(** Fills all of tag with the tag of everything absorbed, LEN(tag) bytes
+    long, and ends the KMAC. A tag may be any length; SP 800-185 8.4.2 asks
+    for at least 4 bytes, and 32 suits most uses. *)
+PROCEDURE Finish*(VAR m: Mac; VAR tag: ARRAY OF BYTE);
+BEGIN
+  ASSERT(m.started);
+  Keccak.AbsorbRightEncoded(m.sponge, W.Shl64(LEN(tag), 3));
+  Keccak.Pad(m.sponge, 04H); Keccak.Squeeze(m.sponge, tag);
+  Wipe(m)
+END Finish;
+
+(** Ends the KMAC as KMACXOF and moves it into stream, which gives as many
+    secret bytes as Shake.Squeeze asks of it. Wipe the stream when done. *)
+PROCEDURE FinishXof*(VAR m: Mac; VAR stream: Shake.Xof);
+BEGIN
+  ASSERT(m.started);
+  Keccak.AbsorbRightEncoded(m.sponge, 0);
+  Shake.Adopt(stream, m.sponge, 04H);
+  Wipe(m)
+END FinishXof;
+
+(** Whether tag is the tag of everything absorbed, and ends the KMAC. The
+    comparison takes the same time wherever the tags differ. An empty tag
+    traps: it would prove nothing. *)
+PROCEDURE FinishVerify*(VAR m: Mac; tag: ARRAY OF BYTE): BOOLEAN;
+VAR expected: ARRAY 1 OF BYTE; x: Shake.Xof; i, diff: INTEGER;
+BEGIN
+  (* The expected tag is squeezed a byte at a time, so a tag of any length
+     is checked without a buffer of its length. *)
+  ASSERT(m.started & (LEN(tag) > 0));
+  Keccak.AbsorbRightEncoded(m.sponge, W.Shl64(LEN(tag), 3));
+  Shake.Adopt(x, m.sponge, 04H); Wipe(m);
+  diff := 0;
+  FOR i := 0 TO LEN(tag) - 1 DO
+    Shake.Squeeze(x, expected); diff := W.Or(diff, W.Xor(expected[0], tag[i]))
+  END;
+  Shake.Wipe(x); SYSTEM.WIPE(expected)
+  RETURN diff = 0
+END FinishVerify;
+
+(** Fills all of tag with the KMAC of message, in one call. *)
+PROCEDURE Tag*(width: INTEGER; key, customization, message: ARRAY OF BYTE; VAR tag: ARRAY OF BYTE);
+VAR m: Mac;
+BEGIN
+  Start(m, width, key, customization); Update(m, message); Finish(m, tag)
+END Tag;
+
+(** Whether tag is the KMAC of message, in one call. *)
+PROCEDURE Verify*(width: INTEGER; key, customization, message, tag: ARRAY OF BYTE): BOOLEAN;
+VAR m: Mac;
+BEGIN
+  Start(m, width, key, customization); Update(m, message)
+  RETURN FinishVerify(m, tag)
+END Verify;
+
+BEGIN
+  Name[0] := ORD("K"); Name[1] := ORD("M"); Name[2] := ORD("A"); Name[3] := ORD("C")
+END Crypto.Kmac.

@@ -1,0 +1,144 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** The BLAKE2b and BLAKE2s compression functions (RFC 7693 3.1, 3.2) and
+    their initial chaining values.
+
+    Applications hash with Crypto.Hash, which runs both. This module is the
+    layer below it. The chaining value is kept as bytes, little-endian
+    words, so the state that holds it can be wiped. BLAKE2b works on 64-bit
+    words and 128-byte blocks with 12 rounds, BLAKE2s on 32-bit words and
+    64-byte blocks with 10. The byte counter and the final flag are public:
+    they count message bytes, never read their values. *)
+MODULE Crypto.Blake2;
+IMPORT W := Crypto.Words, B := Crypto.Bytes;
+
+CONST
+  (** Largest digest and key, in bytes (RFC 7693 2.1). LIMITS.md#blake2 *)
+  MaxSize2b* = 64; MaxSize2s* = 32;
+  (** Block lengths in bytes (RFC 7693 2.1). *)
+  Block2b* = 128; Block2s* = 64;  (* LIMITS.md#blake2 *)
+
+VAR
+  iv2b: ARRAY 8 OF INTEGER;  (* LIMITS.md#blake2 *)
+  iv2s: ARRAY 8 OF INTEGER;  (* LIMITS.md#blake2 *)
+  sigma: ARRAY 10, 16 OF INTEGER;  (* LIMITS.md#blake2 *)
+
+(** Loads BLAKE2b's initial chaining value for a size-byte digest and a
+    keyLength-byte key into chain[0 .. 63] (RFC 7693 2.5: the parameter
+    block with salt and personalization zero, fanout and depth 1). LIMITS.md#blake2 *)
+PROCEDURE Start2b*(VAR chain: ARRAY OF BYTE; size, keyLength: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT((size >= 1) & (size <= MaxSize2b) & (keyLength >= 0) & (keyLength <= MaxSize2b));
+  B.StoreLe64(W.Xor(iv2b[0], W.Or(W.Or(01010000H, LSL(keyLength, 8)), size)), chain, 0);
+  FOR i := 1 TO 7 DO B.StoreLe64(iv2b[i], chain, 8 * i) END
+END Start2b;
+
+(** Loads BLAKE2s's initial chaining value for a size-byte digest and a
+    keyLength-byte key into chain[0 .. 31]. LIMITS.md#blake2 *)
+PROCEDURE Start2s*(VAR chain: ARRAY OF BYTE; size, keyLength: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT((size >= 1) & (size <= MaxSize2s) & (keyLength >= 0) & (keyLength <= MaxSize2s));
+  B.StoreLe32(W.Xor(iv2s[0], W.Or(W.Or(01010000H, LSL(keyLength, 8)), size)), chain, 0);
+  FOR i := 1 TO 7 DO B.StoreLe32(iv2s[i], chain, 4 * i) END
+END Start2s;
+
+PROCEDURE Mix2b(VAR v: ARRAY OF INTEGER; a, b, c, d, x, y: INTEGER);
+BEGIN
+  v[a] := W.Add64(W.Add64(v[a], v[b]), x); v[d] := W.Ror64(W.Xor(v[d], v[a]), 32);
+  v[c] := W.Add64(v[c], v[d]); v[b] := W.Ror64(W.Xor(v[b], v[c]), 24);
+  v[a] := W.Add64(W.Add64(v[a], v[b]), y); v[d] := W.Ror64(W.Xor(v[d], v[a]), 16);
+  v[c] := W.Add64(v[c], v[d]); v[b] := W.Ror64(W.Xor(v[b], v[c]), 63)
+END Mix2b;
+
+PROCEDURE Mix2s(VAR v: ARRAY OF INTEGER; a, b, c, d, x, y: INTEGER);
+BEGIN
+  v[a] := W.Add32(W.Add32(v[a], v[b]), x); v[d] := W.Ror32(W.Xor(v[d], v[a]), 16);
+  v[c] := W.Add32(v[c], v[d]); v[b] := W.Ror32(W.Xor(v[b], v[c]), 12);
+  v[a] := W.Add32(W.Add32(v[a], v[b]), y); v[d] := W.Ror32(W.Xor(v[d], v[a]), 8);
+  v[c] := W.Add32(v[c], v[d]); v[b] := W.Ror32(W.Xor(v[b], v[c]), 7)
+END Mix2s;
+
+(** BLAKE2b's F: folds the 128-byte block at block[at ..] into chain. The
+    byte counter is low + 2^64 * high, counting this block; last marks the
+    final block. LIMITS.md#blake2 *)
+PROCEDURE Compress2b*(VAR chain: ARRAY OF BYTE; block: ARRAY OF BYTE; at, low, high: INTEGER; last: BOOLEAN);
+VAR m, v: ARRAY 16 OF INTEGER; i, r: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO m[i] := B.LoadLe64(block, at + 8 * i) END;
+  FOR i := 0 TO 7 DO v[i] := B.LoadLe64(chain, 8 * i); v[i + 8] := iv2b[i] END;
+  v[12] := W.Xor(v[12], low); v[13] := W.Xor(v[13], high);
+  IF last THEN v[14] := W.Not64(v[14]) END;
+  FOR r := 0 TO 11 DO
+    Mix2b(v, 0, 4, 8, 12, m[sigma[r MOD 10, 0]], m[sigma[r MOD 10, 1]]);
+    Mix2b(v, 1, 5, 9, 13, m[sigma[r MOD 10, 2]], m[sigma[r MOD 10, 3]]);
+    Mix2b(v, 2, 6, 10, 14, m[sigma[r MOD 10, 4]], m[sigma[r MOD 10, 5]]);
+    Mix2b(v, 3, 7, 11, 15, m[sigma[r MOD 10, 6]], m[sigma[r MOD 10, 7]]);
+    Mix2b(v, 0, 5, 10, 15, m[sigma[r MOD 10, 8]], m[sigma[r MOD 10, 9]]);
+    Mix2b(v, 1, 6, 11, 12, m[sigma[r MOD 10, 10]], m[sigma[r MOD 10, 11]]);
+    Mix2b(v, 2, 7, 8, 13, m[sigma[r MOD 10, 12]], m[sigma[r MOD 10, 13]]);
+    Mix2b(v, 3, 4, 9, 14, m[sigma[r MOD 10, 14]], m[sigma[r MOD 10, 15]])
+  END;
+  FOR i := 0 TO 7 DO
+    B.StoreLe64(W.Xor(W.Xor(B.LoadLe64(chain, 8 * i), v[i]), v[i + 8]), chain, 8 * i)
+  END
+END Compress2b;
+
+(** BLAKE2s's F: folds the 64-byte block at block[at ..] into chain. The
+    byte counter is the 64-bit word count, counting this block. LIMITS.md#blake2 *)
+PROCEDURE Compress2s*(VAR chain: ARRAY OF BYTE; block: ARRAY OF BYTE; at, count: INTEGER; last: BOOLEAN);
+VAR m, v: ARRAY 16 OF INTEGER; i, r: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO m[i] := B.LoadLe32(block, at + 4 * i) END;
+  FOR i := 0 TO 7 DO v[i] := B.LoadLe32(chain, 4 * i); v[i + 8] := iv2s[i] END;
+  v[12] := W.Xor(v[12], W.And(count, W.Max32)); v[13] := W.Xor(v[13], W.Shr64(count, 32));
+  IF last THEN v[14] := W.Not32(v[14]) END;
+  FOR r := 0 TO 9 DO
+    Mix2s(v, 0, 4, 8, 12, m[sigma[r, 0]], m[sigma[r, 1]]);
+    Mix2s(v, 1, 5, 9, 13, m[sigma[r, 2]], m[sigma[r, 3]]);
+    Mix2s(v, 2, 6, 10, 14, m[sigma[r, 4]], m[sigma[r, 5]]);
+    Mix2s(v, 3, 7, 11, 15, m[sigma[r, 6]], m[sigma[r, 7]]);
+    Mix2s(v, 0, 5, 10, 15, m[sigma[r, 8]], m[sigma[r, 9]]);
+    Mix2s(v, 1, 6, 11, 12, m[sigma[r, 10]], m[sigma[r, 11]]);
+    Mix2s(v, 2, 7, 8, 13, m[sigma[r, 12]], m[sigma[r, 13]]);
+    Mix2s(v, 3, 4, 9, 14, m[sigma[r, 14]], m[sigma[r, 15]])
+  END;
+  FOR i := 0 TO 7 DO
+    B.StoreLe32(W.Xor(W.Xor(B.LoadLe32(chain, 4 * i), v[i]), v[i + 8]), chain, 4 * i)
+  END
+END Compress2s;
+
+PROCEDURE Row(r, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p: INTEGER);
+BEGIN
+  sigma[r, 0] := a; sigma[r, 1] := b; sigma[r, 2] := c; sigma[r, 3] := d;
+  sigma[r, 4] := e; sigma[r, 5] := f; sigma[r, 6] := g; sigma[r, 7] := h;
+  sigma[r, 8] := i; sigma[r, 9] := j; sigma[r, 10] := k; sigma[r, 11] := l;
+  sigma[r, 12] := m; sigma[r, 13] := n; sigma[r, 14] := o; sigma[r, 15] := p
+END Row;
+
+PROCEDURE SetIv(i, high, low: INTEGER);
+BEGIN
+  iv2b[i] := W.Or(LSL(high, 32), low); iv2s[i] := high
+END SetIv;
+
+BEGIN
+  (* RFC 7693 2.6: SHA-512's and SHA-256's initial values (the 32-bit IV is
+     the high half of each 64-bit word). *)
+  SetIv(0, 06A09E667H, 0F3BCC908H); SetIv(1, 0BB67AE85H, 084CAA73BH);
+  SetIv(2, 03C6EF372H, 0FE94F82BH); SetIv(3, 0A54FF53AH, 05F1D36F1H);
+  SetIv(4, 0510E527FH, 0ADE682D1H); SetIv(5, 09B05688CH, 02B3E6C1FH);
+  SetIv(6, 01F83D9ABH, 0FB41BD6BH); SetIv(7, 05BE0CD19H, 0137E2179H);
+  (* RFC 7693 2.7: the message schedule. *)
+  Row(0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+  Row(1, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
+  Row(2, 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4);
+  Row(3, 7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8);
+  Row(4, 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13);
+  Row(5, 2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9);
+  Row(6, 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11);
+  Row(7, 13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10);
+  Row(8, 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5);
+  Row(9, 10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0)
+END Crypto.Blake2.

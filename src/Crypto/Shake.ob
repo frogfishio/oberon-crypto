@@ -1,0 +1,111 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** SHAKE128 and SHAKE256 (FIPS 202), and cSHAKE128 and cSHAKE256
+    (SP 800-185 section 3): hash functions whose output is as long as
+    the caller asks.
+
+        Shake.Digest(Shake.Shake256, message, out)    (* fills all of out *)
+
+        Shake.StartCustom(x, Shake.Shake128, name, customization);
+        Shake.Absorb(x, header); Shake.Absorb(x, body);
+        Shake.Squeeze(x, first); Shake.Squeeze(x, more);
+        Shake.Wipe(x)
+
+    An Xof absorbs, then squeezes: the first Squeeze ends absorbing, and
+    absorbing after it traps. Squeezing 10 bytes and then 20 gives the same
+    30 bytes as squeezing 30. Nothing allocates. An Xof that absorbed a
+    secret holds it in its state: Wipe it when done. Assigning an Xof
+    copies it, and the copy continues alone. *)
+MODULE Crypto.Shake;
+IMPORT Keccak := Crypto.Keccak;
+
+CONST
+  (** The two widths. A width names the security strength in bits. *)
+  Shake128* = 128;
+  Shake256* = 256;
+
+TYPE
+  (** A SHAKE or cSHAKE computation. *)
+  Xof* = RECORD
+    sponge: Keccak.Sponge;
+    domain: INTEGER;
+    started, squeezing: BOOLEAN
+  END;
+
+(* The rate of a width in bytes: 168 for 128, 136 for 256. *)
+PROCEDURE RateOf(width: INTEGER): INTEGER;
+BEGIN
+  ASSERT((width = Shake128) OR (width = Shake256))
+  RETURN Keccak.Width - width DIV 4
+END RateOf;
+
+(** Starts SHAKE128 or SHAKE256. *)
+PROCEDURE Start*(VAR x: Xof; width: INTEGER);
+BEGIN
+  Keccak.Start(x.sponge, RateOf(width));
+  x.domain := 1FH; x.started := TRUE; x.squeezing := FALSE
+END Start;
+
+(** Starts cSHAKE128 or cSHAKE256 with function name N and customization
+    S (SP 800-185 3.3). Both are public. When both are empty, cSHAKE is
+    SHAKE, as the standard defines it. *)
+PROCEDURE StartCustom*(VAR x: Xof; width: INTEGER; name, customization: ARRAY OF BYTE);
+BEGIN
+  Start(x, width);
+  IF (LEN(name) # 0) OR (LEN(customization) # 0) THEN
+    Keccak.AbsorbBytepadStart(x.sponge);
+    Keccak.AbsorbEncodedString(x.sponge, name);
+    Keccak.AbsorbEncodedString(x.sponge, customization);
+    Keccak.FillBlock(x.sponge);
+    x.domain := 04H
+  END
+END StartCustom;
+
+(** Absorbs all of data. Traps after the first Squeeze. *)
+PROCEDURE Absorb*(VAR x: Xof; data: ARRAY OF BYTE);
+BEGIN
+  ASSERT(x.started & ~x.squeezing);
+  Keccak.Absorb(x.sponge, data)
+END Absorb;
+
+(** Fills all of out with the next output bytes. *)
+PROCEDURE Squeeze*(VAR x: Xof; VAR out: ARRAY OF BYTE);
+BEGIN
+  ASSERT(x.started);
+  IF ~x.squeezing THEN Keccak.Pad(x.sponge, x.domain); x.squeezing := TRUE END;
+  Keccak.Squeeze(x.sponge, out)
+END Squeeze;
+
+(** Overwrites the state with zeros and ends the computation. Using the Xof
+    again traps until it is started. *)
+PROCEDURE Wipe*(VAR x: Xof);
+BEGIN
+  Keccak.Wipe(x.sponge); x.domain := 0; x.started := FALSE; x.squeezing := FALSE
+END Wipe;
+
+(** Fills all of out with SHAKE128 or SHAKE256 of data. *)
+PROCEDURE Digest*(width: INTEGER; data: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+VAR x: Xof;
+BEGIN
+  Start(x, width); Absorb(x, data); Squeeze(x, out); Wipe(x)
+END Digest;
+
+(** Fills all of out with cSHAKE128 or cSHAKE256 of data. *)
+PROCEDURE DigestCustom*(width: INTEGER; name, customization, data: ARRAY OF BYTE;
+  VAR out: ARRAY OF BYTE);
+VAR x: Xof;
+BEGIN
+  StartCustom(x, width, name, customization); Absorb(x, data); Squeeze(x, out); Wipe(x)
+END DigestCustom;
+
+(** Moves a sponge the caller has prepared into x, which squeezes from it
+    with the given domain bits. For Crypto.Kmac's KMACXOF. The sponge is
+    wiped. *)
+PROCEDURE Adopt*(VAR x: Xof; VAR sponge: Keccak.Sponge; domain: INTEGER);
+BEGIN
+  x.sponge := sponge; Keccak.Wipe(sponge);
+  x.domain := domain; x.started := TRUE; x.squeezing := FALSE
+END Adopt;
+
+END Crypto.Shake.

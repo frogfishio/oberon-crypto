@@ -1,0 +1,45 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+IMPORT SYSTEM, C := IO.Console, Text, Aead := Crypto.Aead;
+
+CONST
+  Message = "attack at dawn"::bytes;
+  Header = "to: hq"::bytes;
+
+PROCEDURE main(): INTEGER;
+VAR secret: ARRAY 32 OF BYTE; iv: ARRAY 12 OF BYTE;
+  key: Aead.Key; sealer: Aead.Sealer; opener: Aead.Opener;
+  record: ARRAY 14 + Aead.Overhead OF BYTE; payload: ARRAY 14 OF BYTE;
+  i, sent, status: INTEGER;
+BEGIN
+  (* In a program, the secret comes from a key exchange or a KDF. *)
+  FOR i := 0 TO 31 DO secret[i] := i END;
+  FOR i := 0 TO 11 DO iv[i] := 0 END;
+
+  Aead.SetKey(key, Aead.ChaCha20Poly1305, secret);
+  Aead.StartSealing(sealer, key, iv);              (* the key moves in *)
+  Aead.Seal(sealer, Message, Header, record);
+  Aead.EndSealing(sealer);
+  status := C.PrintLine("sealed " + Text.FromInt(LEN(record)) + " bytes");
+
+  Aead.SetKey(key, Aead.ChaCha20Poly1305, secret);
+  Aead.StartOpening(opener, key, iv);
+  record[0] := (record[0] + 1) MOD 256;            (* a changed byte *)
+  IF ~Aead.Open(opener, record, Header, payload) THEN
+    status := C.PrintLine("refused a changed record")
+  END;
+  record[0] := (record[0] + 255) MOD 256;          (* changed back *)
+  IF Aead.Open(opener, record, Header, payload) THEN
+    status := C.Print("opened: ");
+    status := C.WriteSome(C.Stdout, payload, 0, LEN(payload), sent);
+    status := C.PrintLine("")
+  ELSE
+    status := C.PrintLine("could not open the record")
+  END;
+  Aead.EndOpening(opener);
+  SYSTEM.WIPE(secret)                              (* SetKey copied it *)
+  RETURN 0
+END main;
+
+END Main.

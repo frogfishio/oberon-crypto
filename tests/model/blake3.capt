@@ -1,0 +1,431 @@
+;; SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft
+;; SPDX-License-Identifier: MIT
+;;
+;; BLAKE3 written from its specification ("BLAKE3: one function, fast
+;; everywhere", sections 2.1 to 2.6), and the generator of
+;; tests/src/Blake3Vectors.ob.
+;;
+;;   captain build tests/model/blake3.capt -o blake3.capb
+;;   captain run blake3.capb write tests=$PWD/tests --allow-write $PWD/tests
+;;   captain run blake3.capb check tests=$PWD/tests     fails if it would change
+;;
+;; The model builds the tree top down, splitting the whole message by the
+;; rule of 2.1; the library builds it bottom up as chunks arrive. The two
+;; share no tree logic. Nothing is written unless the model reproduces every
+;; published value in tests/vectors/blake3/test_vectors.json:
+;;
+;;   https://github.com/BLAKE3-team/BLAKE3, test_vectors/test_vectors.json
+;;   revision 5598db50296ffeb363f7fe37e81c99fa5eb35121
+;;   the SHA-256 in `recorded` below
+module Crypto::Blake3Model.
+
+use Std::Json.
+use Std::Words.
+
+struct Case { input_len: i64, hash: Text, keyed_hash: Text, derive_key: Text }.
+struct Published { key: Text, context_string: Text, cases: List[Case] }.
+
+recorded x: i32 -> Text [ ret "dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624". ].
+
+problem why: Text -> Err [ ret Err { kind: #CheckFailed, message: why }. ].
+
+;; --- the specification -------------------------------------------------------
+
+words of: List[i64] -> List[i64] [ ret of. ].
+wide n: i32 -> i64 [ ret n as: i64. ].
+
+;; Table 1.
+iv x: i32 -> List[i64] [
+  ret words of: #( (1779033703 as: i64), (3144134277 as: i64), (1013904242 as: i64), (2773480762 as: i64),
+    (1359893119 as: i64), (2600822924 as: i64), (528734635 as: i64), (1541459225 as: i64) ).
+].
+
+;; Table 2.
+schedule x: i32 -> List[i32] [ ret #( 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 ). ].
+
+;; Table 3: CHUNK_START 1, CHUNK_END 2, PARENT 4, ROOT 8, KEYED_HASH 16,
+;; DERIVE_KEY_CONTEXT 32 and DERIVE_KEY_MATERIAL 64.
+
+;; The state words G0 to G7 mix: the columns, then the diagonals.
+lanes x: i32 -> List[i32] [
+  ret #( 0, 4, 8, 12,  1, 5, 9, 13,  2, 6, 10, 14,  3, 7, 11, 15,
+         0, 5, 10, 15,  1, 6, 11, 12,  2, 7, 8, 13,  3, 4, 9, 14 ).
+].
+
+low value: i64 -> i64 [ ret Words and: value with: 4294967295. ].
+
+right value: i64 by: i32 -> i64 [
+  ret low value: (Words or: (Words shiftRight: value by: by) with: (Words shiftLeft: value by: 32 - by)).
+].
+
+;; The sixteen output words of the compression function (2.2).
+compress h: List[i64] m: List[i64] t: i64 b: i64 d: i64 -> List[i64] [
+  start := iv x: 0.
+  v := h.
+  (#( 0, 1, 2, 3 )) forEach: [ :i | v := v push: (start at: i) ].
+  v := (((v push: (low value: t)) push: (Words shiftRight: t by: 32)) push: b) push: d.
+  lane := lanes x: 0.
+  order := schedule x: 0.
+  message := m.
+  round := 0.
+  [ round < 7 ] whileTrue: [
+    i := 0.
+    [ i < 8 ] whileTrue: [
+      pa := lane at: i * 4.
+      pb := lane at: (i * 4) + 1.
+      pc := lane at: (i * 4) + 2.
+      pd := lane at: (i * 4) + 3.
+      a := low value: ((v at: pa) + (v at: pb)) + (message at: i * 2).
+      e := right value: (Words xor: (v at: pd) with: a) by: 16.
+      c := low value: (v at: pc) + e.
+      f := right value: (Words xor: (v at: pb) with: c) by: 12.
+      a := low value: (a + f) + (message at: (i * 2) + 1).
+      e := right value: (Words xor: e with: a) by: 8.
+      c := low value: c + e.
+      f := right value: (Words xor: f with: c) by: 7.
+      v := (((v at: pa put: a) at: pb put: f) at: pc put: c) at: pd put: e.
+      i := i + 1.
+    ].
+    last := message.
+    message := order collect: [ :from | last at: from ].
+    round := round + 1.
+  ].
+  first := (#( 0, 1, 2, 3, 4, 5, 6, 7 )) collect: [ :k | Words xor: (v at: k) with: (v at: k + 8) ].
+  (#( 0, 1, 2, 3, 4, 5, 6, 7 )) forEach: [ :k | first := first push: (Words xor: (v at: k + 8) with: (h at: k)) ].
+  ret first.
+].
+
+;; Four, eight or sixteen words from their little-endian bytes, a short last
+;; block being filled with zeros (2.4).
+load data: Octets count: i32 -> List[i64] [
+  bytes := ((data latin1) codePoints).
+  n := (bytes count).
+  out := List empty: i64.
+  at := 0.
+  [ at < (count * 4) ] whileTrue: [
+    word := 0 as: i64.
+    k := 3.
+    [ k >= 0 ] whileTrue: [
+      byte := ((at + k) < n) ifTrue: [ (bytes at: at + k) as: i64 ] ifFalse: [ 0 as: i64 ].
+      word := (word * 256) + byte.
+      k := k - 1.
+    ].
+    out := out push: word.
+    at := at + 4.
+  ].
+  ret out.
+].
+
+store values: List[i64] -> Octets [
+  ret values inject: (Octets fromUtf8: "") into: [ :out :w | out append: (Octets integer: w bytes: 4 order: #Little) ].
+].
+
+firstEight values: List[i64] -> List[i64] [ ret (#( 0, 1, 2, 3, 4, 5, 6, 7 )) collect: [ :i | values at: i ]. ].
+
+;; The inputs of one compression, before ROOT is added.
+struct Node { h: List[i64], m: List[i64], t: i64, b: i64, d: i64 }.
+
+chaining node: Node -> List[i64] [
+  ret firstEight values: (compress h: (node h) m: (node m) t: (node t) b: (node b) d: (node d)).
+].
+
+;; The last compression of a chunk of at most 1024 bytes (2.4).
+chunk key: List[i64] mode: i64 data: Octets index: i64 -> Node [
+  size := (data count).
+  h := key.
+  at := 0.
+  flags := mode + 1.
+  [ (size - at) > 64 ] whileTrue: [
+    h := chaining node: Node { h: h, m: (load data: (data sliceFrom: at to: at + 64) count: 16),
+      t: index, b: (64 as: i64), d: flags }.
+    flags := mode.
+    at := at + 64.
+  ].
+  ret Node { h: h, m: (load data: (data sliceFrom: at to: size) count: 16), t: index, b: ((size - at) as: i64), d: flags + 2 }.
+].
+
+;; The last compression of the subtree over data, whose first chunk has the
+;; given index (2.1, 2.5): the left part is the largest power of two chunks
+;; that leaves something for the right.
+subtree key: List[i64] mode: i64 data: Octets index: i64 -> Node [
+  size := (data count).
+  (size <= 1024) ifTrue: [ ret chunk key: key mode: mode data: data index: index ].
+  left := 1024.
+  [ (left * 2) < size ] whileTrue: [ left := left * 2 ].
+  a := chaining node: (subtree key: key mode: mode data: (data sliceFrom: 0 to: left) index: index).
+  b := chaining node: (subtree key: key mode: mode data: (data sliceFrom: left to: size) index: index + ((left / 1024) as: i64)).
+  b forEach: [ :w | a := a push: w ].
+  ret Node { h: key, m: a, t: (0 as: i64), b: (64 as: i64), d: mode + 4 }.
+].
+
+;; length bytes of output from the start of output block `from` (2.6).
+output key: List[i64] mode: i64 data: Octets from: i64 length: i32 -> Octets [
+  root := subtree key: key mode: mode data: data index: 0.
+  out := Octets fromUtf8: "".
+  t := from.
+  [ (out count) < length ] whileTrue: [
+    out := out append: (store values: (compress h: (root h) m: (root m) t: t b: (root b) d: (root d) + 8)).
+    t := t + 1.
+  ].
+  ret out sliceFrom: 0 to: length.
+].
+
+;; The three modes (2.3).
+hash data: Octets length: i32 -> Text [
+  ret ((output key: (iv x: 0) mode: 0 data: data from: 0 length: length) hex).
+].
+
+keyed key: Octets data: Octets length: i32 -> Text [
+  ret ((output key: (load data: key count: 8) mode: 16 data: data from: 0 length: length) hex).
+].
+
+derived context: Octets data: Octets length: i32 -> Text [
+  key := output key: (iv x: 0) mode: 32 data: context from: 0 length: 32.
+  ret ((output key: (load data: key count: 8) mode: 64 data: data from: 0 length: length) hex).
+].
+
+;; --- the messages ------------------------------------------------------------
+
+;; Bytes start, start + step, ... modulo period, over and over: the published
+;; messages are 0, 1, ... 250 (step 1, period 251). The model's own step by 7
+;; modulo 253 from 3.
+message count: i32 start: i64 step: i64 period: i64 -> Octets [
+  out := Octets fromUtf8: "".
+  i := 0 as: i64.
+  [ i < period ] whileTrue: [
+    value := (start + (i * step)) modulo: period.
+    out := out append: (Octets integer: value bytes: 1 order: #Little).
+    i := i + 1.
+  ].
+  [ (out count) < count ] whileTrue: [ out := out append: out ].
+  ret out sliceFrom: 0 to: count.
+].
+
+counted n: i32 -> Octets [ ret message count: n start: 0 step: 1 period: 251. ].
+filled n: i32 -> Octets [ ret message count: n start: 3 step: 7 period: 253. ].
+
+;; The key of a model case of n bytes: n, n + 11, n + 22, ... modulo 256.
+keyFor n: i32 -> Octets [ ret message count: 32 start: (n as: i64) step: 11 period: 256. ].
+
+;; Every side of the block and chunk boundaries, then trees whose numbers of
+;; complete chunks have every pattern of low bits.
+lengths x: i32 -> List[i32] [
+  ret #( 0, 1, 63, 64, 65, 127, 128, 129, 960, 961, 1023, 1024, 1025, 1087, 1088, 1089,
+    2047, 2048, 2049, 3071, 3072, 3073, 4095, 4096, 4097, 5119, 6143, 7167, 9217, 10240, 10241,
+    11265, 12289, 13313, 14337, 15360, 15361, 16383, 16385, 23553, 32767, 32768, 32769, 65537 ).
+].
+outputs x: i32 -> List[i32] [ ret #( 32, 1, 31, 63, 64, 65, 127, 128, 129, 200, 1000 ). ].
+contexts x: i32 -> List[i32] [ ret #( 0, 1, 63, 64, 65, 1023, 1024, 1025, 2049, 3073 ). ].
+contextText x: i32 -> Text [ ret "example.com 2026-01-31 12:00:00 test vectors". ].
+
+;; 258 chunks, so that the chunk counter passes a byte.
+largest x: i32 -> i32 [ ret 263169. ].
+
+;; --- the Oberon module -------------------------------------------------------
+
+quoted text: Text -> Text [ ret ("\"" append: text) append: "\"". ].
+
+call name: Text n: Text values: List[Text] -> Text [
+  body := (values collect: [ :v | quoted text: v ]) join: ",\n    ".
+  ret (((name append: "(") append: n) append: ",\n    ") append: (body append: ")").
+].
+
+;; The module as far as its cases. @NAME@ stands for a value given below.
+template x: i32 -> Text [
+  ret (#(
+    "(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)",
+    "(* SPDX-License-Identifier: MIT *)",
+    "",
+    "(* Generated by tests/model/blake3.capt. Do not edit. *)",
+    "(* BLAKE3 in its three modes. Published: every case of the BLAKE3 team's",
+    "   test_vectors.json, in one call, at the whole published output and at the",
+    "   usual length. Model: cases of tests/model/blake3.capt, which reproduces",
+    "   every published one, at the block and chunk boundaries, for unbalanced",
+    "   trees, other keys and contexts and other output lengths, through the",
+    "   streaming procedures. *)",
+    "MODULE Blake3Vectors;",
+    "IMPORT Check, Blake3 := Crypto.Blake3;",
+    "",
+    "CONST",
+    "  Largest = @LARGEST@;",
+    "  PublishedKey = @KEY@::bytes;",
+    "  PublishedContext = @CONTEXT@::bytes;",
+    "  ModelContext = @MODEL@::bytes;",
+    "",
+    "VAR",
+    "  message: ARRAY Largest OF BYTE;",
+    "",
+    "(* Fills the message with start, start + step, ... modulo period, over and over. *)",
+    "PROCEDURE Fill(start, step, period: INTEGER);",
+    "VAR i: INTEGER;",
+    "BEGIN",
+    "  FOR i := 0 TO Largest - 1 DO message[i] := (start + i MOD period * step) MOD period END",
+    "END Fill;",
+    "",
+    "PROCEDURE Both(whole, usual: ARRAY OF BYTE; expected, what: STRING);",
+    "BEGIN",
+    "  Check.That(Check.Same(whole, expected), what);",
+    "  Check.That(Check.SamePrefix(whole, LEN(usual), Check.Hex(usual)), what + @USUAL@)",
+    "END Both;",
+    "",
+    "(* The published case over the first n bytes of the message. *)",
+    "PROCEDURE Published(n: INTEGER; hash, keyed, derived, name: STRING);",
+    "VAR out: ARRAY 131 OF BYTE; usual: ARRAY Blake3.Size OF BYTE;",
+    "BEGIN",
+    "  Blake3.Digest(WINDOW(message, 0, n), out); Blake3.Digest(WINDOW(message, 0, n), usual);",
+    "  Both(out, usual, hash, @HASHV@ + name);",
+    "  Blake3.DigestKeyed(PublishedKey, WINDOW(message, 0, n), out);",
+    "  Blake3.DigestKeyed(PublishedKey, WINDOW(message, 0, n), usual);",
+    "  Both(out, usual, keyed, @KEYEDV@ + name);",
+    "  Blake3.Derive(PublishedContext, WINDOW(message, 0, n), out);",
+    "  Blake3.Derive(PublishedContext, WINDOW(message, 0, n), usual);",
+    "  Both(out, usual, derived, @DERIVEV@ + name)",
+    "END Published;",
+    "",
+    "(* Absorbs the first n bytes of the message as two parts and checks what s",
+    "   then gives. *)",
+    "PROCEDURE Outcome(VAR s: Blake3.State; n: INTEGER; expected, what: STRING);",
+    "VAR out: ARRAY 1000 OF BYTE; cut: INTEGER;",
+    "BEGIN",
+    "  cut := n * 5 DIV 8;",
+    "  Blake3.Update(s, WINDOW(message, 0, cut)); Blake3.Update(s, WINDOW(message, cut, n - cut));",
+    "  Blake3.Finish(s, WINDOW(out, 0, Check.Length(expected)));",
+    "  Check.That(Check.Same(WINDOW(out, 0, Check.Length(expected)), expected), what)",
+    "END Outcome;",
+    "",
+    "PROCEDURE Model(n: INTEGER; hash, keyed, derived, name: STRING);",
+    "VAR s: Blake3.State; key: ARRAY Blake3.KeySize OF BYTE; i: INTEGER;",
+    "BEGIN",
+    "  FOR i := 0 TO LEN(key) - 1 DO key[i] := (n + 11 * i) MOD 256 END;",
+    "  Blake3.Start(s); Outcome(s, n, hash, @HASHM@ + name);",
+    "  Blake3.StartKeyed(s, key); Outcome(s, n, keyed, @KEYEDM@ + name);",
+    "  Blake3.StartDerive(s, ModelContext); Outcome(s, n, derived, @DERIVEM@ + name)",
+    "END Model;",
+    "",
+    "(* A context of n bytes, over 40 bytes of key material. *)",
+    "PROCEDURE Context(n: INTEGER; expected, name: STRING);",
+    "VAR out: ARRAY Blake3.Size OF BYTE;",
+    "BEGIN",
+    "  Blake3.Derive(WINDOW(message, 0, n), WINDOW(message, 0, 40), out);",
+    "  Check.That(Check.Same(out, expected), @CONTEXTM@ + name)",
+    "END Context;",
+    "",
+    "(* Input whose chunk counter, and output whose block counter, pass a byte. *)",
+    "PROCEDURE Long(input, output: STRING);",
+    "VAR s: Blake3.State; out: ARRAY 192 OF BYTE; i: INTEGER;",
+    "BEGIN",
+    "  Blake3.Digest(message, WINDOW(out, 0, Blake3.Size));",
+    "  Check.That(Check.Same(WINDOW(out, 0, Blake3.Size), input), @LONGIN@);",
+    "  Blake3.Start(s); Blake3.Update(s, WINDOW(message, 0, 1025));",
+    "  FOR i := 0 TO 254 DO Blake3.Squeeze(s, WINDOW(out, 0, 64)) END;",
+    "  Blake3.Finish(s, out);",
+    "  Check.That(Check.Same(out, output), @LONGOUT@)",
+    "END Long;",
+    "",
+    "PROCEDURE Run*;",
+    "BEGIN",
+    "  Fill(0, 1, 251);",
+    "" )) join: "\n".
+].
+
+struct Named { name: Text, value: Text }.
+
+named name: Text text: Text -> Named [ ret Named { name: name, value: (quoted text: text) }. ].
+
+head published: Published -> Text [
+  all := (List empty: Named) push: Named { name: "LARGEST", value: (Text from: (largest x: 0)) }.
+  all := all push: (named name: "KEY" text: (published key)).
+  all := all push: (named name: "CONTEXT" text: (published context_string)).
+  all := all push: (named name: "MODEL" text: (contextText x: 0)).
+  all := all push: (named name: "USUAL" text: " at the usual length").
+  all := all push: (named name: "HASHV" text: "BLAKE3 hash vector ").
+  all := all push: (named name: "KEYEDV" text: "BLAKE3 keyed_hash vector ").
+  all := all push: (named name: "DERIVEV" text: "BLAKE3 derive_key vector ").
+  all := all push: (named name: "HASHM" text: "BLAKE3 hash model ").
+  all := all push: (named name: "KEYEDM" text: "BLAKE3 keyed_hash model ").
+  all := all push: (named name: "DERIVEM" text: "BLAKE3 derive_key model ").
+  all := all push: (named name: "CONTEXTM" text: "BLAKE3 context of ").
+  all := all push: (named name: "LONGIN" text: "BLAKE3 hash of 258 chunks").
+  all := all push: (named name: "LONGOUT" text: "BLAKE3 output from block 255").
+  ret all inject: (template x: 0) into: [ :text :n |
+    text replace: (("@" append: (n name)) append: "@") with: (n value)
+  ].
+].
+
+;; The published file, once the model has reproduced every value in it.
+published tests: Path -> Result[Published] [
+  file := try readFileOctets root: tests relativePath: "vectors/blake3/test_vectors.json" maxBytes: 1MiB.
+  ((((file content) sha256) hex) = (recorded x: 0))
+    ifFalse: [ ret Fail { err: (problem why: "test_vectors.json is not the recorded file") } ].
+  text := try Text fromUtf8: (file content).
+  all := try Json decode: text as: Published.
+  key := Octets fromUtf8: (all key).
+  context := Octets fromUtf8: (all context_string).
+  (all cases) forEach: [ :case |
+    n := try (case input_len) tryAs: i32.
+    data := counted n: n.
+    size := ((Octets fromUtf8: (case hash)) count) / 2.
+    got := #( (hash data: data length: size), (keyed key: key data: data length: size),
+      (derived context: context data: data length: size) ).
+    want := #( (case hash), (case keyed_hash), (case derive_key) ).
+    ((got join: " ") = (want join: " "))
+      ifFalse: [ ret Fail { err: (problem why: ("the model disagrees with the published case of length " append: (Text from: n))) } ].
+  ].
+  ret Ok { v: all }.
+].
+
+rendered tests: Path -> Result[Text] [
+  all := try published tests: tests.
+  calls := List empty: Text.
+  (all cases) forEach: [ :case |
+    n := Text from: (case input_len).
+    calls := calls push: (call name: "Published" n: n values: #( (case hash), (case keyed_hash), (case derive_key), n )).
+  ].
+  calls := calls push: "Fill(3, 7, 253)".
+  context := Octets fromUtf8: (contextText x: 0).
+  sizes := outputs x: 0.
+  turn := 0.
+  (lengths x: 0) forEach: [ :n |
+    size := sizes at: turn.
+    turn := ((turn + 1) = (sizes count)) ifTrue: [ 0 ] ifFalse: [ turn + 1 ].
+    data := filled n: n.
+    calls := calls push: (call name: "Model" n: (Text from: n) values: #( (hash data: data length: size),
+      (keyed key: (keyFor n: n) data: data length: size),
+      (derived context: context data: data length: size), (Text from: n) )).
+  ].
+  (contexts x: 0) forEach: [ :n |
+    calls := calls push: (call name: "Context" n: (Text from: n) values: #(
+      (derived context: (filled n: n) data: (filled n: 40) length: 32), (Text from: n) )).
+  ].
+  tail := ((output key: (iv x: 0) mode: 0 data: (filled n: 1025) from: 255 length: 192) hex).
+  long := #( (hash data: (filled n: (largest x: 0)) length: 32), tail ).
+  calls := calls push: (("Long(" append: ((long collect: [ :v | quoted text: v ]) join: ",\n    ")) append: ")").
+  body := (calls collect: [ :c | "  " append: c ]) join: ";\n".
+  ret Ok { v: ((head published: all) append: body) append: "\nEND Run;\n\nEND Blake3Vectors.\n" }.
+].
+
+;; --- entries -----------------------------------------------------------------
+
+target x: i32 -> Text [ ret "src/Blake3Vectors.ob". ].
+
+current tests: Path -> Result[Text] [
+  file := try readFileOctets root: tests relativePath: (target x: 0) maxBytes: 16MiB.
+  ret Text fromUtf8: (file content).
+].
+
+export check tests: Path -> Result[Text] [
+  wanted := try rendered tests: tests.
+  held := try current tests: tests.
+  (held = wanted) ifFalse: [ ret Fail { err: (problem why: "stale: src/Blake3Vectors.ob") } ].
+  ret Ok { v: "src/Blake3Vectors.ob is current" }.
+].
+
+export write tests: Path -> Result[Text] [
+  wanted := try rendered tests: tests.
+  state := try observePath root: tests relativePath: (target x: 0).
+  ((state kind) != #Missing) ifTrue: [
+    try removeTree root: tests relativePath: (target x: 0) maxEntries: 1 maxDepth: 1.
+  ].
+  try createFileOctets root: tests relativePath: (target x: 0) content: (Octets fromUtf8: wanted) mode: 420.
+  ret Ok { v: "wrote src/Blake3Vectors.ob" }.
+].

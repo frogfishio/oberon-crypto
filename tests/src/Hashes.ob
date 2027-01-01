@@ -1,0 +1,128 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* What the generated vector modules call: each vector's message arrives
+   decoded into an array of exactly its length, and is hashed whole and a
+   byte at a time, through Crypto.Hash or Crypto.Shake. The Monte Carlo
+   loops of SHAVS and SHA3VS run here; the generated modules give their
+   seeds and checkpoints. *)
+MODULE Hashes;
+IMPORT Check, H := Crypto.Hash, Shake := Crypto.Shake;
+
+CONST
+  (* The longest output of the SHAKE Monte Carlo files: 2000 bits. *)
+  MaxShakeOut* = 250;
+
+TYPE
+  Runner* = PROCEDURE (alg: INTEGER; message: ARRAY OF BYTE; expected, name: STRING);
+
+  (* The state of a SHAKE Monte Carlo run (SHA3VS 6.2.4). *)
+  ShakeMonte* = RECORD
+    width, smallest, largest, length, have: INTEGER;
+    output: ARRAY MaxShakeOut OF BYTE
+  END;
+
+VAR
+  key64: ARRAY 64 OF BYTE;
+  key32: ARRAY 32 OF BYTE;
+  keyed: BOOLEAN;
+  keyLength: INTEGER;
+
+(* Finishes s and checks the digest against expected. *)
+PROCEDURE Close(VAR s: H.State; expected, name: STRING);
+VAR d28: ARRAY 28 OF BYTE; d32: ARRAY 32 OF BYTE; d48: ARRAY 48 OF BYTE;
+  d64: ARRAY 64 OF BYTE; ok: BOOLEAN;
+BEGIN
+  CASE H.DigestSize(s) OF
+    28: H.Finish(s, d28); ok := Check.Same(d28, expected)
+  | 32: H.Finish(s, d32); ok := Check.Same(d32, expected)
+  | 48: H.Finish(s, d48); ok := Check.Same(d48, expected)
+  | 64: H.Finish(s, d64); ok := Check.Same(d64, expected)
+  END;
+  Check.That(ok & (H.DigestSize(s) = 0), name)
+END Close;
+
+PROCEDURE Begin(VAR s: H.State; alg: INTEGER);
+BEGIN
+  IF ~keyed THEN H.Start(s, alg)
+  ELSIF keyLength = 64 THEN H.StartKeyed(s, alg, key64, H.Size(alg))
+  ELSE H.StartKeyed(s, alg, key32, H.Size(alg))
+  END
+END Begin;
+
+(* Hashes message whole, then a byte at a time. *)
+PROCEDURE Hash*(alg: INTEGER; message: ARRAY OF BYTE; expected, name: STRING);
+VAR s: H.State; one: ARRAY 1 OF BYTE; i: INTEGER;
+BEGIN
+  Begin(s, alg); H.Update(s, message); Close(s, expected, name);
+  Begin(s, alg);
+  FOR i := 0 TO LEN(message) - 1 DO one[0] := message[i]; H.Update(s, one) END;
+  Close(s, expected, name)
+END Hash;
+
+(* Sets the BLAKE2 key that Hash uses until Unkeyed; key is hex of 32 or
+   64 bytes. *)
+PROCEDURE Keyed*(key: STRING);
+BEGIN
+  keyLength := Check.Length(key); keyed := TRUE;
+  IF keyLength = 64 THEN Check.Decode(key, key64) ELSE Check.Decode(key, key32) END
+END Keyed;
+
+PROCEDURE Unkeyed*;
+BEGIN
+  keyed := FALSE
+END Unkeyed;
+
+(* Fills the first n bytes of out a byte at a time. *)
+PROCEDURE SqueezeBytes(VAR x: Shake.Xof; VAR out: ARRAY OF BYTE; n: INTEGER);
+VAR one: ARRAY 1 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO n - 1 DO Shake.Squeeze(x, one); out[i] := one[0] END
+END SqueezeBytes;
+
+(* SHAKE of message with LEN(expected) DIV 2 bytes of output: absorbed
+   whole and squeezed a byte at a time, then absorbed a byte at a time and
+   squeezed whole. alg is Shake.Shake128 or Shake256. *)
+PROCEDURE Xof*(alg: INTEGER; message: ARRAY OF BYTE; expected, name: STRING);
+VAR x: Shake.Xof; one: ARRAY 1 OF BYTE; out: ARRAY MaxShakeOut OF BYTE;
+  o16: ARRAY 16 OF BYTE; o32: ARRAY 32 OF BYTE; i, n: INTEGER; ok: BOOLEAN;
+BEGIN
+  n := Check.Length(expected);
+  Shake.Start(x, alg); Shake.Absorb(x, message); SqueezeBytes(x, out, n); Shake.Wipe(x);
+  ok := Check.SamePrefix(out, n, expected);
+  Shake.Start(x, alg);
+  FOR i := 0 TO LEN(message) - 1 DO one[0] := message[i]; Shake.Absorb(x, one) END;
+  IF n = 16 THEN Shake.Squeeze(x, o16); ok := ok & Check.Same(o16, expected)
+  ELSIF n = 32 THEN Shake.Squeeze(x, o32); ok := ok & Check.Same(o32, expected)
+  END;
+  Shake.Wipe(x);
+  Check.That(ok, name)
+END Xof;
+
+(* Starts a SHAKE Monte Carlo run from its 16-byte seed. *)
+PROCEDURE StartShakeMonte*(VAR m: ShakeMonte; width: INTEGER; seed: STRING; smallest, largest: INTEGER);
+VAR s: ARRAY 16 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(largest <= MaxShakeOut);
+  Check.Decode(seed, s);
+  m.width := width; m.smallest := smallest; m.largest := largest; m.length := largest; m.have := 16;
+  FOR i := 0 TO 15 DO m.output[i] := s[i] END;
+  FOR i := 16 TO MaxShakeOut - 1 DO m.output[i] := 0 END
+END StartShakeMonte;
+
+(* The next 1000 outputs; checks the last against expected. *)
+PROCEDURE NextShakeMonte*(VAR m: ShakeMonte; expected, name: STRING);
+VAR x: Shake.Xof; message: ARRAY 16 OF BYTE; i, j, n: INTEGER;
+BEGIN
+  FOR i := 1 TO 1000 DO
+    FOR j := 0 TO 15 DO
+      IF j < m.have THEN message[j] := m.output[j] ELSE message[j] := 0 END
+    END;
+    n := m.length;
+    Shake.Start(x, m.width); Shake.Absorb(x, message); SqueezeBytes(x, m.output, n); Shake.Wipe(x); m.have := n;
+    m.length := m.smallest + (m.output[n - 2] * 256 + m.output[n - 1]) MOD (m.largest - m.smallest + 1)
+  END;
+  Check.That((Check.Length(expected) = n) & Check.SamePrefix(m.output, n, expected), name)
+END NextShakeMonte;
+
+END Hashes.

@@ -1,0 +1,180 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** The SHA-2 compression functions (FIPS 180-4 section 6.2.2 and 6.4.2,
+    steps 1 to 4), their initial values and round constants.
+
+    Applications hash with Crypto.Hash. This module is the layer below it,
+    for the engine and for tests against the standard. The chaining value
+    is kept as bytes, big-endian words, so the record that holds it can be
+    wiped with SYSTEM.WIPE. Every operation on the words is an addition,
+    a rotation, a shift by a constant or a bitwise operation: nothing
+    depends on the data but the data. *)
+MODULE Crypto.Sha2;
+IMPORT W := Crypto.Words, B := Crypto.Bytes;
+
+CONST
+  (** Which initial value Start256 or Start512 loads (FIPS 180-4 5.3). *)
+  Sha224* = 0; Sha256* = 1; Sha384* = 2; Sha512* = 3; Sha512t256* = 4;
+
+VAR
+  k256: ARRAY 64 OF INTEGER;  (* LIMITS.md#sha2 *)
+  k512: ARRAY 80 OF INTEGER;  (* LIMITS.md#sha2 *)
+  initial: ARRAY 5, 8 OF INTEGER;  (* LIMITS.md#sha2 *)
+
+(** Loads the initial value of variant (Sha224 .. Sha512t256) into chain:
+    32 bytes for Sha224 and Sha256, 64 bytes for the others. LIMITS.md#sha2 *)
+PROCEDURE Start*(variant: INTEGER; VAR chain: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  IF variant <= Sha256 THEN
+    FOR i := 0 TO 7 DO B.StoreBe32(initial[variant, i], chain, 4 * i) END
+  ELSE
+    FOR i := 0 TO 7 DO B.StoreBe64(initial[variant, i], chain, 8 * i) END
+  END
+END Start;
+
+(** Folds the 64-byte block at block[at .. at + 63] into the SHA-224/256
+    chaining value, eight big-endian 32-bit words in chain[0 .. 31]. LIMITS.md#sha2 *)
+PROCEDURE Compress256*(VAR chain: ARRAY OF BYTE; block: ARRAY OF BYTE; at: INTEGER);
+VAR w: ARRAY 64 OF INTEGER;
+    a, b, c, d, e, f, g, h, s0, s1, t1, t2, x, y, t: INTEGER;
+BEGIN
+  FOR t := 0 TO 15 DO w[t] := B.LoadBe32(block, at + 4 * t) END;
+  FOR t := 16 TO 63 DO
+    x := w[t - 15]; y := w[t - 2];
+    s0 := W.Xor(W.Xor(W.Ror32(x, 7), W.Ror32(x, 18)), W.Shr32(x, 3));
+    s1 := W.Xor(W.Xor(W.Ror32(y, 17), W.Ror32(y, 19)), W.Shr32(y, 10));
+    w[t] := W.Add32(W.Add32(s1, w[t - 7]), W.Add32(s0, w[t - 16]))
+  END;
+  a := B.LoadBe32(chain, 0); b := B.LoadBe32(chain, 4);
+  c := B.LoadBe32(chain, 8); d := B.LoadBe32(chain, 12);
+  e := B.LoadBe32(chain, 16); f := B.LoadBe32(chain, 20);
+  g := B.LoadBe32(chain, 24); h := B.LoadBe32(chain, 28);
+  FOR t := 0 TO 63 DO
+    s1 := W.Xor(W.Xor(W.Ror32(e, 6), W.Ror32(e, 11)), W.Ror32(e, 25));
+    x := W.Xor(W.And(e, f), W.AndNot(g, e));
+    t1 := W.Add32(W.Add32(W.Add32(h, s1), W.Add32(x, k256[t])), w[t]);
+    s0 := W.Xor(W.Xor(W.Ror32(a, 2), W.Ror32(a, 13)), W.Ror32(a, 22));
+    y := W.Xor(W.Xor(W.And(a, b), W.And(a, c)), W.And(b, c));
+    t2 := W.Add32(s0, y);
+    h := g; g := f; f := e; e := W.Add32(d, t1);
+    d := c; c := b; b := a; a := W.Add32(t1, t2)
+  END;
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 0), a), chain, 0);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 4), b), chain, 4);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 8), c), chain, 8);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 12), d), chain, 12);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 16), e), chain, 16);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 20), f), chain, 20);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 24), g), chain, 24);
+  B.StoreBe32(W.Add32(B.LoadBe32(chain, 28), h), chain, 28)
+END Compress256;
+
+(** Folds the 128-byte block at block[at .. at + 127] into the
+    SHA-384/512 chaining value, eight big-endian 64-bit words in
+    chain[0 .. 63]. LIMITS.md#sha2 *)
+PROCEDURE Compress512*(VAR chain: ARRAY OF BYTE; block: ARRAY OF BYTE; at: INTEGER);
+VAR w: ARRAY 80 OF INTEGER; v: ARRAY 8 OF INTEGER;
+    a, b, c, d, e, f, g, h, s0, s1, t1, t2, x, y, t: INTEGER;
+BEGIN
+  FOR t := 0 TO 15 DO w[t] := B.LoadBe64(block, at + 8 * t) END;
+  FOR t := 16 TO 79 DO
+    x := w[t - 15]; y := w[t - 2];
+    s0 := W.Xor(W.Xor(W.Ror64(x, 1), W.Ror64(x, 8)), W.Shr64(x, 7));
+    s1 := W.Xor(W.Xor(W.Ror64(y, 19), W.Ror64(y, 61)), W.Shr64(y, 6));
+    w[t] := W.Add64(W.Add64(s1, w[t - 7]), W.Add64(s0, w[t - 16]))
+  END;
+  FOR t := 0 TO 7 DO v[t] := B.LoadBe64(chain, 8 * t) END;
+  a := v[0]; b := v[1]; c := v[2]; d := v[3];
+  e := v[4]; f := v[5]; g := v[6]; h := v[7];
+  FOR t := 0 TO 79 DO
+    s1 := W.Xor(W.Xor(W.Ror64(e, 14), W.Ror64(e, 18)), W.Ror64(e, 41));
+    x := W.Xor(W.And(e, f), W.AndNot(g, e));
+    t1 := W.Add64(W.Add64(W.Add64(h, s1), W.Add64(x, k512[t])), w[t]);
+    s0 := W.Xor(W.Xor(W.Ror64(a, 28), W.Ror64(a, 34)), W.Ror64(a, 39));
+    y := W.Xor(W.Xor(W.And(a, b), W.And(a, c)), W.And(b, c));
+    t2 := W.Add64(s0, y);
+    h := g; g := f; f := e; e := W.Add64(d, t1);
+    d := c; c := b; b := a; a := W.Add64(t1, t2)
+  END;
+  B.StoreBe64(W.Add64(v[0], a), chain, 0); B.StoreBe64(W.Add64(v[1], b), chain, 8);
+  B.StoreBe64(W.Add64(v[2], c), chain, 16); B.StoreBe64(W.Add64(v[3], d), chain, 24);
+  B.StoreBe64(W.Add64(v[4], e), chain, 32); B.StoreBe64(W.Add64(v[5], f), chain, 40);
+  B.StoreBe64(W.Add64(v[6], g), chain, 48); B.StoreBe64(W.Add64(v[7], h), chain, 56)
+END Compress512;
+
+(* A 64-bit constant from its two 32-bit halves. *)
+PROCEDURE Pair(high, low: INTEGER): INTEGER;
+  RETURN W.Or(LSL(high, 32), low)
+END Pair;
+
+PROCEDURE Set256(i, a, b, c, d, e, f, g, h: INTEGER);
+BEGIN
+  k256[i] := a; k256[i + 1] := b; k256[i + 2] := c; k256[i + 3] := d;
+  k256[i + 4] := e; k256[i + 5] := f; k256[i + 6] := g; k256[i + 7] := h
+END Set256;
+
+PROCEDURE Set512(i, ah, al, bh, bl, ch, cl, dh, dl: INTEGER);
+BEGIN
+  k512[i] := Pair(ah, al); k512[i + 1] := Pair(bh, bl);
+  k512[i + 2] := Pair(ch, cl); k512[i + 3] := Pair(dh, dl)
+END Set512;
+
+PROCEDURE SetInitial(v, ah, al, bh, bl, ch, cl, dh, dl, eh, el, fh, fl, gh, gl, hh, hl: INTEGER);
+BEGIN
+  IF v <= Sha256 THEN
+    initial[v, 0] := al; initial[v, 1] := bl; initial[v, 2] := cl; initial[v, 3] := dl;
+    initial[v, 4] := el; initial[v, 5] := fl; initial[v, 6] := gl; initial[v, 7] := hl
+  ELSE
+    initial[v, 0] := Pair(ah, al); initial[v, 1] := Pair(bh, bl);
+    initial[v, 2] := Pair(ch, cl); initial[v, 3] := Pair(dh, dl);
+    initial[v, 4] := Pair(eh, el); initial[v, 5] := Pair(fh, fl);
+    initial[v, 6] := Pair(gh, gl); initial[v, 7] := Pair(hh, hl)
+  END
+END SetInitial;
+
+BEGIN
+  (* FIPS 180-4 4.2.2: the first 32 bits of the fractional parts of the cube
+     roots of the first 64 primes. tests/model/constants.py recomputes them. *)
+  Set256(0, 0428A2F98H, 071374491H, 0B5C0FBCFH, 0E9B5DBA5H, 03956C25BH, 059F111F1H, 0923F82A4H, 0AB1C5ED5H);
+  Set256(8, 0D807AA98H, 012835B01H, 0243185BEH, 0550C7DC3H, 072BE5D74H, 080DEB1FEH, 09BDC06A7H, 0C19BF174H);
+  Set256(16, 0E49B69C1H, 0EFBE4786H, 00FC19DC6H, 0240CA1CCH, 02DE92C6FH, 04A7484AAH, 05CB0A9DCH, 076F988DAH);
+  Set256(24, 0983E5152H, 0A831C66DH, 0B00327C8H, 0BF597FC7H, 0C6E00BF3H, 0D5A79147H, 006CA6351H, 014292967H);
+  Set256(32, 027B70A85H, 02E1B2138H, 04D2C6DFCH, 053380D13H, 0650A7354H, 0766A0ABBH, 081C2C92EH, 092722C85H);
+  Set256(40, 0A2BFE8A1H, 0A81A664BH, 0C24B8B70H, 0C76C51A3H, 0D192E819H, 0D6990624H, 0F40E3585H, 0106AA070H);
+  Set256(48, 019A4C116H, 01E376C08H, 02748774CH, 034B0BCB5H, 0391C0CB3H, 04ED8AA4AH, 05B9CCA4FH, 0682E6FF3H);
+  Set256(56, 0748F82EEH, 078A5636FH, 084C87814H, 08CC70208H, 090BEFFFAH, 0A4506CEBH, 0BEF9A3F7H, 0C67178F2H);
+  (* FIPS 180-4 4.2.3: the first 64 bits, first 80 primes. *)
+  Set512(0, 0428A2F98H, 0D728AE22H, 071374491H, 023EF65CDH, 0B5C0FBCFH, 0EC4D3B2FH, 0E9B5DBA5H, 08189DBBCH);
+  Set512(4, 03956C25BH, 0F348B538H, 059F111F1H, 0B605D019H, 0923F82A4H, 0AF194F9BH, 0AB1C5ED5H, 0DA6D8118H);
+  Set512(8, 0D807AA98H, 0A3030242H, 012835B01H, 045706FBEH, 0243185BEH, 04EE4B28CH, 0550C7DC3H, 0D5FFB4E2H);
+  Set512(12, 072BE5D74H, 0F27B896FH, 080DEB1FEH, 03B1696B1H, 09BDC06A7H, 025C71235H, 0C19BF174H, 0CF692694H);
+  Set512(16, 0E49B69C1H, 09EF14AD2H, 0EFBE4786H, 0384F25E3H, 00FC19DC6H, 08B8CD5B5H, 0240CA1CCH, 077AC9C65H);
+  Set512(20, 02DE92C6FH, 0592B0275H, 04A7484AAH, 06EA6E483H, 05CB0A9DCH, 0BD41FBD4H, 076F988DAH, 0831153B5H);
+  Set512(24, 0983E5152H, 0EE66DFABH, 0A831C66DH, 02DB43210H, 0B00327C8H, 098FB213FH, 0BF597FC7H, 0BEEF0EE4H);
+  Set512(28, 0C6E00BF3H, 03DA88FC2H, 0D5A79147H, 0930AA725H, 006CA6351H, 0E003826FH, 014292967H, 00A0E6E70H);
+  Set512(32, 027B70A85H, 046D22FFCH, 02E1B2138H, 05C26C926H, 04D2C6DFCH, 05AC42AEDH, 053380D13H, 09D95B3DFH);
+  Set512(36, 0650A7354H, 08BAF63DEH, 0766A0ABBH, 03C77B2A8H, 081C2C92EH, 047EDAEE6H, 092722C85H, 01482353BH);
+  Set512(40, 0A2BFE8A1H, 04CF10364H, 0A81A664BH, 0BC423001H, 0C24B8B70H, 0D0F89791H, 0C76C51A3H, 00654BE30H);
+  Set512(44, 0D192E819H, 0D6EF5218H, 0D6990624H, 05565A910H, 0F40E3585H, 05771202AH, 0106AA070H, 032BBD1B8H);
+  Set512(48, 019A4C116H, 0B8D2D0C8H, 01E376C08H, 05141AB53H, 02748774CH, 0DF8EEB99H, 034B0BCB5H, 0E19B48A8H);
+  Set512(52, 0391C0CB3H, 0C5C95A63H, 04ED8AA4AH, 0E3418ACBH, 05B9CCA4FH, 07763E373H, 0682E6FF3H, 0D6B2B8A3H);
+  Set512(56, 0748F82EEH, 05DEFB2FCH, 078A5636FH, 043172F60H, 084C87814H, 0A1F0AB72H, 08CC70208H, 01A6439ECH);
+  Set512(60, 090BEFFFAH, 023631E28H, 0A4506CEBH, 0DE82BDE9H, 0BEF9A3F7H, 0B2C67915H, 0C67178F2H, 0E372532BH);
+  Set512(64, 0CA273ECEH, 0EA26619CH, 0D186B8C7H, 021C0C207H, 0EADA7DD6H, 0CDE0EB1EH, 0F57D4F7FH, 0EE6ED178H);
+  Set512(68, 006F067AAH, 072176FBAH, 00A637DC5H, 0A2C898A6H, 0113F9804H, 0BEF90DAEH, 01B710B35H, 0131C471BH);
+  Set512(72, 028DB77F5H, 023047D84H, 032CAAB7BH, 040C72493H, 03C9EBE0AH, 015C9BEBCH, 0431D67C4H, 09C100D4CH);
+  Set512(76, 04CC5D4BEH, 0CB3E42B6H, 0597F299CH, 0FC657E2AH, 05FCB6FABH, 03AD6FAECH, 06C44198CH, 04A475817H);
+  (* FIPS 180-4 5.3.2 to 5.3.6. *)
+  SetInitial(Sha224, 0, 0C1059ED8H, 0, 0367CD507H, 0, 03070DD17H, 0, 0F70E5939H,
+    0, 0FFC00B31H, 0, 068581511H, 0, 064F98FA7H, 0, 0BEFA4FA4H);
+  SetInitial(Sha256, 0, 06A09E667H, 0, 0BB67AE85H, 0, 03C6EF372H, 0, 0A54FF53AH,
+    0, 0510E527FH, 0, 09B05688CH, 0, 01F83D9ABH, 0, 05BE0CD19H);
+  SetInitial(Sha384, 0CBBB9D5DH, 0C1059ED8H, 0629A292AH, 0367CD507H, 09159015AH, 03070DD17H, 0152FECD8H, 0F70E5939H,
+    067332667H, 0FFC00B31H, 08EB44A87H, 068581511H, 0DB0C2E0DH, 064F98FA7H, 047B5481DH, 0BEFA4FA4H);
+  SetInitial(Sha512, 06A09E667H, 0F3BCC908H, 0BB67AE85H, 084CAA73BH, 03C6EF372H, 0FE94F82BH, 0A54FF53AH, 05F1D36F1H,
+    0510E527FH, 0ADE682D1H, 09B05688CH, 02B3E6C1FH, 01F83D9ABH, 0FB41BD6BH, 05BE0CD19H, 0137E2179H);
+  SetInitial(Sha512t256, 022312194H, 0FC2BF72CH, 09F555FA3H, 0C84C64C2H, 02393B86BH, 06F53B151H, 096387719H, 05940EABDH,
+    096283EE2H, 0A88EFFE3H, 0BE5E1E25H, 053863992H, 02B0199FCH, 02C85B8AAH, 00EB72DDCH, 081C52CA2H)
+END Crypto.Sha2.

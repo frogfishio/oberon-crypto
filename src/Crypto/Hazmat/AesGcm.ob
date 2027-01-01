@@ -1,0 +1,129 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** AES-GCM with the caller's nonce (NIST SP 800-38D): a 16-byte (AES-128)
+    or 32-byte (AES-256) key, a 12-byte nonce, and a 16-byte tag over the
+    associated data and the ciphertext.
+
+        AesGcm.Seal(key, nonce, plaintext, header, sealed);
+        IF AesGcm.Open(key, nonce, sealed, header, plaintext) THEN ... END
+
+    Hazmat: the nonce is the caller's, and a nonce used twice under one key
+    reveals the XOR of two plaintexts and the GHASH key, which forges any
+    message (Joux 2006). Protocols use Crypto.Aead.Aes128Gcm or Aes256Gcm,
+    whose sealers keep the nonce sequence with the key.
+
+    Only 12-byte nonces are offered: SP 800-38D 8.2 recommends them, and
+    other lengths go through GHASH, where nonces collide sooner
+    (LIMITS.md#aead-lengths). Sealed text is the ciphertext then the tag:
+    LEN(sealed) = LEN(plaintext) + Overhead, or the call traps. Open checks
+    the tag over the whole input before it writes one byte of plaintext;
+    when the tag does not match it returns FALSE and the plaintext is all
+    zeros; when sealed is shorter than a tag it returns FALSE and leaves
+    plaintext alone. One nonce encrypts at most 2^32 - 2 blocks of 16
+    bytes (SP 800-38D 5.2.1.1); a longer text traps. The expanded key is
+    wiped before each call returns. *)
+MODULE Crypto.Hazmat.AesGcm;
+IMPORT SYSTEM, Aes := Crypto.Hazmat.Aes, Ghash := Crypto.Hazmat.Ghash,
+  B := Crypto.Bytes, W := Crypto.Words;
+
+CONST
+  NonceSize* = 12;  (* LIMITS.md#aead-lengths *)
+  Overhead* = 16;  (* LIMITS.md#aead-lengths *)
+  (** The longest plaintext under one nonce, in bytes: (2^32 - 2) blocks.
+      LIMITS.md#aead-lengths *)
+  MaxText* = (100000000H - 2) * Aes.BlockSize;
+
+(* Encrypts or decrypts count bytes from in[0 ..] into out[0 ..] with the
+   counter blocks nonce || 2, nonce || 3, ... (SP 800-38D 7.1 step 3:
+   inc32 from J0 + 1). *)
+PROCEDURE Ctr(VAR c: Aes.Cipher; nonce, in: ARRAY OF BYTE; VAR out: ARRAY OF BYTE; count: INTEGER);
+VAR block, stream: ARRAY Aes.BlockSize OF BYTE; counter, done, i: INTEGER;
+BEGIN
+  FOR i := 0 TO NonceSize - 1 DO block[i] := nonce[i] END;
+  counter := 2; done := 0;
+  WHILE done < count DO
+    B.StoreBe32(counter, block, 12); INC(counter);
+    Aes.Encrypt(c, block, stream);
+    i := 0;
+    WHILE (i < Aes.BlockSize) & (done < count) DO
+      out[done] := W.Xor(in[done], stream[i]); INC(i); INC(done)
+    END
+  END;
+  SYSTEM.WIPE(stream)
+END Ctr;
+
+(* The tag over associated and text[0 .. count - 1] into tag[at ..]: GHASH
+   under H = E(0), masked with E(J0), J0 = nonce || 1. *)
+PROCEDURE Authenticate(VAR c: Aes.Cipher; nonce, associated, text: ARRAY OF BYTE; count: INTEGER;
+  VAR tag: ARRAY OF BYTE; at: INTEGER);
+VAR block, h, mask, lengths: ARRAY Aes.BlockSize OF BYTE; g: Ghash.Mac; i: INTEGER;
+BEGIN
+  FOR i := 0 TO Aes.BlockSize - 1 DO block[i] := 0 END;
+  Aes.Encrypt(c, block, h);
+  Ghash.Start(g, h); SYSTEM.WIPE(h);
+  Ghash.Update(g, associated); Ghash.PadToBlock(g);
+  Ghash.UpdatePart(g, text, 0, count); Ghash.PadToBlock(g);
+  B.StoreBe64(W.Shl64(LEN(associated), 3), lengths, 0); B.StoreBe64(W.Shl64(count, 3), lengths, 8);
+  Ghash.Update(g, lengths);
+  Ghash.FinishPart(g, tag, at);
+  FOR i := 0 TO NonceSize - 1 DO block[i] := nonce[i] END;
+  B.StoreBe32(1, block, 12);
+  Aes.Encrypt(c, block, mask);
+  FOR i := 0 TO Aes.BlockSize - 1 DO tag[at + i] := W.Xor(tag[at + i], mask[i]) END;
+  SYSTEM.WIPE(mask)
+END Authenticate;
+
+(** Seal under a key already expanded with Aes.Start, as a sealer that
+    keeps its key expanded does. c is unchanged. *)
+PROCEDURE SealWith*(VAR c: Aes.Cipher; nonce, plaintext, associated: ARRAY OF BYTE; VAR sealed: ARRAY OF BYTE);
+VAR n: INTEGER;
+BEGIN
+  n := LEN(plaintext);
+  ASSERT((LEN(nonce) = NonceSize) & (n <= MaxText) & (LEN(sealed) - Overhead = n));
+  Ctr(c, nonce, plaintext, sealed, n);
+  Authenticate(c, nonce, associated, sealed, n, sealed, n)
+END SealWith;
+
+(** Open under a key already expanded with Aes.Start. c is unchanged. *)
+PROCEDURE OpenWith*(VAR c: Aes.Cipher; nonce, sealed, associated: ARRAY OF BYTE; VAR plaintext: ARRAY OF BYTE): BOOLEAN;
+VAR tag: ARRAY Overhead OF BYTE; n, diff, i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ASSERT(LEN(nonce) = NonceSize);
+  ok := FALSE;
+  IF LEN(sealed) >= Overhead THEN
+    n := LEN(sealed) - Overhead;
+    ASSERT((LEN(plaintext) = n) & (n <= MaxText));
+    Authenticate(c, nonce, associated, sealed, n, tag, 0);
+    diff := 0;
+    FOR i := 0 TO Overhead - 1 DO diff := W.Or(diff, W.Xor(tag[i], sealed[n + i])) END;
+    SYSTEM.WIPE(tag);
+    IF diff = 0 THEN
+      Ctr(c, nonce, sealed, plaintext, n); ok := TRUE
+    ELSE
+      FOR i := 0 TO n - 1 DO plaintext[i] := 0 END
+    END
+  END
+  RETURN ok
+END OpenWith;
+
+(** Encrypts plaintext and authenticates it with associated under nonce:
+    sealed receives the ciphertext followed by the 16-byte tag. The nonce
+    must never repeat under one key. *)
+PROCEDURE Seal*(key, nonce, plaintext, associated: ARRAY OF BYTE; VAR sealed: ARRAY OF BYTE);
+VAR c: Aes.Cipher;
+BEGIN
+  Aes.Start(c, key); SealWith(c, nonce, plaintext, associated, sealed); Aes.Wipe(c)
+END Seal;
+
+(** Checks and decrypts sealed (ciphertext and tag) with associated under
+    nonce into plaintext, which must be LEN(sealed) - Overhead bytes.
+    Whether the tag matched. *)
+PROCEDURE Open*(key, nonce, sealed, associated: ARRAY OF BYTE; VAR plaintext: ARRAY OF BYTE): BOOLEAN;
+VAR c: Aes.Cipher; ok: BOOLEAN;
+BEGIN
+  Aes.Start(c, key); ok := OpenWith(c, nonce, sealed, associated, plaintext); Aes.Wipe(c)
+  RETURN ok
+END Open;
+
+END Crypto.Hazmat.AesGcm.

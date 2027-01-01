@@ -1,0 +1,96 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Bytes for the ciphers and hashes: words loaded and stored in a stated
+    byte order, and comparison in constant time. To wipe a fixed array of your own, use
+    SYSTEM.WIPE on it.
+
+    Loads and stores read only the offset, never a byte's value, to decide
+    what to do. An offset that leaves too few bytes traps, as any index out
+    of range does: it is a programming error. Little-endian puts the least
+    significant byte first (ChaCha20, Poly1305, BLAKE2, Keccak), big-endian
+    the most significant (SHA-2, AES, GHASH). Nothing depends on the
+    machine's own byte order. *)
+MODULE Crypto.Bytes;
+IMPORT W := Crypto.Words;
+
+(** The low eight bits of x. *)
+PROCEDURE Low(x: INTEGER): INTEGER;
+  RETURN ORD(BITS(x) * {0 .. 7})
+END Low;
+
+(** The 32-bit word whose little-endian bytes are b[at .. at + 3]. *)
+PROCEDURE LoadLe32*(b: ARRAY OF BYTE; at: INTEGER): INTEGER;
+  RETURN ORD(BITS(b[at]) + BITS(LSL(b[at + 1], 8)) + BITS(LSL(b[at + 2], 16)) + BITS(LSL(b[at + 3], 24)))
+END LoadLe32;
+
+(** The 32-bit word whose big-endian bytes are b[at .. at + 3]. *)
+PROCEDURE LoadBe32*(b: ARRAY OF BYTE; at: INTEGER): INTEGER;
+  RETURN ORD(BITS(b[at + 3]) + BITS(LSL(b[at + 2], 8)) + BITS(LSL(b[at + 1], 16)) + BITS(LSL(b[at], 24)))
+END LoadBe32;
+
+(** The 64-bit word whose little-endian bytes are b[at .. at + 7]. *)
+PROCEDURE LoadLe64*(b: ARRAY OF BYTE; at: INTEGER): INTEGER;
+  RETURN W.Or(LoadLe32(b, at), LSL(LoadLe32(b, at + 4), 32))
+END LoadLe64;
+
+(** The 64-bit word whose big-endian bytes are b[at .. at + 7]. *)
+PROCEDURE LoadBe64*(b: ARRAY OF BYTE; at: INTEGER): INTEGER;
+  RETURN W.Or(LoadBe32(b, at + 4), LSL(LoadBe32(b, at), 32))
+END LoadBe64;
+
+(** Writes the low 32 bits of v into b[at .. at + 3], least significant
+    byte first. *)
+PROCEDURE StoreLe32*(v: INTEGER; VAR b: ARRAY OF BYTE; at: INTEGER);
+BEGIN
+  b[at] := Low(v); b[at + 1] := Low(ASR(v, 8));
+  b[at + 2] := Low(ASR(v, 16)); b[at + 3] := Low(ASR(v, 24))
+END StoreLe32;
+
+(** Writes the low 32 bits of v into b[at .. at + 3], most significant
+    byte first. *)
+PROCEDURE StoreBe32*(v: INTEGER; VAR b: ARRAY OF BYTE; at: INTEGER);
+BEGIN
+  b[at] := Low(ASR(v, 24)); b[at + 1] := Low(ASR(v, 16));
+  b[at + 2] := Low(ASR(v, 8)); b[at + 3] := Low(v)
+END StoreBe32;
+
+(** Writes the 64-bit word v into b[at .. at + 7], least significant byte
+    first. *)
+PROCEDURE StoreLe64*(v: INTEGER; VAR b: ARRAY OF BYTE; at: INTEGER);
+BEGIN
+  StoreLe32(v, b, at); StoreLe32(ASR(v, 32), b, at + 4)
+END StoreLe64;
+
+(** Writes the 64-bit word v into b[at .. at + 7], most significant byte
+    first. *)
+PROCEDURE StoreBe64*(v: INTEGER; VAR b: ARRAY OF BYTE; at: INTEGER);
+BEGIN
+  StoreBe32(ASR(v, 32), b, at); StoreBe32(v, b, at + 4)
+END StoreBe64;
+
+(** Whether a and b hold the same bytes. Every byte is read whatever the
+    earlier ones were, so the time taken depends only on the lengths, which
+    are public. Arrays of different lengths are not equal. *)
+PROCEDURE Equal*(a, b: ARRAY OF BYTE): BOOLEAN;
+VAR i, diff: INTEGER;
+BEGIN
+  diff := 0;
+  IF LEN(a) = LEN(b) THEN
+    FOR i := 0 TO LEN(a) - 1 DO diff := W.Or(diff, W.Xor(a[i], b[i])) END
+  ELSE
+    diff := 1
+  END
+  RETURN diff = 0
+END Equal;
+
+(** Copies all of src into dst, which must be exactly as long; a different
+    length traps. *)
+PROCEDURE Copy*(src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(LEN(src) = LEN(dst));
+  FOR i := 0 TO LEN(src) - 1 DO dst[i] := src[i] END
+END Copy;
+
+END Crypto.Bytes.

@@ -1,0 +1,351 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** BLAKE3 (O'Connor, Aumasson, Neves and Wilcox-O'Hearn, "BLAKE3: one
+    function, fast everywhere"): a hash, a keyed hash and a key derivation
+    function, each with output as long as the caller asks.
+
+        Blake3.Digest(message, out)                   (* fills all of out *)
+        Blake3.DigestKeyed(key, message, tag)         (* a MAC or a PRF *)
+        Blake3.Derive(context, secret, subkey)
+
+        Blake3.Start(s);                              (* streaming *)
+        Blake3.Update(s, header); Blake3.Update(s, WINDOW(buffer, 0, n));
+        Blake3.Squeeze(s, first); Blake3.Finish(s, rest)
+
+    The three modes never give the same output for the same input. A State
+    absorbs, then squeezes: the first Squeeze or Finish ends absorbing, and
+    absorbing after it traps. Squeezing 10 bytes and then 20 gives the same
+    30 bytes as squeezing 30. The output does not depend on how much of it
+    is asked for: a short output is the start of a longer one. The usual
+    length is Size, which gives 128 bits of security. Input and output may
+    be empty. The output array may be the message or the key: both are read
+    before it is written.
+
+    Compare a tag with Crypto.Bytes.Equal. The context of a derivation is a
+    constant of the program, not a secret, a salt or anything received: the
+    specification asks for one that is unique to the application and the
+    purpose, such as "example.com 2026-01-31 12:00:00 session key".
+
+    Finish ends the state and wipes it; Wipe ends it without output. Using a
+    state that was never started, or has ended, traps. A State copied by
+    assignment continues alone, so a common prefix is hashed once; finish or
+    wipe both. BLAKE3 is written for secret input: no byte of a message, a
+    key or an output steers a branch or an index, only lengths and counters
+    do. The compiler does not check that; see the README. Nothing here
+    allocates. *)
+MODULE Crypto.Blake3;
+IMPORT SYSTEM, Binary, Bytes, U64 := Bits.U64, W := Crypto.Words;
+
+CONST
+  (** The length of a key in bytes. LIMITS.md#blake3 *)
+  KeySize* = 32;
+  (** The usual output length in bytes. Any other may be asked for.
+      LIMITS.md#blake3 *)
+  Size* = 32;
+
+  (* A block and a chaining value in bytes, a chunk in blocks (2.2, 2.4). *)
+  Block = 64;  (* LIMITS.md#blake3 *)
+  Chain = 32;  (* LIMITS.md#blake3 *)
+  ChunkBlocks = 16;  (* LIMITS.md#blake3 *)
+  (* The heights a complete subtree of fewer than 2^64 bytes can have. *)
+  Heights = 54;  (* LIMITS.md#blake3 *)
+  Rounds = 7;  (* LIMITS.md#blake3 *)
+
+  (* Domain flags (Table 3). Each is one bit, so different flags add. *)
+  ChunkStart = 1; ChunkEnd = 2; Parent = 4; Root = 8;
+  Keyed = 16; DeriveContext = 32; DeriveMaterial = 64;
+
+TYPE
+  ChainingValue = ARRAY Chain OF BYTE;
+  Words = ARRAY 16 OF INTEGER;  (* 32-bit words. LIMITS.md#blake3 *)
+
+  (** A BLAKE3 computation in progress. *)
+  State* = RECORD
+    key: ChainingValue;  (* what every chunk and parent starts from *)
+    chain: ChainingValue;  (* the chunk's chaining value; the root's while squeezing *)
+    block: ARRAY Block OF BYTE;  (* the block being filled; the root's while squeezing *)
+    (* The complete subtrees left of the current chunk. The one of 2^h
+       chunks is there when bit h of counter is set. *)
+    subtrees: ARRAY Heights OF ChainingValue;
+    output: ARRAY Block OF BYTE;  (* the output block being given out *)
+    used: INTEGER;  (* bytes in block *)
+    blocks: INTEGER;  (* blocks of this chunk already compressed *)
+    counter: INTEGER;  (* chunks completed; output blocks made while squeezing *)
+    given: INTEGER;  (* bytes of output already given out *)
+    flags: INTEGER;  (* the mode's; the root's while squeezing *)
+    started, squeezing: BOOLEAN
+  END;
+
+VAR
+  iv: ARRAY 8 OF INTEGER;  (* LIMITS.md#blake3 *)
+  order: ARRAY Rounds, 16 OF INTEGER;  (* the message word each round takes. LIMITS.md#blake3 *)
+
+(* The quarter-round G (2.2). *)
+PROCEDURE Mix(VAR v: Words; a, b, c, d, x, y: INTEGER);
+BEGIN
+  v[a] := W.Add32(W.Add32(v[a], v[b]), x); v[d] := W.Ror32(W.Xor(v[d], v[a]), 16);
+  v[c] := W.Add32(v[c], v[d]); v[b] := W.Ror32(W.Xor(v[b], v[c]), 12);
+  v[a] := W.Add32(W.Add32(v[a], v[b]), y); v[d] := W.Ror32(W.Xor(v[d], v[a]), 8);
+  v[c] := W.Add32(v[c], v[d]); v[b] := W.Ror32(W.Xor(v[b], v[c]), 7)
+END Mix;
+
+(* The compression function (2.2) of the chaining value chain, one 64-byte
+   block, the 64-bit counter, the number of input bytes in the block and
+   the domain flags. Leaves its sixteen output words in v; the first eight
+   are the next chaining value. LIMITS.md#blake3 *)
+PROCEDURE Compress(chain, block: ARRAY OF BYTE; counter, length, flags: INTEGER; VAR v: Words);
+VAR h, m: Words; i, r, pos: INTEGER;
+BEGIN
+  pos := 0; FOR i := 0 TO 7 DO ASSERT(Binary.ReadU32LE(chain, pos, h[i])) END;
+  pos := 0; FOR i := 0 TO 15 DO ASSERT(Binary.ReadU32LE(block, pos, m[i])) END;
+  FOR i := 0 TO 7 DO v[i] := h[i] END;
+  FOR i := 0 TO 3 DO v[8 + i] := iv[i] END;
+  v[12] := W.And(counter, W.Max32); v[13] := W.Shr64(counter, 32);
+  v[14] := length; v[15] := flags;
+  FOR r := 0 TO Rounds - 1 DO
+    Mix(v, 0, 4, 8, 12, m[order[r, 0]], m[order[r, 1]]);
+    Mix(v, 1, 5, 9, 13, m[order[r, 2]], m[order[r, 3]]);
+    Mix(v, 2, 6, 10, 14, m[order[r, 4]], m[order[r, 5]]);
+    Mix(v, 3, 7, 11, 15, m[order[r, 6]], m[order[r, 7]]);
+    Mix(v, 0, 5, 10, 15, m[order[r, 8]], m[order[r, 9]]);
+    Mix(v, 1, 6, 11, 12, m[order[r, 10]], m[order[r, 11]]);
+    Mix(v, 2, 7, 8, 13, m[order[r, 12]], m[order[r, 13]]);
+    Mix(v, 3, 4, 9, 14, m[order[r, 14]], m[order[r, 15]])
+  END;
+  FOR i := 0 TO 7 DO v[i] := W.Xor(v[i], v[8 + i]); v[8 + i] := W.Xor(v[8 + i], h[i]) END
+END Compress;
+
+(* Fills out, 32 or 64 bytes, with the first words of v, little-endian. Two
+   words go in one 64-bit store: stdlib's 32-bit store compares the value,
+   which may be secret, with its range. *)
+PROCEDURE Store(v: Words; VAR out: ARRAY OF BYTE);
+VAR i, pos: INTEGER;
+BEGIN
+  i := 0; pos := 0;
+  WHILE pos < LEN(out) DO
+    ASSERT(Binary.WriteU64LE(out, pos, U64.FromWord(W.Or(v[i], LSL(v[i + 1], 32)))));
+    INC(i, 2)
+  END
+END Store;
+
+(** Overwrites s with zeros and ends it. Using it again traps until it is
+    started. *)
+PROCEDURE Wipe*(VAR s: State);
+VAR height: INTEGER;
+BEGIN
+  SYSTEM.WIPE(s.key); SYSTEM.WIPE(s.chain); SYSTEM.WIPE(s.block); SYSTEM.WIPE(s.output);
+  FOR height := 0 TO Heights - 1 DO SYSTEM.WIPE(s.subtrees[height]) END;
+  s.used := 0; s.blocks := 0; s.counter := 0; s.given := 0; s.flags := 0;
+  s.started := FALSE; s.squeezing := FALSE
+END Wipe;
+
+(* Makes s a computation in the mode of flags under key that has absorbed
+   nothing. *)
+PROCEDURE StartWith(VAR s: State; key: ChainingValue; flags: INTEGER);
+BEGIN
+  Wipe(s); s.key := key; s.chain := key; s.flags := flags; s.started := TRUE
+END StartWith;
+
+(* The same with the initial value as the key (2.3). *)
+PROCEDURE StartUnkeyed(VAR s: State; flags: INTEGER);
+VAR v: Words; key: ChainingValue; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(iv) - 1 DO v[i] := iv[i] END;
+  Store(v, key); StartWith(s, key, flags)
+END StartUnkeyed;
+
+(** Starts the hash. *)
+PROCEDURE Start*(VAR s: State);
+BEGIN
+  StartUnkeyed(s, 0)
+END Start;
+
+(** Starts the keyed hash under key, which must be exactly KeySize bytes;
+    another length traps. *)
+PROCEDURE StartKeyed*(VAR s: State; key: ARRAY OF BYTE);
+VAR own: ChainingValue;
+BEGIN
+  DEFER SYSTEM.WIPE(own);
+  ASSERT((LEN(key) = KeySize) & Bytes.Copy(key, 0, KeySize, own, 0));
+  StartWith(s, own, Keyed)
+END StartKeyed;
+
+(* Replaces s.chain by the chaining value of a block compressed onto it. *)
+PROCEDURE Advance(VAR s: State; block: ARRAY OF BYTE; counter, length, flags: INTEGER);
+VAR v: Words;
+BEGIN
+  Compress(s.chain, block, counter, length, flags, v); Store(v, s.chain)
+END Advance;
+
+(* Readies s for the compression of a parent (2.5): its children, the
+   subtree at height and s.chain to the right of it, go into s.block, whose
+   content must be done with, and the key into s.chain. *)
+PROCEDURE Join(VAR s: State; height: INTEGER);
+BEGIN
+  ASSERT(Bytes.Copy(s.subtrees[height], 0, Chain, s.block, 0));
+  ASSERT(Bytes.Copy(s.chain, 0, Chain, s.block, Chain));
+  s.chain := s.key
+END Join;
+
+(* Puts the chunk just completed, whose chaining value is in s.chain, among
+   the subtrees. The subtrees are the 1 bits of the number of chunks, so
+   one more chunk is 1 added with carries: it joins the subtree at each
+   height whose bit is set, and the result settles at the first height
+   whose bit is clear. More input has arrived, so none of these is the
+   root. Input of 2^64 bytes would carry past the last height, and trap. *)
+PROCEDURE EndChunk(VAR s: State);
+VAR height: INTEGER;
+BEGIN
+  height := 0;
+  WHILE height IN BITS(s.counter) DO
+    Join(s, height); Advance(s, s.block, 0, Block, s.flags + Parent);
+    INC(height)
+  END;
+  s.subtrees[height] := s.chain;
+  s.chain := s.key; INC(s.counter); s.blocks := 0
+END EndChunk;
+
+(* Compresses one full block of input into the current chunk. More input
+   has arrived, so it is not the last. It is s.block or, when s.block holds
+   nothing, a block of the caller's. *)
+PROCEDURE Fold(VAR s: State; block: ARRAY OF BYTE);
+VAR flags: INTEGER;
+BEGIN
+  flags := s.flags;
+  IF s.blocks = 0 THEN INC(flags, ChunkStart) END;
+  IF s.blocks = ChunkBlocks - 1 THEN INC(flags, ChunkEnd) END;
+  Advance(s, block, s.counter, Block, flags);
+  INC(s.blocks);
+  IF s.blocks = ChunkBlocks THEN EndChunk(s) END
+END Fold;
+
+(** Absorbs all of data after everything absorbed so far. Traps once
+    squeezing has begun. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE);
+VAR done, n: INTEGER;
+BEGIN
+  ASSERT(s.started & ~s.squeezing);
+  done := 0;
+  (* The last block of the input is compressed with other flags, so a full
+     block waits until more input arrives. *)
+  WHILE done < LEN(data) DO
+    IF s.used = Block THEN Fold(s, s.block); s.used := 0 END;
+    n := LEN(data) - done;
+    IF (s.used = 0) & (n > Block) THEN
+      Fold(s, WINDOW(data, done, Block)); INC(done, Block)
+    ELSE
+      IF n > Block - s.used THEN n := Block - s.used END;
+      ASSERT(Bytes.Copy(data, done, n, s.block, s.used));
+      INC(s.used, n); INC(done, n)
+    END
+  END
+END Update;
+
+(* Ends absorbing: compresses every node but the root, and leaves the
+   root's inputs in chain, block, used and flags for NextOutput. *)
+PROCEDURE EndInput(VAR s: State);
+VAR chunks, counter, flags, height, i: INTEGER;
+BEGIN
+  FOR i := s.used TO Block - 1 DO s.block[i] := 0 END;
+  chunks := s.counter; counter := chunks;
+  flags := s.flags + ChunkEnd;
+  IF s.blocks = 0 THEN INC(flags, ChunkStart) END;
+  FOR height := 0 TO Heights - 1 DO
+    IF height IN BITS(chunks) THEN
+      Advance(s, s.block, counter, s.used, flags); Join(s, height);
+      counter := 0; s.used := Block; flags := s.flags + Parent
+    END
+  END;
+  s.flags := flags + Root; s.counter := 0; s.given := Block; s.squeezing := TRUE
+END EndInput;
+
+(* Fills s.output with the next 64 bytes of output: the root compression's
+   whole output, with the output block's number as the counter (2.6). *)
+PROCEDURE NextOutput(VAR s: State);
+VAR v: Words;
+BEGIN
+  Compress(s.chain, s.block, s.counter, s.used, s.flags, v); Store(v, s.output);
+  INC(s.counter); s.given := 0
+END NextOutput;
+
+(** Fills all of out with the next output bytes. *)
+PROCEDURE Squeeze*(VAR s: State; VAR out: ARRAY OF BYTE);
+VAR done, n: INTEGER;
+BEGIN
+  ASSERT(s.started);
+  IF ~s.squeezing THEN EndInput(s) END;
+  done := 0;
+  WHILE done < LEN(out) DO
+    IF s.given = Block THEN NextOutput(s) END;
+    n := LEN(out) - done;
+    IF n > Block - s.given THEN n := Block - s.given END;
+    ASSERT(Bytes.Copy(s.output, s.given, n, out, done));
+    INC(s.given, n); INC(done, n)
+  END
+END Squeeze;
+
+(** Fills all of out with the next output bytes, and ends s, wiping it. *)
+PROCEDURE Finish*(VAR s: State; VAR out: ARRAY OF BYTE);
+BEGIN
+  Squeeze(s, out); Wipe(s)
+END Finish;
+
+(** Starts a key derivation: what s absorbs from here is the key material,
+    of any length. context is a constant of the program, unique to the
+    application and the purpose. *)
+PROCEDURE StartDerive*(VAR s: State; context: ARRAY OF BYTE);
+VAR key: ChainingValue;
+BEGIN
+  DEFER SYSTEM.WIPE(key);
+  StartUnkeyed(s, DeriveContext); Update(s, context); Finish(s, key);
+  StartWith(s, key, DeriveMaterial)
+END StartDerive;
+
+(** Fills all of out with the hash of data. *)
+PROCEDURE Digest*(data: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+VAR s: State;
+BEGIN
+  Start(s); Update(s, data); Finish(s, out)
+END Digest;
+
+(** Fills all of out with the keyed hash of data under key, which must be
+    exactly KeySize bytes. *)
+PROCEDURE DigestKeyed*(key, data: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+VAR s: State;
+BEGIN
+  StartKeyed(s, key); Update(s, data); Finish(s, out)
+END DigestKeyed;
+
+(** Fills all of out with key material derived from material for context. *)
+PROCEDURE Derive*(context, material: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+VAR s: State;
+BEGIN
+  StartDerive(s, context); Update(s, material); Finish(s, out)
+END Derive;
+
+PROCEDURE SetOrder(i, a, b, c, d: INTEGER);
+BEGIN
+  order[1, i] := a; order[1, i + 1] := b; order[1, i + 2] := c; order[1, i + 3] := d
+END SetOrder;
+
+(* The words of round 0 come in order, those of round 1 as Table 2 says,
+   and each later round applies Table 2 to the one before.
+   LIMITS.md#blake3 *)
+PROCEDURE SetRounds;
+VAR r, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO order[0, i] := i END;
+  SetOrder(0, 2, 6, 3, 10); SetOrder(4, 7, 0, 4, 13);
+  SetOrder(8, 1, 11, 12, 5); SetOrder(12, 9, 14, 15, 8);
+  FOR r := 2 TO Rounds - 1 DO
+    FOR i := 0 TO 15 DO order[r, i] := order[r - 1, order[1, i]] END
+  END
+END SetRounds;
+
+BEGIN
+  (* Table 1. *)
+  iv[0] := 06A09E667H; iv[1] := 0BB67AE85H; iv[2] := 03C6EF372H; iv[3] := 0A54FF53AH;
+  iv[4] := 0510E527FH; iv[5] := 09B05688CH; iv[6] := 01F83D9ABH; iv[7] := 05BE0CD19H;
+  SetRounds
+END Crypto.Blake3.

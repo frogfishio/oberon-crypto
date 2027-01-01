@@ -1,0 +1,89 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* The streaming forms against the one-call forms, on published values:
+   HMAC split anywhere and truncated (RFC 4231 test case 2); HKDF's
+   Extract, Expand and FromKey against Derive (RFC 5869 test case 1);
+   SHAKE squeezed in pieces; a finished computation reports size 0; and
+   the comparison helpers. *)
+MODULE Contracts;
+IMPORT Check, H := Crypto.Hash, Hmac := Crypto.Hmac, Hkdf := Crypto.Hkdf,
+  Shake := Crypto.Shake, B := Crypto.Bytes;
+
+CONST
+  Jefe = "4a656665";
+  Want = "7768617420646f2079612077616e7420666f72206e6f7468696e673f";
+  JefeSha256 = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+  Ikm = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
+  Salt = "000102030405060708090a0b0c";
+  Info = "f0f1f2f3f4f5f6f7f8f9";
+  Prk = "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5";
+  Okm = "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865";
+
+PROCEDURE Macs;
+VAR key: ARRAY 4 OF BYTE; data: ARRAY 28 OF BYTE; tag: ARRAY 32 OF BYTE; short: ARRAY 16 OF BYTE;
+  m, copy: Hmac.Mac; i: INTEGER; ok: BOOLEAN;
+BEGIN
+  Check.Decode(Jefe, key); Check.Decode(Want, data);
+  ok := TRUE;
+  FOR i := 0 TO LEN(data) DO
+    Hmac.Start(m, H.Sha256, key);
+    Hmac.UpdatePart(m, data, 0, i); Hmac.UpdatePart(m, data, i, LEN(data) - i);
+    Hmac.Finish(m, tag);
+    ok := ok & Check.Same(tag, JefeSha256) & (Hmac.Size(m) = 0)
+  END;
+  Check.That(ok, "HMAC split at every point");
+  Hmac.Start(m, H.Sha256, key); Hmac.UpdatePart(m, data, 0, 10);
+  copy := m;
+  Hmac.UpdatePart(copy, data, 10, 18); Hmac.UpdatePart(m, data, 10, 18);
+  Check.That(Hmac.FinishVerify(copy, tag), "HMAC copy verifies");
+  Hmac.Finish(m, tag);
+  Check.That(Check.Same(tag, JefeSha256), "HMAC copied mid-message");
+  FOR i := 0 TO 15 DO short[i] := tag[i] END;
+  Check.That(Hmac.Verify(H.Sha256, key, data, short), "HMAC accepts a truncated tag");
+  short[15] := ORD(BITS(short[15]) / {7});
+  Check.That(~Hmac.Verify(H.Sha256, key, data, short), "HMAC refuses a changed truncated tag")
+END Macs;
+
+PROCEDURE Kdfs;
+VAR ikm: ARRAY 22 OF BYTE; salt: ARRAY 13 OF BYTE; info: ARRAY 10 OF BYTE; prk: ARRAY 32 OF BYTE;
+  okm, again: ARRAY 42 OF BYTE; p: Hkdf.Prk;
+BEGIN
+  Check.Decode(Ikm, ikm); Check.Decode(Salt, salt); Check.Decode(Info, info); Check.Decode(Prk, prk);
+  Hkdf.Extract(p, H.Sha256, salt, ikm);
+  Hkdf.Expand(p, info, okm); Hkdf.Expand(p, info, again); Hkdf.Wipe(p);
+  Check.That(Check.Same(okm, Okm) & B.Equal(okm, again), "HKDF expands twice from one Extract");
+  Hkdf.FromKey(p, H.Sha256, prk); Hkdf.Expand(p, info, okm); Hkdf.Wipe(p);
+  Check.That(Check.Same(okm, Okm), "HKDF from the RFC's PRK")
+END Kdfs;
+
+PROCEDURE Xofs;
+VAR whole: ARRAY 300 OF BYTE; a: ARRAY 1 OF BYTE; b: ARRAY 167 OF BYTE; c: ARRAY 132 OF BYTE;
+  data: ARRAY 3 OF BYTE; x: Shake.Xof; i: INTEGER; ok: BOOLEAN;
+BEGIN
+  data[0] := 61H; data[1] := 62H; data[2] := 63H;
+  Shake.Digest(Shake.Shake128, data, whole);
+  Shake.Start(x, Shake.Shake128); Shake.Absorb(x, data);
+  Shake.Squeeze(x, a); Shake.Squeeze(x, b); Shake.Squeeze(x, c); Shake.Wipe(x);
+  ok := a[0] = whole[0];
+  FOR i := 0 TO LEN(b) - 1 DO ok := ok & (b[i] = whole[1 + i]) END;
+  FOR i := 0 TO LEN(c) - 1 DO ok := ok & (c[i] = whole[1 + LEN(b) + i]) END;
+  Check.That(ok, "SHAKE128 squeezed as 1, 167 and 132 bytes across the rate")
+END Xofs;
+
+PROCEDURE Helpers;
+VAR a, b: ARRAY 4 OF BYTE; c: ARRAY 5 OF BYTE;
+BEGIN
+  Check.Decode("01020304", a); Check.Decode("01020304", b); Check.Decode("0102030400", c);
+  Check.That(B.Equal(a, b), "Bytes.Equal on equal arrays");
+  b[3] := 5;
+  Check.That(~B.Equal(a, b), "Bytes.Equal on a last byte that differs");
+  Check.That(~B.Equal(a, c), "Bytes.Equal on different lengths")
+END Helpers;
+
+PROCEDURE Run*;
+BEGIN
+  Macs; Kdfs; Xofs; Helpers
+END Run;
+
+END Contracts.

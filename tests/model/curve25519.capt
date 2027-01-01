@@ -1,0 +1,874 @@
+;; SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft
+;; SPDX-License-Identifier: MIT
+;;
+;; An independent model of edwards25519, and the generator of
+;; tests/src/Curve25519Vectors.ob. It needs Captain 0.7.3 build 1000 or later.
+;;
+;; It shares no method with Crypto.Hazmat.Field25519, Scalar25519 and
+;; Edwards25519:
+;;   numbers   digits in base 2^48 held in Decimals at scale 0, multiplied by
+;;             the schoolbook method and reduced by long division, the same
+;;             for either modulus, knowing nothing of the form of 2^255 - 19;
+;;   inverses  a plain square-and-multiply power, bit by bit;
+;;   roots     a^((p + 3) / 8) of the quotient, not RFC 8032's ratio;
+;;   points    the addition law of the affine curve itself,
+;;                 x3 = (x1 y2 + x2 y1) / (1 + d x1 x2 y1 y2)
+;;                 y3 = (y1 y2 + x1 x2) / (1 - d x1 x2 y1 y2),
+;;             on fractions with one denominator, doubling included;
+;;   products  double-and-add, bit by bit.
+;;
+;; The model is itself held to the published values of RFC 8032 section 7.1
+;; (tests/vectors/curve25519/rfc8032.txt): `vectors` refuses to write unless
+;; each secret key gives its public key and each signature satisfies its
+;; equation. SHA-512 there is the host's sha512sum.
+;;
+;;   captain build tests/model/curve25519.capt -o curve25519.capb
+;;   captain run curve25519.capb vectors rfc=tests/vectors/curve25519/rfc8032.txt \
+;;     out=NEW.ob --allow-exec --allow-write DIR     writes the module to a new file
+;;   captain run curve25519.capb order               the order's digits in base 2^28
+module Crypto::Curve25519.
+
+struct Modulus { digits: List[Decimal], top: Decimal }.
+struct Point { x: List[Decimal], y: List[Decimal], z: List[Decimal] }.
+struct Root { found: bool, root: List[Decimal] }.
+struct Read { valid: bool, point: Point }.
+struct Curve { p: Modulus, l: Modulus, d: List[Decimal], base: Point, eighth: Point, powers: List[Point] }.
+struct Published { secret: Text, public: Text, message: Text, signature: Text }.
+
+;; --- numbers ---------------------------------------------------------------------------
+
+;; The base, 2^48.
+radix x: i32 -> Decimal [ ret 281474976710656 as: Decimal. ].
+zero x: i32 -> Decimal [ ret 0 as: Decimal. ].
+
+down value: Decimal by: Decimal -> Decimal [ ret value divide: by scale: 0 rounding: #Floor. ].
+
+;; `count` digits from 0 to 2^48 - 1 for the number whose digits, of any size
+;; or sign, are given. The number must fit.
+carry columns: List[Decimal] count: i32 -> List[Decimal] [
+  b := radix x: 0.
+  out := List empty: Decimal.
+  c := zero x: 0.
+  i := 0.
+  [ i < count ] whileTrue: [
+    (i < (columns count)) ifTrue: [ c := c + (columns at: i) ].
+    q := down value: c by: b.
+    out := out push: c - (q * b).
+    c := q.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+small n: i32 -> List[Decimal] [
+  ret carry columns: ((List empty: Decimal) push: (n as: Decimal)) count: 6.
+].
+
+plus a: List[Decimal] b: List[Decimal] -> List[Decimal] [
+  out := List empty: Decimal.
+  i := 0.
+  [ i < (a count) ] whileTrue: [ out := out push: (a at: i) + (b at: i). i := i + 1. ].
+  ret carry columns: out count: (a count).
+].
+
+minus a: List[Decimal] b: List[Decimal] -> List[Decimal] [
+  out := List empty: Decimal.
+  i := 0.
+  [ i < (a count) ] whileTrue: [ out := out push: (a at: i) - (b at: i). i := i + 1. ].
+  ret carry columns: out count: (a count).
+].
+
+;; 2^n in `count` digits.
+power2 n: i32 count: i32 -> List[Decimal] [
+  digit := 1 as: Decimal.
+  k := n - ((n / 48) * 48).
+  [ k > 0 ] whileTrue: [ digit := digit + digit. k := k - 1. ].
+  out := List empty: Decimal.
+  i := 0.
+  [ i < count ] whileTrue: [
+    out := out push: ((i = (n / 48)) ifTrue: [ digit ] ifFalse: [ zero x: 0 ]).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+less a: List[Decimal] than: List[Decimal] -> bool [
+  i := (a count) - 1.
+  [ i >= 0 ] whileTrue: [
+    ((a at: i) < (than at: i)) ifTrue: [ ret true ].
+    ((a at: i) > (than at: i)) ifTrue: [ ret false ].
+    i := i - 1.
+  ].
+  ret false.
+].
+
+same a: List[Decimal] b: List[Decimal] -> bool [
+  ret (((less a: a than: b) not) & ((less a: b than: a) not)).
+].
+
+;; The full product, twice as many digits. A column is at most 11 times 2^96.
+times a: List[Decimal] b: List[Decimal] -> List[Decimal] [
+  n := (a count).
+  out := List empty: Decimal.
+  k := 0.
+  [ k < (n * 2) ] whileTrue: [
+    t := zero x: 0.
+    i := (k < n) ifTrue: [ 0 ] ifFalse: [ k - n + 1 ].
+    [ (i < n) & (i <= k) ] whileTrue: [ t := t + ((a at: i) * (b at: k - i)). i := i + 1. ].
+    out := out push: t.
+    k := k + 1.
+  ].
+  ret carry columns: out count: n * 2.
+].
+
+;; A modulus of six digits, and its two highest as one number.
+modulus digits: List[Decimal] -> Modulus [
+  ret Modulus { digits: digits, top: ((digits at: 5) * (radix x: 0)) + (digits at: 4) }.
+].
+
+;; Long division, a digit of the quotient at a time. The remainder takes in the
+;; next digit of a; the quotient digit is guessed from the three highest digits
+;; over the two of m, too low by at most 1; so the remainder stays below 2 m
+;; and one subtraction at the end is enough.
+reduce a: List[Decimal] m: Modulus -> List[Decimal] [
+  b := radix x: 0.
+  ;; the five highest digits are below m already
+  r := List empty: Decimal.
+  k := (a count) - 5.
+  [ (r count) < 5 ] whileTrue: [ r := r push: (a at: k + (r count)) ].
+  r := r push: (zero x: 0).
+  k := k - 1.
+  [ k >= 0 ] whileTrue: [
+    s := (List empty: Decimal) push: (a at: k).
+    r forEach: [ :digit | s := s push: digit ].
+    high := ((((s at: 6) * b) + (s at: 5)) * b) + (s at: 4).
+    q := down value: high by: (m top) + (1 as: Decimal).
+    rest := List empty: Decimal.
+    i := 0.
+    [ i < 6 ] whileTrue: [ rest := rest push: (s at: i) - (q * ((m digits) at: i)). i := i + 1. ].
+    r := carry columns: (rest push: (s at: 6)) count: 6.
+    k := k - 1.
+  ].
+  (less a: r than: (m digits)) ifTrue: [ ret r ].
+  ret minus a: r b: (m digits).
+].
+
+;; --- arithmetic modulo m, on reduced numbers -----------------------------------------------
+
+add a: List[Decimal] b: List[Decimal] m: Modulus -> List[Decimal] [ ret reduce a: (plus a: a b: b) m: m. ].
+subtract a: List[Decimal] b: List[Decimal] m: Modulus -> List[Decimal] [
+  ret reduce a: (minus a: (plus a: a b: (m digits)) b: b) m: m.
+].
+multiply a: List[Decimal] b: List[Decimal] m: Modulus -> List[Decimal] [ ret reduce a: (times a: a b: b) m: m. ].
+
+;; The bits of a number, the lowest first, up to the highest that is set.
+bits n: List[Decimal] -> List[bool] [
+  two := 2 as: Decimal.
+  out := List empty: bool.
+  zeros := 0.
+  n forEach: [ :digit |
+    v := digit.
+    i := 0.
+    [ i < 48 ] whileTrue: [
+      half := down value: v by: two.
+      ((v - (half * two)) = (zero x: 0)) ifTrue: [ zeros := zeros + 1 ] ifFalse: [
+        [ zeros > 0 ] whileTrue: [ out := out push: false. zeros := zeros - 1. ].
+        out := out push: true.
+      ].
+      v := half.
+      i := i + 1.
+    ].
+  ].
+  ret out.
+].
+
+power a: List[Decimal] to: List[Decimal] m: Modulus -> List[Decimal] [
+  result := small n: 1.
+  square := a.
+  (bits n: to) forEach: [ :bit |
+    bit ifTrue: [ result := multiply a: result b: square m: m ].
+    square := multiply a: square b: square m: m.
+  ].
+  ret result.
+].
+
+;; 1 / a modulo the prime m, and 0 for 0.
+inverse a: List[Decimal] m: Modulus -> List[Decimal] [
+  ret power a: a to: (minus a: (m digits) b: (small n: 2)) m: m.
+].
+
+odd a: List[Decimal] -> bool [
+  half := down value: (a at: 0) by: (2 as: Decimal).
+  ret (((half + half) = (a at: 0)) not).
+].
+isZero a: List[Decimal] -> bool [ ret same a: a b: (small n: 0). ].
+
+;; n divided by 8, for an n that 8 divides.
+eighth n: List[Decimal] -> List[Decimal] [
+  scale := down value: (radix x: 0) by: (8 as: Decimal).
+  whole := List empty: Decimal.
+  part := List empty: Decimal.
+  n forEach: [ :digit |
+    q := down value: digit by: (8 as: Decimal).
+    whole := whole push: q.
+    part := part push: (digit - (q * (8 as: Decimal))) * scale.
+  ].
+  shifted := List empty: Decimal.
+  i := 1.
+  [ i < 6 ] whileTrue: [ shifted := shifted push: (part at: i). i := i + 1. ].
+  ret plus a: whole b: (shifted push: (zero x: 0)).
+].
+
+;; The even square root of u / v, for p = 5 modulo 8: when a is a square,
+;; a^((p + 3) / 8) is a root of it or of -a, and 2^((p - 1) / 4) is a root of -1.
+;; Nothing when there is none or v is 0 and u is not.
+root u: List[Decimal] v: List[Decimal] p: Modulus -> Root [
+  none := Root { found: false, root: (small n: 0) }.
+  (isZero a: u) ifTrue: [ ret Root { found: true, root: (small n: 0) } ].
+  (isZero a: v) ifTrue: [ ret none ].
+  a := multiply a: u b: (inverse a: v m: p) m: p.
+  x := power a: a to: (eighth n: (plus a: (p digits) b: (small n: 3))) m: p.
+  (same a: (multiply a: x b: x m: p) b: a) ifFalse: [
+    e := eighth n: (minus a: (p digits) b: (small n: 5)).
+    i := power a: (small n: 2) to: (plus a: (plus a: e b: e) b: (small n: 1)) m: p.
+    x := multiply a: x b: i m: p.
+  ].
+  (same a: (multiply a: x b: x m: p) b: a) ifFalse: [ ret none ].
+  (odd a: x) ifTrue: [ x := subtract a: (small n: 0) b: x m: p ].
+  ret Root { found: true, root: x }.
+].
+
+;; --- bytes ---------------------------------------------------------------------------------
+
+digitOf unit: i32 -> i32 [ ret (unit >= 97) ifTrue: [ unit - 87 ] ifFalse: [ unit - 48 ]. ].
+
+;; The bytes lowercase hexadecimal stands for.
+octets hex: Text -> List[i32] [
+  units := (hex codePoints).
+  out := List empty: i32.
+  i := 0.
+  [ i < (units count) ] whileTrue: [
+    out := out push: ((digitOf unit: (units at: i)) * 16) + (digitOf unit: (units at: i + 1)).
+    i := i + 2.
+  ].
+  ret out.
+].
+
+;; A little-endian number, in 6 digits for up to 36 bytes, else in 11.
+number hex: Text -> List[Decimal] [
+  data := octets hex: hex.
+  count := ((data count) > 36) ifTrue: [ 11 ] ifFalse: [ 6 ].
+  out := List empty: Decimal.
+  i := 0.
+  [ i < count ] whileTrue: [
+    digit := zero x: 0.
+    j := 5.
+    [ j >= 0 ] whileTrue: [
+      digit := digit * (256 as: Decimal).
+      (((i * 6) + j) < (data count)) ifTrue: [ digit := digit + ((data at: (i * 6) + j) as: Decimal) ].
+      j := j - 1.
+    ].
+    out := out push: digit.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; A number as `count` little-endian bytes in hexadecimal.
+hex number: List[Decimal] count: i32 -> Text [
+  letters := ("0123456789abcdef" characters).
+  out := List empty: Text.
+  i := 0.
+  [ i < count ] whileTrue: [
+    v := number at: (i / 6).
+    k := i - ((i / 6) * 6).
+    [ k > 0 ] whileTrue: [ v := down value: v by: (256 as: Decimal). k := k - 1. ].
+    v := v - ((down value: v by: (256 as: Decimal)) * (256 as: Decimal)).
+    byte := (v tryAs: i32) ifOk: [ :n | n ] ifFail: [ :e | ret (e message) ].
+    out := (out push: (letters at: (byte / 16))) push: (letters at: (byte - ((byte / 16) * 16))).
+    i := i + 1.
+  ].
+  ret out join: "".
+].
+
+hex32 number: List[Decimal] -> Text [ ret hex number: number count: 32. ].
+
+repeated text: Text count: i32 -> Text [
+  out := "".
+  i := 0.
+  [ i < count ] whileTrue: [ out := out append: text. i := i + 1. ].
+  ret out.
+].
+
+;; --- points ----------------------------------------------------------------------------------
+
+identity x: i32 -> Point [ ret Point { x: (small n: 0), y: (small n: 1), z: (small n: 1) }. ].
+
+;; The affine law with x = X/Z and y = Y/Z. With w = Z1 Z2 and
+;; e = d X1 X2 Y1 Y2, the two denominators are (w^2 + e) and (w^2 - e) over
+;; w^2. Neither is 0, as d is not a square.
+sum a: Point b: Point c: Curve -> Point [
+  p := (c p).
+  w := multiply a: (a z) b: (b z) m: p.
+  ww := multiply a: w b: w m: p.
+  xx := multiply a: (a x) b: (b x) m: p.
+  yy := multiply a: (a y) b: (b y) m: p.
+  cross := add a: (multiply a: (a x) b: (b y) m: p) b: (multiply a: (b x) b: (a y) m: p) m: p.
+  e := multiply a: (c d) b: (multiply a: xx b: yy m: p) m: p.
+  over := add a: ww b: e m: p.
+  under := subtract a: ww b: e m: p.
+  x := multiply a: (multiply a: cross b: w m: p) b: under m: p.
+  y := multiply a: (multiply a: (add a: yy b: xx m: p) b: w m: p) b: over m: p.
+  ret Point { x: x, y: y, z: (multiply a: over b: under m: p) }.
+].
+
+negative a: Point c: Curve -> Point [
+  ret Point { x: (subtract a: (small n: 0) b: (a x) m: (c p)), y: (a y), z: (a z) }.
+].
+
+;; p, 2 p, 4 p .. 2^255 p.
+doublings p: Point c: Curve -> List[Point] [
+  out := (List empty: Point) push: p.
+  [ (out count) < 256 ] whileTrue: [
+    last := out at: (out count) - 1.
+    out := out push: (sum a: last b: last c: c).
+  ].
+  ret out.
+].
+
+;; The sum of the doublings that the bits of k name.
+product k: List[Decimal] of: List[Point] c: Curve -> Point [
+  result := identity x: 0.
+  i := 0.
+  (bits n: k) forEach: [ :bit |
+    bit ifTrue: [ result := sum a: result b: (of at: i) c: c ].
+    i := i + 1.
+  ].
+  ret result.
+].
+
+encode a: Point c: Curve -> Text [
+  p := (c p).
+  i := inverse a: (a z) m: p.
+  x := multiply a: (a x) b: i m: p.
+  y := multiply a: (a y) b: i m: p.
+  (odd a: x) ifTrue: [ y := plus a: y b: (power2 n: 255 count: 6) ].
+  ret hex32 number: y.
+].
+
+;; The point with this y and the even x, if there is one.
+lift y: List[Decimal] p: Modulus d: List[Decimal] -> Read [
+  one := small n: 1.
+  yy := multiply a: y b: y m: p.
+  r := root u: (subtract a: yy b: one m: p) v: (add a: (multiply a: d b: yy m: p) b: one m: p) p: p.
+  ret Read { valid: (r found), point: Point { x: (r root), y: y, z: one } }.
+].
+
+;; RFC 8032 5.1.3.
+decode text: Text c: Curve -> Read [
+  y := number hex: text.
+  top := power2 n: 255 count: 6.
+  sign := ((less a: y than: top) not).
+  sign ifTrue: [ y := minus a: y b: top ].
+  refused := Read { valid: false, point: (identity x: 0) }.
+  (less a: y than: ((c p) digits)) ifFalse: [ ret refused ].
+  r := lift y: y p: (c p) d: (c d).
+  (r valid) ifFalse: [ ret refused ].
+  ((isZero a: ((r point) x)) & sign) ifTrue: [ ret refused ].
+  sign ifTrue: [ ret Read { valid: true, point: (negative a: (r point) c: c) } ].
+  ret r.
+].
+
+;; --- the curve, from its definition in RFC 8032 5.1 ------------------------------------------
+
+;; 2^255 - 19, and 2^252 + 27742317777372353535851937790883648493.
+prime x: i32 -> Modulus [
+  ret modulus digits: (minus a: (power2 n: 255 count: 6) b: (small n: 19)).
+].
+groupOrder x: i32 -> Modulus [
+  low := carry columns: ((List empty: Decimal) push: (27742317777372353535851937790883648493 as: Decimal)) count: 6.
+  ret modulus digits: (plus a: (power2 n: 252 count: 6) b: low).
+].
+
+curve x: i32 -> Curve [
+  p := prime x: 0.
+  l := groupOrder x: 0.
+  d := multiply a: (subtract a: (small n: 0) b: (small n: 121665) m: p) b: (inverse a: (small n: 121666) m: p) m: p.
+  base := ((lift y: (multiply a: (small n: 4) b: (inverse a: (small n: 5) m: p) m: p) p: p d: d) point).
+  c := Curve { p: p, l: l, d: d, base: base, eighth: base, powers: (List empty: Point) }.
+  ;; L times any point has small order. Take the first y whose has order 8.
+  y := 2.
+  [ true ] whileTrue: [
+    r := lift y: (small n: y) p: p d: d.
+    t := product k: (l digits) of: (doublings p: (r point) c: c) c: c.
+    two := sum a: t b: t c: c.
+    four := sum a: two b: two c: c.
+    ((r valid) & (((encode a: four c: c) = (hex32 number: (small n: 1))) not)) ifTrue: [
+      ret Curve { p: p, l: l, d: d, base: base, eighth: t, powers: (doublings p: base c: c) }.
+    ].
+    y := y + 1.
+  ].
+  ret c.
+].
+
+;; --- samples ----------------------------------------------------------------------------------
+
+;; 32 sample bytes in hexadecimal: SHA-256 of a label and a number.
+sample label: Text at: i32 -> Text [
+  ret (((Octets fromUtf8: ((label append: " ") append: (Text from: at))) sha256) hex).
+].
+
+element label: Text at: i32 m: Modulus -> List[Decimal] [
+  ret reduce a: (number hex: (sample label: label at: at)) m: m.
+].
+
+;; --- RFC 8032 section 7.1 ------------------------------------------------------------------------
+
+isHex line: Text -> bool [
+  (line isEmpty) ifTrue: [ ret false ].
+  other := (line codePoints) detect: [ :u | ((((u >= 48) & (u <= 57)) | ((u >= 97) & (u <= 102))) not) ].
+  ret other ifSome: [ :u | false ] ifNone: [ true ].
+].
+
+published text: Text -> List[Published] [
+  out := List empty: Published.
+  inside := false.
+  field := "".
+  secret := "". public := "". message := "". signature := "".
+  (text lines) forEach: [ :raw |
+    line := (raw trimmed).
+    ((raw startsWith: "7.2.  Test Vectors") & inside) ifTrue: [
+      ret out push: Published { secret: secret, public: public, message: message, signature: signature }.
+    ].
+    ((raw startsWith: "7.1.  Test Vectors for Ed25519")) ifTrue: [ inside := true ].
+    (inside & (line startsWith: "-----TEST")) ifTrue: [
+      (secret isEmpty) ifFalse: [
+        out := out push: Published { secret: secret, public: public, message: message, signature: signature }.
+      ].
+      secret := "". public := "". message := "". signature := "". field := "".
+    ].
+    (line startsWith: "SECRET KEY") ifTrue: [ field := "secret" ].
+    (line startsWith: "PUBLIC KEY") ifTrue: [ field := "public" ].
+    (line startsWith: "MESSAGE") ifTrue: [ field := "message" ].
+    (line startsWith: "SIGNATURE") ifTrue: [ field := "signature" ].
+    (inside & (isHex line: line)) ifTrue: [
+      (field = "secret") ifTrue: [ secret := secret append: line ].
+      (field = "public") ifTrue: [ public := public append: line ].
+      (field = "message") ifTrue: [ message := message append: line ].
+      (field = "signature") ifTrue: [ signature := signature append: line ].
+    ].
+  ].
+  ret out.
+].
+
+slice text: Text from: i32 count: i32 -> Text [
+  all := (text characters).
+  out := List empty: Text.
+  i := from.
+  [ i < (from + count) ] whileTrue: [ out := out push: (all at: i). i := i + 1. ].
+  ret out join: "".
+].
+
+;; SHA-512 of the bytes, in hexadecimal, by the host's sha512sum.
+sha512 hex: Text -> Text [
+  letters := ("01234567" characters).
+  escaped := (octets hex: hex) collect: [ :b |
+    (("\\" append: (letters at: (b / 64))) append: (letters at: ((b / 8) - ((b / 64) * 8)))) append: (letters at: (b - ((b / 8) * 8)))
+  ].
+  run := exec program: "/bin/sh"#path
+    args: #( "-c", (("printf '" append: (escaped join: "")) append: "' | sha512sum") ) timeout: 30s.
+  ret slice text: (run stdout) from: 0 count: 128.
+].
+
+;; Whether the model gives the key and holds the signature: S B = R + k A
+;; (RFC 8032 5.1.5 to 5.1.7).
+holds v: Published c: Curve -> bool [
+  s := number hex: (slice text: (sha512 hex: (v secret)) from: 0 count: 64).
+  ;; clamp: bits 0, 1, 2 and 255 cleared, bit 254 set
+  low := (octets hex: (hex32 number: s)) at: 0.
+  s := minus a: s b: (small n: low - ((low / 8) * 8)).
+  (less a: s than: (power2 n: 255 count: 6)) ifFalse: [ s := minus a: s b: (power2 n: 255 count: 6) ].
+  (less a: s than: (power2 n: 254 count: 6)) ifTrue: [ s := plus a: s b: (power2 n: 254 count: 6) ].
+  key := (encode a: (product k: s of: (c powers) c: c) c: c) = (v public).
+  first := slice text: (v signature) from: 0 count: 64.
+  second := number hex: (slice text: (v signature) from: 64 count: 64).
+  k := reduce a: (number hex: (sha512 hex: ((first append: (v public)) append: (v message)))) m: (c l).
+  r := decode text: first c: c.
+  a := decode text: (v public) c: c.
+  left := encode a: (product k: second of: (c powers) c: c) c: c.
+  right := encode a: (sum a: (r point) b: (product k: k of: (doublings p: (a point) c: c) c: c) c: c) c: c.
+  ret ((key & (r valid)) & (a valid)) & (left = right).
+].
+
+;; --- the module ----------------------------------------------------------------------------------
+
+flag b: bool -> Text [ ret b ifTrue: [ "1" ] ifFalse: [ "0" ]. ].
+
+;; NAME(TEXT, TEXT ..): a call whose arguments are all strings.
+call name: Text args: List[Text] -> Text [
+  ret (((("L." append: name) append: "(\"") append: (args join: "\", \"")) append: "\")").
+].
+
+texts of: List[Text] -> List[Text] [ ret of. ].
+
+;; Encodings of elements at the edges: 0, 1, 2, 19, p - 2 .. p + 1, 2^255 - 1,
+;; the b for which (2^255 - 1) + b leaves limb 1 of a five-limb sum at its
+;; bound 2^51, one limb full, and only the highest limb full.
+elements c: Curve -> List[Text] [
+  p := ((c p) digits).
+  top := power2 n: 255 count: 6.
+  out := texts of: #( (hex32 number: (small n: 0)), (hex32 number: (small n: 1)), (hex32 number: (small n: 2)),
+    (hex32 number: (small n: 19)), (hex32 number: (minus a: p b: (small n: 2))),
+    (hex32 number: (minus a: p b: (small n: 1))), (hex32 number: p), (hex32 number: (plus a: p b: (small n: 1))),
+    (hex32 number: (minus a: top b: (small n: 1))), (hex32 number: (minus a: top b: (small n: 5))),
+    (hex32 number: (minus a: (power2 n: 51 count: 6) b: (small n: 1))),
+    (hex32 number: (minus a: top b: (power2 n: 204 count: 6))) ).
+  ret out.
+].
+
+fieldCalls c: Curve -> List[Text] [
+  p := (c p).
+  edges := elements c: c.
+  out := List empty: Text.
+  lefts := List empty: Text.
+  rights := List empty: Text.
+  edges forEach: [ :a | edges forEach: [ :b | lefts := lefts push: a. rights := rights push: b. ]. ].
+  i := 0.
+  [ i < 16 ] whileTrue: [
+    lefts := lefts push: (sample label: "field a" at: i).
+    rights := rights push: (sample label: "field b" at: i).
+    i := i + 1.
+  ].
+  i := 0.
+  [ i < (lefts count) ] whileTrue: [
+    a := reduce a: (low255 n: (number hex: (lefts at: i))) m: p.
+    b := reduce a: (low255 n: (number hex: (rights at: i))) m: p.
+    s := add a: a b: b m: p.
+    t := subtract a: a b: b m: p.
+    out := out push: (call name: "FieldPair" args: #( ("field pair " append: (Text from: i)), (lefts at: i), (rights at: i),
+      (hex32 number: s), (hex32 number: t), (hex32 number: (multiply a: a b: b m: p)), (hex32 number: (multiply a: s b: t m: p)) )).
+    i := i + 1.
+  ].
+  ;; every encoding from p - 2 to 2^255 - 1, some with bit 255 set, and samples
+  singles := edges.
+  i := 0.
+  [ i < 21 ] whileTrue: [
+    singles := singles push: (hex32 number: (plus a: (minus a: (p digits) b: (small n: 2)) b: (small n: i))).
+    i := i + 1.
+  ].
+  edges forEach: [ :e | singles := singles push: (hex32 number: (plus a: (number hex: e) b: (power2 n: 255 count: 6))) ].
+  i := 0.
+  [ i < 12 ] whileTrue: [ singles := singles push: (sample label: "field one" at: i). i := i + 1. ].
+  i := 0.
+  singles forEach: [ :e |
+    raw := number hex: e.
+    a := reduce a: (low255 n: raw) m: p.
+    out := out push: (call name: "FieldOne" args: #( ("field value " append: (Text from: i)), e, (flag b: (less a: raw than: (p digits))),
+      (hex32 number: a), (hex32 number: (subtract a: (small n: 0) b: a m: p)), (hex32 number: (multiply a: a b: a m: p)),
+      (hex32 number: (inverse a: a m: p)) )).
+    i := i + 1.
+  ].
+  ;; ratios: 0, 1, 4 and -1 have roots, 2 and -2 do not; 1 / 0 and 0 / 0
+  us := List empty: List[Decimal].
+  vs := List empty: List[Decimal].
+  one := small n: 1.
+  none := small n: 0.
+  #( 0, 1, 4, 2, 3 ) forEach: [ :n |
+    us := (us push: (small n: n)) push: (subtract a: none b: (small n: n) m: p).
+    vs := (vs push: one) push: one.
+  ].
+  us := (us push: one) push: none.
+  vs := (vs push: none) push: none.
+  i := 0.
+  [ i < 18 ] whileTrue: [
+    x := element label: "root x" at: i m: p.
+    v := element label: "root v" at: i m: p.
+    u := multiply a: (multiply a: x b: x m: p) b: v m: p.
+    kind := i - ((i / 3) * 3).
+    (kind = 1) ifTrue: [ u := add a: u b: u m: p ].
+    (kind = 2) ifTrue: [ u := subtract a: none b: u m: p ].
+    us := us push: u.
+    vs := vs push: v.
+    i := i + 1.
+  ].
+  i := 0.
+  [ i < (us count) ] whileTrue: [
+    r := root u: (us at: i) v: (vs at: i) p: p.
+    out := out push: (call name: "FieldRoot" args: #( ("field root " append: (Text from: i)), (hex32 number: (us at: i)),
+      (hex32 number: (vs at: i)), (flag b: (r found)), (hex32 number: (r root)) )).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; The low 255 bits of a number of 256.
+low255 n: List[Decimal] -> List[Decimal] [
+  top := power2 n: 255 count: 6.
+  ret (less a: n than: top) ifTrue: [ n ] ifFalse: [ minus a: n b: top ].
+].
+
+scalarCalls c: Curve -> List[Text] [
+  l := (c l).
+  order := (l digits).
+  one := small n: 1.
+  out := List empty: Text.
+  short := List empty: List[Decimal].
+  short := ((((short push: (small n: 0)) push: one) push: (small n: 8)) push: (minus a: order b: one)) push: order.
+  short := (((short push: (plus a: order b: one)) push: (minus a: (plus a: order b: order) b: one)) push: (plus a: order b: order)).
+  short := ((short push: (minus a: (power2 n: 252 count: 6) b: one)) push: (power2 n: 252 count: 6)).
+  short := ((short push: (minus a: (power2 n: 255 count: 6) b: one)) push: (power2 n: 255 count: 6)).
+  short := (short push: (minus a: (power2 n: 256 count: 6) b: one)).
+  i := 0.
+  [ i < 8 ] whileTrue: [ short := short push: (number hex: (sample label: "scalar short" at: i)). i := i + 1. ].
+  i := 0.
+  short forEach: [ :n |
+    out := out push: (call name: "ScalarShort" args: #( ("scalar of 32 bytes " append: (Text from: i)), (hex32 number: n),
+      (flag b: (less a: n than: order)), (hex32 number: (reduce a: n m: l)) )).
+    i := i + 1.
+  ].
+  ;; 64 bytes: the short ones, L^2 and its neighbours, multiples of L near
+  ;; 2^512, each power of 2^28 from 2^252 and the number before it, samples
+  wide := List empty: Text.
+  short forEach: [ :n | wide := wide push: ((hex32 number: n) append: (repeated text: "00" count: 32)) ].
+  oneWide := power2 n: 0 count: 12.
+  square := times a: order b: order.
+  high := times a: order b: (minus a: (power2 n: 259 count: 6) b: one).
+  highest := times a: order b: (power2 n: 259 count: 6).
+  near := (((List empty: List[Decimal]) push: square) push: high) push: highest.
+  near forEach: [ :n |
+    wide := ((wide push: (hex number: (minus a: n b: oneWide) count: 64)) push: (hex number: n count: 64))
+      push: (hex number: (plus a: n b: oneWide) count: 64).
+  ].
+  i := 9.
+  [ i < 19 ] whileTrue: [
+    at := power2 n: i * 28 count: 12.
+    wide := (wide push: (hex number: at count: 64)) push: (hex number: (minus a: at b: oneWide) count: 64).
+    i := i + 1.
+  ].
+  wide := wide push: (repeated text: "ff" count: 64).
+  wide := (wide push: ((repeated text: "00" count: 32) append: (repeated text: "ff" count: 32)))
+    push: ((repeated text: "ffffff0f000000" count: 9) append: "ff").
+  i := 0.
+  [ i < 16 ] whileTrue: [
+    wide := wide push: ((sample label: "scalar wide low" at: i) append: (sample label: "scalar wide high" at: i)).
+    i := i + 1.
+  ].
+  i := 0.
+  wide forEach: [ :n |
+    out := out push: (call name: "ScalarWide" args: #( ("scalar of 64 bytes " append: (Text from: i)), n,
+      (hex32 number: (reduce a: (number hex: n) m: l)) )).
+    i := i + 1.
+  ].
+  factors := ((((List empty: List[Decimal]) push: (small n: 0)) push: one) push: (minus a: order b: one))
+    push: (minus a: (power2 n: 252 count: 6) b: one).
+  terms := ((List empty: List[Decimal]) push: (small n: 0)) push: (minus a: order b: one).
+  i := 0.
+  factors forEach: [ :a | factors forEach: [ :b | terms forEach: [ :t |
+    out := out push: (mulAdd at: i a: a b: b t: t l: l).
+    i := i + 1.
+  ]. ]. ].
+  j := 0.
+  [ j < 12 ] whileTrue: [
+    out := out push: (mulAdd at: i a: (element label: "muladd a" at: j m: l) b: (element label: "muladd b" at: j m: l)
+      t: (element label: "muladd c" at: j m: l) l: l).
+    i := i + 1.
+    j := j + 1.
+  ].
+  ret out.
+].
+
+mulAdd at: i32 a: List[Decimal] b: List[Decimal] t: List[Decimal] l: Modulus -> Text [
+  value := add a: (multiply a: a b: b m: l) b: t m: l.
+  ret call name: "ScalarMultiplyAdd" args: #( ("scalar a b + c " append: (Text from: at)), (hex32 number: a), (hex32 number: b),
+    (hex32 number: t), (hex32 number: value) ).
+].
+
+;; A sample point: the first y from a label that has one. It is seldom a
+;; multiple of the base point.
+anyPoint label: Text c: Curve -> Point [
+  i := 0.
+  [ true ] whileTrue: [
+    r := lift y: (element label: label at: i m: (c p)) p: (c p) d: (c d).
+    (r valid) ifTrue: [ ret (r point) ].
+    i := i + 1.
+  ].
+  ret (c base).
+].
+
+pointCalls c: Curve -> List[Text] [
+  p := ((c p) digits).
+  one := small n: 1.
+  sign := power2 n: 255 count: 6.
+  out := List empty: Text.
+  ;; the eight points of small order, then others
+  small8 := List empty: Point.
+  t := identity x: 0.
+  i := 0.
+  [ i < 8 ] whileTrue: [ small8 := small8 push: t. t := sum a: t b: (c eighth) c: c. i := i + 1. ].
+  others := (List empty: Point) push: (c base).
+  others := others push: (negative a: (c base) c: c).
+  others := others push: (sum a: (c base) b: (c eighth) c: c).
+  others := others push: (product k: (element label: "point" at: 0 m: (c l)) of: (c powers) c: c).
+  others := others push: (anyPoint label: "point any" c: c).
+  all := small8.
+  others forEach: [ :q | all := all push: q ].
+  i := 0.
+  all forEach: [ :a |
+    two := sum a: a b: a c: c.
+    four := sum a: two b: two c: c.
+    eight := sum a: four b: four c: c.
+    out := out push: (call name: "PointOne" args: #( ("point " append: (Text from: i)), (encode a: a c: c),
+      (encode a: (sum a: a b: a c: c) c: c), (encode a: (negative a: a c: c) c: c), (encode a: eight c: c),
+      (flag b: (i = 0)), (flag b: (i < 8)) )).
+    i := i + 1.
+  ].
+  ;; every pair, which has identity plus P, P plus P and P plus -P among them
+  texts := all collect: [ :a | encode a: a c: c ].
+  i := 0.
+  [ i < ((all count) * (all count)) ] whileTrue: [
+    j := i / (all count).
+    k := i - (j * (all count)).
+    out := out push: (call name: "PointPair" args: #( ("point sum " append: (Text from: i)), (texts at: j), (texts at: k),
+      (encode a: (sum a: (all at: j) b: (all at: k) c: c) c: c) )).
+    i := i + 1.
+  ].
+  ;; refused: all y from p to 2^255 - 1 with either sign, the non-canonical
+  ;; encodings of 0 and 1 among them; x = 0 with the sign set, for y = 1 and
+  ;; y = -1; and y without an x
+  refused := List empty: Text.
+  i := 0.
+  [ i < 19 ] whileTrue: [
+    y := plus a: p b: (small n: i).
+    refused := (refused push: (hex32 number: y)) push: (hex32 number: (plus a: y b: sign)).
+    i := i + 1.
+  ].
+  refused := (refused push: (hex32 number: (plus a: one b: sign)))
+    push: (hex32 number: (plus a: (minus a: p b: one) b: sign)).
+  i := 0.
+  found := 0.
+  [ found < 12 ] whileTrue: [
+    text := sample label: "point refused" at: i.
+    ((decode text: text c: c) valid) ifFalse: [ refused := refused push: text. found := found + 1. ].
+    i := i + 1.
+  ].
+  i := 0.
+  refused forEach: [ :text |
+    out := out push: (call name: "PointRefused" args: #( ("point refused " append: (Text from: i)), text )).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; Scalars whose digits are extreme in base 16 and in signed windows of 5 bits.
+patterns c: Curve -> List[Text] [
+  order := ((c l) digits).
+  one := small n: 1.
+  out := List empty: Text.
+  #( 0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32 ) forEach: [ :n | out := out push: (hex32 number: (small n: n)) ].
+  #( "88", "77", "ff", "80", "08", "55", "78", "87" ) forEach: [ :byte |
+    out := out push: ((repeated text: byte count: 31) append: "0f")
+  ].
+  out := (out push: (hex32 number: (minus a: order b: one))) push: (hex32 number: (minus a: order b: (small n: 2))).
+  ret (out push: (hex32 number: (power2 n: 252 count: 6))) push: (hex32 number: (minus a: (power2 n: 252 count: 6) b: one)).
+].
+
+productCalls c: Curve -> List[Text] [
+  l := (c l).
+  out := List empty: Text.
+  scalars := patterns c: c.
+  i := 0.
+  [ i < 4 ] whileTrue: [ scalars := scalars push: (hex32 number: (element label: "product" at: i m: l)). i := i + 1. ].
+  i := 0.
+  scalars forEach: [ :k |
+    out := out push: (call name: "BaseProduct" args: #( ("base product " append: (Text from: i)), k,
+      (encode a: (product k: (number hex: k) of: (c powers) c: c) c: c) )).
+    i := i + 1.
+  ].
+  ;; points that are not multiples of the base point, where k and k + L differ
+  points := ((List empty: Point) push: (c eighth)) push: (anyPoint label: "product any" c: c).
+  i := 0.
+  tables := points collect: [ :a | doublings p: a c: c ].
+  points forEach: [ :a |
+    text := encode a: a c: c.
+    table := (i = 0) ifTrue: [ tables at: 0 ] ifFalse: [ tables at: 1 ].
+    scalars forEach: [ :k |
+    out := out push: (call name: "PointProduct" args: #( ("point product " append: (Text from: i)), k, text,
+      (encode a: (product k: (number hex: k) of: table c: c) c: c) )).
+    i := i + 1.
+  ]. ].
+  ;; a P + b B
+  i := 0.
+  [ i < (scalars count) ] whileTrue: [
+    a := scalars at: i.
+    b := scalars at: ((scalars count) - 1 - i).
+    which := i - ((i / 2) * 2).
+    q := points at: which.
+    value := sum a: (product k: (number hex: a) of: (tables at: which) c: c) b: (product k: (number hex: b) of: (c powers) c: c) c: c.
+    out := out push: (call name: "DoubleProduct" args: #( ("double product " append: (Text from: i)), a, (encode a: q c: c), b,
+      (encode a: value c: c) )).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; --- entries ----------------------------------------------------------------------------------------
+
+;; The digits of L - 2^252 in base 2^28, the lowest first, as Scalar25519 has them.
+export order -> Text [
+  letters := ("0123456789ABCDEF" characters).
+  value := 27742317777372353535851937790883648493 as: Decimal.
+  out := List empty: Text.
+  i := 0.
+  [ i < 5 ] whileTrue: [
+    text := "H".
+    j := 0.
+    [ j < 7 ] whileTrue: [
+      q := down value: value by: (16 as: Decimal).
+      n := ((value - (q * (16 as: Decimal))) tryAs: i32) ifOk: [ :v | v ] ifFail: [ :e | ret (e message) ].
+      text := (letters at: n) append: text.
+      value := q.
+      j := j + 1.
+    ].
+    out := out push: text.
+    i := i + 1.
+  ].
+  ret out join: " ".
+].
+
+export vectors rfc: Path out: Path -> Result[Text] [
+  c := curve x: 0.
+  known := published text: ((readFileText path: rfc maxBytes: 1MiB) content).
+  ((known count) = 5) ifFalse: [ ret Fail { err: Err { kind: #CheckFailed, message: "RFC 8032 7.1 has five test vectors" } } ].
+  calls := List empty: Text.
+  i := 1.
+  known forEach: [ :v |
+    name := "RFC 8032 7.1 #" append: (Text from: i).
+    (holds v: v c: c) ifFalse: [ ret Fail { err: Err { kind: #CheckFailed, message: (name append: " does not hold in the model") } } ].
+    calls := calls push: (call name: "Published" args: #( name, (v secret), (v public), (v message), (v signature) )).
+    i := i + 1.
+  ].
+  groups := (((List empty: List[Text]) push: (fieldCalls c: c)) push: (scalarCalls c: c)).
+  groups := (groups push: (pointCalls c: c)) push: (productCalls c: c).
+  groups forEach: [ :group | group forEach: [ :one | calls := calls push: one ]. ].
+  lines := texts of: #( "(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)", "(* SPDX-License-Identifier: MIT *)", "",
+    "(* Generated by tests/model/curve25519.capt. Do not edit. *)",
+    "(* The first five calls are RFC 8032 section 7.1, from tests/vectors/curve25519.",
+    "   Every other value is the model's. Curve25519Laws says what each checks. *)",
+    "MODULE Curve25519Vectors;", "IMPORT L := Curve25519Laws;", "" ).
+  parts := List empty: Text.
+  start := 0.
+  [ start < (calls count) ] whileTrue: [
+    name := "Part" append: (Text from: (parts count)).
+    body := List empty: Text.
+    i := start.
+    [ (i < (start + 40)) & (i < (calls count)) ] whileTrue: [ body := body push: ("  " append: (calls at: i)). i := i + 1. ].
+    lines := ((((lines push: (("PROCEDURE " append: name) append: ";")) push: "BEGIN") push: (body join: ";\n"))
+      push: (("END " append: name) append: ";")) push: "".
+    parts := parts push: name.
+    start := start + 40.
+  ].
+  lines := ((lines push: "PROCEDURE Run*;") push: "BEGIN") push: ("  " append: (parts join: "; ")).
+  lines := (((lines push: "END Run;") push: "") push: "END Curve25519Vectors.") push: "".
+  createFileText path: out content: (lines join: "\n").
+  ret Ok { v: ((Text from: (calls count)) append: " calls, 5 of them published") }.
+].

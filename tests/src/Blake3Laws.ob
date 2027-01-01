@@ -1,0 +1,169 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* What BLAKE3 promises beyond its vectors: input split anywhere gives the
+   same output in each mode, empty parts included; output taken in pieces is
+   the output taken whole, and a short one starts a longer one; a copied
+   state continues alone; a state can be started again in any mode; and only
+   the output asked for is written. *)
+MODULE Blake3Laws;
+IMPORT Check, Blake3 := Crypto.Blake3, B := Crypto.Bytes;
+
+CONST
+  Length = 5000;
+  Context = "example.com 2026-01-31 12:00:00 laws"::bytes;
+
+VAR
+  data: ARRAY Length OF BYTE;
+  key: ARRAY Blake3.KeySize OF BYTE;
+
+(* Starts s in mode 0 (hash), 1 (keyed hash) or 2 (key derivation). *)
+PROCEDURE Start(VAR s: Blake3.State; mode: INTEGER);
+BEGIN
+  CASE mode OF
+    0: Blake3.Start(s)
+  | 1: Blake3.StartKeyed(s, key)
+  | 2: Blake3.StartDerive(s, Context)
+  END
+END Start;
+
+PROCEDURE Whole(mode, n: INTEGER; VAR out: ARRAY OF BYTE);
+BEGIN
+  CASE mode OF
+    0: Blake3.Digest(WINDOW(data, 0, n), out)
+  | 1: Blake3.DigestKeyed(key, WINDOW(data, 0, n), out)
+  | 2: Blake3.Derive(Context, WINDOW(data, 0, n), out)
+  END
+END Whole;
+
+(* All of the data in pieces of step bytes, then step + grow and so on, an
+   empty piece after each. *)
+PROCEDURE Pieces(mode, step, grow: INTEGER; VAR out: ARRAY OF BYTE);
+VAR s: Blake3.State; at, n: INTEGER;
+BEGIN
+  Start(s, mode); at := 0;
+  WHILE at < Length DO
+    n := step; IF n > Length - at THEN n := Length - at END;
+    Blake3.Update(s, WINDOW(data, at, n)); INC(at, n); INC(step, grow);
+    Blake3.Update(s, WINDOW(data, at, 0))
+  END;
+  Blake3.Finish(s, out)
+END Pieces;
+
+PROCEDURE Splits(mode: INTEGER; name: STRING);
+VAR s: Blake3.State; whole, out: ARRAY 100 OF BYTE; cut: INTEGER; ok: BOOLEAN;
+BEGIN
+  Whole(mode, Length, whole);
+  Pieces(mode, 1, 0, out);
+  Check.That(B.Equal(out, whole), "BLAKE3 a byte at a time, " + name);
+  ok := TRUE;
+  Pieces(mode, 1, 1, out); ok := ok & B.Equal(out, whole);
+  Pieces(mode, 63, 0, out); ok := ok & B.Equal(out, whole);
+  Pieces(mode, 64, 0, out); ok := ok & B.Equal(out, whole);
+  Pieces(mode, 65, 0, out); ok := ok & B.Equal(out, whole);
+  Pieces(mode, 7, 131, out); ok := ok & B.Equal(out, whole);
+  Pieces(mode, 1024, 0, out); ok := ok & B.Equal(out, whole);
+  Pieces(mode, 1023, 2, out); ok := ok & B.Equal(out, whole);
+  Check.That(ok, "BLAKE3 in irregular pieces, " + name);
+  Whole(mode, 1100, whole);
+  ok := TRUE;
+  FOR cut := 0 TO 1100 DO
+    Start(s, mode);
+    Blake3.Update(s, WINDOW(data, 0, cut)); Blake3.Update(s, WINDOW(data, cut, 1100 - cut));
+    Blake3.Finish(s, out);
+    ok := ok & B.Equal(out, whole)
+  END;
+  Check.That(ok, "BLAKE3 split at every point, " + name)
+END Splits;
+
+(* Output of a message of n bytes: in pieces of 1, 2, 3 ... bytes, in single
+   bytes, and shorter outputs, against 400 bytes at once. *)
+PROCEDURE Outputs(mode, n: INTEGER; name: STRING);
+VAR s: Blake3.State; whole, out: ARRAY 400 OF BYTE; at, step, i: INTEGER; ok: BOOLEAN;
+BEGIN
+  Whole(mode, n, whole);
+  Start(s, mode); Blake3.Update(s, WINDOW(data, 0, n));
+  at := 0; step := 0;
+  WHILE at < LEN(out) DO
+    IF step > LEN(out) - at THEN step := LEN(out) - at END;
+    Blake3.Squeeze(s, WINDOW(out, at, step)); INC(at, step); INC(step)
+  END;
+  Blake3.Wipe(s);
+  Check.That(B.Equal(out, whole), "BLAKE3 squeezed in growing pieces, " + name);
+  Start(s, mode); Blake3.Update(s, WINDOW(data, 0, n));
+  FOR i := 0 TO LEN(out) - 1 DO out[i] := 0; Blake3.Squeeze(s, WINDOW(out, i, 1)) END;
+  Blake3.Finish(s, WINDOW(out, 400, 0));
+  Check.That(B.Equal(out, whole), "BLAKE3 squeezed a byte at a time, " + name);
+  Start(s, mode); Blake3.Update(s, WINDOW(data, 0, n));
+  Blake3.Squeeze(s, WINDOW(out, 0, 64)); Blake3.Squeeze(s, WINDOW(out, 64, 129));
+  Blake3.Finish(s, WINDOW(out, 193, 207));
+  Check.That(B.Equal(out, whole), "BLAKE3 squeezed across blocks, " + name);
+  ok := TRUE;
+  FOR i := 0 TO 200 DO
+    FOR step := 0 TO LEN(out) - 1 DO out[step] := 0A5H END;
+    Whole(mode, n, WINDOW(out, 100, i));
+    ok := ok & B.Equal(WINDOW(out, 100, i), WINDOW(whole, 0, i)) & (out[99] = 0A5H) & (out[100 + i] = 0A5H)
+  END;
+  Check.That(ok, "BLAKE3 a short output starts a longer one and nothing else is written, " + name)
+END Outputs;
+
+PROCEDURE Copies(mode: INTEGER; name: STRING);
+VAR s, copy: Blake3.State; whole, other, out, again: ARRAY 200 OF BYTE;
+BEGIN
+  Whole(mode, 3500, whole); Whole(mode, 3400, other);
+  Start(s, mode); Blake3.Update(s, WINDOW(data, 0, 3333));
+  copy := s;
+  Blake3.Update(s, WINDOW(data, 3333, 167)); Blake3.Finish(s, out);
+  Blake3.Update(copy, WINDOW(data, 3333, 67)); Blake3.Finish(copy, again);
+  Check.That(B.Equal(out, whole) & B.Equal(again, other), "BLAKE3 copied while absorbing, " + name);
+  Start(s, mode); Blake3.Update(s, WINDOW(data, 0, 3500)); Blake3.Squeeze(s, WINDOW(out, 0, 70));
+  copy := s;
+  Blake3.Finish(s, WINDOW(out, 70, 130)); Blake3.Finish(copy, WINDOW(again, 70, 130));
+  Check.That(B.Equal(out, whole) & B.Equal(WINDOW(again, 70, 130), WINDOW(whole, 70, 130)),
+    "BLAKE3 copied while squeezing, " + name)
+END Copies;
+
+(* A state left absorbing or squeezing in one mode, started in another. *)
+PROCEDURE Restarts;
+VAR s: Blake3.State; out, whole: ARRAY 80 OF BYTE; from, to: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := TRUE;
+  FOR from := 0 TO 2 DO
+    FOR to := 0 TO 2 DO
+      Whole(to, 2100, whole);
+      Start(s, from); Blake3.Update(s, WINDOW(data, 0, 3200));
+      Start(s, to); Blake3.Update(s, WINDOW(data, 0, 2100)); Blake3.Finish(s, out);
+      ok := ok & B.Equal(out, whole);
+      Start(s, from); Blake3.Update(s, WINDOW(data, 0, 3200)); Blake3.Squeeze(s, WINDOW(out, 0, 5));
+      Start(s, to); Blake3.Update(s, WINDOW(data, 0, 2100)); Blake3.Finish(s, out);
+      ok := ok & B.Equal(out, whole)
+    END
+  END;
+  Check.That(ok, "BLAKE3 started again before it ended")
+END Restarts;
+
+(* The output array may be the message or the key. *)
+PROCEDURE InPlace;
+VAR whole, own: ARRAY 32 OF BYTE;
+BEGIN
+  Whole(0, 32, whole);
+  B.Copy(WINDOW(data, 0, 32), own); Blake3.Digest(own, own);
+  Check.That(B.Equal(own, whole), "BLAKE3 over its own message");
+  Whole(1, 100, whole);
+  B.Copy(key, own); Blake3.DigestKeyed(own, WINDOW(data, 0, 100), own);
+  Check.That(B.Equal(own, whole), "BLAKE3 over its own key")
+END InPlace;
+
+PROCEDURE Run*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO Length - 1 DO data[i] := (i * 31 + i DIV 256) MOD 256 END;
+  FOR i := 0 TO LEN(key) - 1 DO key[i] := 200 - i END;
+  Splits(0, "hash"); Splits(1, "keyed_hash"); Splits(2, "derive_key");
+  Outputs(0, 0, "empty hash"); Outputs(0, 100, "one-chunk hash"); Outputs(0, 4097, "hash");
+  Outputs(1, 1024, "keyed_hash"); Outputs(2, 3073, "derive_key");
+  Copies(0, "hash"); Copies(1, "keyed_hash"); Copies(2, "derive_key");
+  Restarts; InPlace
+END Run;
+
+END Blake3Laws.

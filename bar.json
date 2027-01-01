@@ -1,0 +1,657 @@
+{
+  "format": "oberon.bar/1",
+  "promises": [
+    {
+      "id": "HASH",
+      "statement": "Gives the published SHA-2, SHA-3 and BLAKE2 digests, keyed BLAKE2 included, whether the message arrives whole or a byte at a time.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "sha256-sigma",
+        "keccak-theta",
+        "blake2b-rounds",
+        "sha2-padding"
+      ]
+    },
+    {
+      "id": "XOF",
+      "statement": "Gives the published SHAKE and cSHAKE output of any length, squeezed whole or in pieces.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "shake-domain"
+      ]
+    },
+    {
+      "id": "MAC",
+      "statement": "Gives the published HMAC and KMAC tags, and Verify refuses a tag with any byte changed, a truncated one included, taking the same time wherever it differs.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "hmac-ipad",
+        "hmac-verify",
+        "kmac-length"
+      ]
+    },
+    {
+      "id": "KDF",
+      "statement": "Gives the published HKDF output for any length up to 255 blocks, from one Extract as often as asked.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "hkdf-counter"
+      ]
+    },
+    {
+      "id": "SEAL",
+      "statement": "ChaCha20-Poly1305, XChaCha20-Poly1305 and AES-GCM seal to the published ciphertext and tag, open what they sealed, and refuse anything changed, leaving the plaintext all zeros.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "chacha-quarter",
+        "poly1305-reduce",
+        "chachapoly-check",
+        "aes-mix",
+        "ghash-reduce",
+        "gcm-counter",
+        "xchacha-nonce"
+      ]
+    },
+    {
+      "id": "SEQUENCE",
+      "statement": "A sealer gives record i the nonce of the iv XOR i, so no nonce repeats under its key, and an opener refuses a forged or reordered record without losing its place.",
+      "clients": [
+        "self",
+        "example"
+      ],
+      "faults": [
+        "sequence-nonce",
+        "sequence-advance",
+        "example-advance"
+      ]
+    },
+    {
+      "id": "END",
+      "statement": "Finishing a hash or a MAC wipes its state and ends it.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "finish-wipe"
+      ]
+    },
+    {
+      "id": "BLAKE3",
+      "statement": "Gives the published BLAKE3 output in all three modes, hash, keyed hash and key derivation, of any length, however the message and the output are split.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "blake3-permutation",
+        "blake3-chunk-counter",
+        "blake3-parent-flag",
+        "blake3-parent-counter",
+        "blake3-root-flag",
+        "blake3-output-counter",
+        "blake3-last-block",
+        "blake3-mode",
+        "blake3-squeeze",
+        "blake3-subtree-carry"
+      ]
+    },
+    {
+      "id": "CURVE25519",
+      "statement": "Gives the field, scalar and group arithmetic of edwards25519 that RFC 8032 defines, right when a result is also an operand, and refuses every encoding that is not canonical or not a point.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "field-nineteen",
+        "field-least",
+        "field-root",
+        "scalar-order",
+        "scalar-negative",
+        "scalar-canonical",
+        "point-canonical",
+        "point-sign",
+        "point-formula",
+        "point-digit",
+        "point-window"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "id": "self",
+      "package": "tests",
+      "profiles": [
+        "debug",
+        "optimized",
+        "native-heap"
+      ]
+    },
+    {
+      "id": "example",
+      "package": "examples",
+      "profiles": [
+        "debug",
+        "optimized",
+        "native-heap"
+      ],
+      "output": "sealed 30 bytes\nrefused a changed record\nopened: attack at dawn\n"
+    }
+  ],
+  "faults": [
+    {
+      "id": "sha256-sigma",
+      "file": "src/Crypto/Sha2.ob",
+      "client": "self",
+      "old": "W.Ror32(x, 7), W.Ror32(x, 18)",
+      "new": "W.Ror32(x, 7), W.Ror32(x, 17)",
+      "caught": {
+        "says": "FAIL SHA256ShortMsg Len=0"
+      }
+    },
+    {
+      "id": "keccak-theta",
+      "file": "src/Crypto/Keccak.ob",
+      "client": "self",
+      "old": "W.Rol64(c[(x + 1) MOD 5], 1)",
+      "new": "W.Rol64(c[(x + 1) MOD 5], 2)",
+      "caught": {
+        "says": "FAIL SHA3_256ShortMsg Len=0"
+      }
+    },
+    {
+      "id": "blake2b-rounds",
+      "file": "src/Crypto/Blake2.ob",
+      "client": "self",
+      "old": "FOR r := 0 TO 11 DO",
+      "new": "FOR r := 0 TO 10 DO",
+      "caught": {
+        "says": "FAIL blake2b KAT 0"
+      }
+    },
+    {
+      "id": "sha2-padding",
+      "file": "src/Crypto/Hash.ob",
+      "client": "self",
+      "old": "IF s.used > lengthAt THEN",
+      "new": "IF s.used >= lengthAt THEN",
+      "caught": {
+        "says": "FAIL SHA256ShortMsg Len=440"
+      }
+    },
+    {
+      "id": "shake-domain",
+      "file": "src/Crypto/Shake.ob",
+      "client": "self",
+      "old": "x.domain := 1FH;",
+      "new": "x.domain := 06H;",
+      "caught": {
+        "says": "FAIL SHAKE128ShortMsg Len=0"
+      }
+    },
+    {
+      "id": "hmac-ipad",
+      "file": "src/Crypto/Hmac.ob",
+      "client": "self",
+      "old": "pad[i] := W.Xor(k0[i], 36H)",
+      "new": "pad[i] := W.Xor(k0[i], 37H)",
+      "caught": {
+        "says": "FAIL RFC 4231 case 1 HMAC-SHA-256"
+      }
+    },
+    {
+      "id": "hmac-verify",
+      "file": "src/Crypto/Hmac.ob",
+      "client": "self",
+      "old": "FOR i := 0 TO LEN(tag) - 1 DO diff",
+      "new": "FOR i := 0 TO LEN(tag) - 2 DO diff",
+      "caught": {
+        "says": "FAIL HMAC refuses a changed truncated tag"
+      }
+    },
+    {
+      "id": "kmac-length",
+      "file": "src/Crypto/Kmac.ob",
+      "client": "self",
+      "old": "Keccak.AbsorbRightEncoded(m.sponge, W.Shl64(LEN(tag), 3));\n  Keccak.Pad",
+      "new": "Keccak.AbsorbLeftEncoded(m.sponge, W.Shl64(LEN(tag), 3));\n  Keccak.Pad",
+      "caught": {
+        "says": "FAIL KMAC sample #1"
+      }
+    },
+    {
+      "id": "hkdf-counter",
+      "file": "src/Crypto/Hkdf.ob",
+      "client": "self",
+      "old": "INC(n); counter[0] := n;",
+      "new": "counter[0] := n; INC(n);",
+      "caught": {
+        "says": "FAIL RFC 5869 case 1"
+      }
+    },
+    {
+      "id": "chacha-quarter",
+      "file": "src/Crypto/Hazmat/ChaCha20.ob",
+      "client": "self",
+      "old": "x[b] := W.Rol32(W.Xor(x[b], x[c]), 7)",
+      "new": "x[b] := W.Rol32(W.Xor(x[b], x[c]), 8)",
+      "caught": {
+        "says": "FAIL ChaCha20 block, RFC 8439 2.3.2"
+      }
+    },
+    {
+      "id": "poly1305-reduce",
+      "file": "src/Crypto/Hazmat/Poly1305.ob",
+      "client": "self",
+      "old": "keep := ASR(g4, 63);",
+      "new": "keep := -1;",
+      "caught": {
+        "says": "FAIL Poly1305, RFC 8439 A.3 #5"
+      }
+    },
+    {
+      "id": "chachapoly-check",
+      "file": "src/Crypto/Hazmat/ChaCha20Poly1305.ob",
+      "client": "self",
+      "old": "    IF diff = 0 THEN",
+      "new": "    IF diff >= 0 THEN",
+      "caught": {
+        "says": "FAIL Wycheproof chacha20_poly1305 tcId 166 is rejected"
+      }
+    },
+    {
+      "id": "aes-mix",
+      "file": "src/Crypto/Hazmat/Aes.ob",
+      "client": "self",
+      "old": "p[1] := W.Xor(W.Xor(sums[0], top), rest[1]);",
+      "new": "p[1] := W.Xor(sums[0], rest[1]);",
+      "caught": {
+        "says": "FAIL AES-128, FIPS 197 C.1"
+      }
+    },
+    {
+      "id": "ghash-reduce",
+      "file": "src/Crypto/Hazmat/Ghash.ob",
+      "client": "self",
+      "old": "Reduction = 0E1H;",
+      "new": "Reduction = 0E3H;",
+      "caught": {
+        "says": "FAIL GHASH, GCM test case 2"
+      }
+    },
+    {
+      "id": "gcm-counter",
+      "file": "src/Crypto/Hazmat/AesGcm.ob",
+      "client": "self",
+      "old": "counter := 2; done := 0;",
+      "new": "counter := 1; done := 0;",
+      "caught": {
+        "says": "FAIL Wycheproof aes_gcm tcId 1"
+      }
+    },
+    {
+      "id": "xchacha-nonce",
+      "file": "src/Crypto/Hazmat/XChaCha20Poly1305.ob",
+      "client": "self",
+      "old": "short[4 + i] := nonce[16 + i]",
+      "new": "short[4 + i] := nonce[15 + i]",
+      "caught": {
+        "says": "FAIL Wycheproof xchacha20_poly1305 tcId 1"
+      }
+    },
+    {
+      "id": "sequence-nonce",
+      "file": "src/Crypto/Aead.ob",
+      "client": "self",
+      "old": "W.Shr64(q.next, 56 - 8 * i)",
+      "new": "W.Shr64(q.next, 8 * i)",
+      "caught": {
+        "says": "FAIL ChaCha20Poly1305 record 1"
+      }
+    },
+    {
+      "id": "sequence-advance",
+      "file": "src/Crypto/Aead.ob",
+      "client": "self",
+      "old": "IF ok THEN o.sequence.next",
+      "new": "IF TRUE THEN o.sequence.next",
+      "caught": {
+        "says": "FAIL ChaCha20Poly1305 refuses a forged record 1 and stays"
+      }
+    },
+    {
+      "id": "example-advance",
+      "file": "src/Crypto/Aead.ob",
+      "client": "example",
+      "old": "IF ok THEN o.sequence.next",
+      "new": "IF TRUE THEN o.sequence.next",
+      "caught": {
+        "says": "could not open the record"
+      }
+    },
+    {
+      "id": "finish-wipe",
+      "file": "src/Crypto/Hash.ob",
+      "client": "self",
+      "old": "  Wipe(s)\nEND FinishPart;",
+      "new": "END FinishPart;",
+      "caught": {
+        "says": "FAIL SHA256ShortMsg Len=0"
+      }
+    },
+    {
+      "id": "blake3-permutation",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "SetOrder(4, 7, 0, 4, 13)",
+      "new": "SetOrder(4, 7, 0, 13, 4)",
+      "caught": {
+        "says": "FAIL BLAKE3 derive_key vector 0"
+      }
+    },
+    {
+      "id": "blake3-chunk-counter",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "Advance(s, block, s.counter, Block, flags)",
+      "new": "Advance(s, block, 0, Block, flags)",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 2048"
+      }
+    },
+    {
+      "id": "blake3-parent-flag",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "Advance(s, s.block, 0, Block, s.flags + Parent)",
+      "new": "Advance(s, s.block, 0, Block, s.flags)",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 2049"
+      }
+    },
+    {
+      "id": "blake3-parent-counter",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "counter := 0; s.used := Block;",
+      "new": "s.used := Block;",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 3073"
+      }
+    },
+    {
+      "id": "blake3-root-flag",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "s.flags := flags + Root;",
+      "new": "s.flags := flags;",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 0"
+      }
+    },
+    {
+      "id": "blake3-output-counter",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "INC(s.counter); s.given := 0",
+      "new": "s.given := 0",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 0"
+      }
+    },
+    {
+      "id": "blake3-last-block",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "(s.used = 0) & (n > Block)",
+      "new": "(s.used = 0) & (n >= Block)",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 64"
+      }
+    },
+    {
+      "id": "blake3-mode",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "StartWith(s, own, Keyed)",
+      "new": "StartWith(s, own, DeriveMaterial)",
+      "caught": {
+        "says": "FAIL BLAKE3 keyed_hash vector 0"
+      }
+    },
+    {
+      "id": "blake3-squeeze",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "INC(s.given, n);",
+      "new": "s.given := n;",
+      "caught": {
+        "says": "FAIL BLAKE3 squeezed in growing pieces, empty hash"
+      }
+    },
+    {
+      "id": "blake3-subtree-carry",
+      "file": "src/Crypto/Blake3.ob",
+      "client": "self",
+      "old": "s.chain := s.key; INC(s.counter); s.blocks := 0",
+      "new": "INC(s.counter); s.blocks := 0",
+      "caught": {
+        "says": "FAIL BLAKE3 hash vector 1025"
+      }
+    },
+    {
+      "id": "field-nineteen",
+      "file": "src/Crypto/Hazmat/Field25519.ob",
+      "client": "self",
+      "old": "c0 := c0 + 19 * ASR(c4, 51)",
+      "new": "c0 := c0 + 18 * ASR(c4, 51)",
+      "caught": {
+        "says": "FAIL field pair 0 difference"
+      }
+    },
+    {
+      "id": "field-least",
+      "file": "src/Crypto/Hazmat/Field25519.ob",
+      "client": "self",
+      "old": "  l0 := l0 + 19 * q;",
+      "new": "  l0 := l0 + 0 * q;",
+      "caught": {
+        "says": "FAIL field pair 0 difference"
+      }
+    },
+    {
+      "id": "field-root",
+      "file": "src/Crypto/Hazmat/Field25519.ob",
+      "client": "self",
+      "old": "Select(turned, t, r, r);",
+      "new": "Select(0, t, r, r);",
+      "caught": {
+        "says": "FAIL field root 3 root"
+      }
+    },
+    {
+      "id": "scalar-order",
+      "file": "src/Crypto/Hazmat/Scalar25519.ob",
+      "client": "self",
+      "old": "order[1] := 12631A5H",
+      "new": "order[1] := 12631A4H",
+      "caught": {
+        "says": "FAIL scalar of 32 bytes 3 canonical"
+      }
+    },
+    {
+      "id": "scalar-negative",
+      "file": "src/Crypto/Hazmat/Scalar25519.ob",
+      "client": "self",
+      "old": "W.And(negative, order[i])",
+      "new": "W.And(0, order[i])",
+      "caught": {
+        "says": "FAIL scalar of 32 bytes 3 value"
+      }
+    },
+    {
+      "id": "scalar-canonical",
+      "file": "src/Crypto/Hazmat/Scalar25519.ob",
+      "client": "self",
+      "old": "W.And(borrow, 1)",
+      "new": "1",
+      "caught": {
+        "says": "FAIL scalar of 32 bytes 4 canonical"
+      }
+    },
+    {
+      "id": "point-canonical",
+      "file": "src/Crypto/Hazmat/Edwards25519.ob",
+      "client": "self",
+      "old": "W.And(Lift(y, sign, p), canonical)",
+      "new": "W.And(Lift(y, sign, p), 1)",
+      "caught": {
+        "says": "FAIL point refused 0 is accepted"
+      }
+    },
+    {
+      "id": "point-sign",
+      "file": "src/Crypto/Hazmat/Edwards25519.ob",
+      "client": "self",
+      "old": "W.Xor(W.And(F.IsZero(x), sign), 1)",
+      "new": "1",
+      "caught": {
+        "says": "FAIL point refused 38 is accepted"
+      }
+    },
+    {
+      "id": "point-formula",
+      "file": "src/Crypto/Hazmat/Edwards25519.ob",
+      "client": "self",
+      "old": "F.Subtract(z, c, f); F.Add(z, c, g)",
+      "new": "F.Add(z, c, f); F.Subtract(z, c, g)",
+      "caught": {
+        "says": "FAIL point 1 plus itself"
+      }
+    },
+    {
+      "id": "point-digit",
+      "file": "src/Crypto/Hazmat/Edwards25519.ob",
+      "client": "self",
+      "old": "W.IsZero(W.Xor(size, i + 1))",
+      "new": "W.IsZero(W.Xor(size, i))",
+      "caught": {
+        "says": "FAIL base product 0"
+      }
+    },
+    {
+      "id": "point-window",
+      "file": "src/Crypto/Hazmat/Edwards25519.ob",
+      "client": "self",
+      "old": "digits[at] := window - 32",
+      "new": "digits[at] := window - 30",
+      "caught": {
+        "says": "FAIL RFC 8032 7.1 #1 S B - k A"
+      }
+    }
+  ],
+  "example": {
+    "package": "examples",
+    "main": "examples/src/Main.ob",
+    "profile": "optimized"
+  },
+  "borrowed": [
+    {
+      "what": "NIST CAVP SHA-2, SHA-3 and SHAKE response files",
+      "from": "NIST Cryptographic Algorithm Validation Program",
+      "license": "public domain (U.S. Government work)",
+      "files": [
+        "tests/vectors/cavp"
+      ],
+      "notice": "NIST Cryptographic Algorithm Validation Program response files for SHA-2, SHA-3 and SHAKE. A work of the United States Government, not subject to copyright in the United States."
+    },
+    {
+      "what": "SP 800-185 cSHAKE and KMAC samples",
+      "from": "NIST SP 800-185",
+      "license": "public domain (U.S. Government work)",
+      "files": [
+        "tests/vectors/sp800-185"
+      ],
+      "notice": "The cSHAKE and KMAC samples published with NIST SP 800-185. A work of the United States Government, not subject to"
+    },
+    {
+      "what": "RFC 4231, RFC 5869 and RFC 7693 text",
+      "from": "the IETF",
+      "license": "IETF Trust Legal Provisions (BSD-2-Clause for code components)",
+      "files": [
+        "tests/vectors/rfc"
+      ],
+      "notice": "RFC 4231, RFC 5869 and RFC 7693. Copyright (c) the IETF Trust and the persons identified as the document authors. All rights reserved. Code Components are licensed under the Simplified BSD License, as the IETF Trust's Legal Provisions Relating to IETF Documents describe."
+    },
+    {
+      "what": "BLAKE2 known-answer tests",
+      "from": "the BLAKE2 reference implementation",
+      "license": "CC0-1.0",
+      "files": [
+        "tests/vectors/blake2"
+      ],
+      "notice": "The BLAKE2 known-answer tests, from the BLAKE2 reference implementation by Jean-Philippe Aumasson, Samuel Neves, Zooko Wilcox-O'Hearn and Christian Winnerlein. Released under CC0 1.0 Universal."
+    },
+    {
+      "what": "Project Wycheproof test vectors",
+      "from": "C2SP/wycheproof",
+      "license": "Apache-2.0",
+      "files": [
+        "tests/vectors/wycheproof"
+      ],
+      "notice": "Project Wycheproof test vectors (C2SP/wycheproof, testvectors_v1). Copyright Google LLC and the Project Wycheproof authors. Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    {
+      "what": "BLAKE3 test vectors",
+      "from": "BLAKE3-team/BLAKE3, revision 5598db50296ffeb363f7fe37e81c99fa5eb35121",
+      "license": "CC0-1.0",
+      "files": [
+        "tests/vectors/blake3"
+      ],
+      "notice": "The BLAKE3 test vectors, from the BLAKE3 team's repository (BLAKE3-team/BLAKE3, test_vectors/test_vectors.json, revision 5598db50296ffeb363f7fe37e81c99fa5eb35121). Released under CC0 1.0 Universal."
+    },
+    {
+      "what": "RFC 8032",
+      "from": "the IETF, https://www.rfc-editor.org/rfc/rfc8032.txt",
+      "license": "IETF Trust Legal Provisions (BSD-2-Clause for code components)",
+      "files": [
+        "tests/vectors/curve25519"
+      ],
+      "notice": "RFC 8032, the whole document, unchanged. Copyright (c) 2017 IETF Trust and the persons identified as the document authors. All rights reserved. Code Components are licensed under the Simplified BSD License, as the IETF Trust's Legal Provisions Relating to IETF Documents describe."
+    }
+  ],
+  "jobs": [
+    {
+      "id": "digest",
+      "ask": "Standard input holds a file. Print its SHA-256 digest as 64 lowercase hexadecimal digits.",
+      "input": "abc",
+      "expect": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "id": "derive",
+      "ask": "Derive 42 bytes with HKDF-SHA-256 from the input key material 22 bytes of 0x0b, the salt 000102030405060708090a0b0c and the info f0f1f2f3f4f5f6f7f8f9 (all hexadecimal). Print them as lowercase hexadecimal.",
+      "input": "",
+      "expect": "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    },
+    {
+      "id": "verify",
+      "ask": "Standard input holds a message. Print `ok` if the HMAC-SHA-256 tag of the message under the key `Jefe` (4 ASCII bytes) is 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843, and `forged` otherwise.",
+      "input": "what do ya want for nothing?",
+      "expect": "ok"
+    },
+    {
+      "id": "records",
+      "ask": "With ChaCha20-Poly1305, the 32-byte key 000102...1f and the iv 000000000000000000000000, seal the three records `one`, `two` and `three` in order with no associated data, then open them in order with a second key made from the same bytes. Print each opened record on its own line, and the length of the last sealed record on a fourth line.",
+      "input": "",
+      "expect": "one\ntwo\nthree\n21"
+    }
+  ]
+}

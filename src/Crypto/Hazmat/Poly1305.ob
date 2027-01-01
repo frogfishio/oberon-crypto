@@ -1,0 +1,180 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Poly1305, the one-time authenticator of RFC 8439 2.5: a 16-byte tag
+    over a message under a 32-byte key used for one message only.
+
+        Poly1305.Start(mac, oneTimeKey);
+        Poly1305.Update(mac, header); Poly1305.Update(mac, body);
+        Poly1305.Finish(mac, tag)
+
+    Hazmat: a key used for two messages lets an attacker forge (RFC 8439
+    2.5 and 4). It is the authenticator inside ChaCha20-Poly1305.
+
+    The key, the accumulator and the tag are secret; the message is public.
+    The accumulator is five 26-bit limbs with products by r and 5r, as in
+    poly1305-donna-32: additions, multiplications, masks and shifts by
+    constants, with no branch, division or table on secret values. The
+    final reduction modulo 2^130 - 5 chooses with a mask. Finish wipes the
+    state. Assigning a Mac copies it, key and all, which would let one key
+    authenticate two messages: the compiler does not stop it
+    (NEEDS.md#linear-records). *)
+MODULE Crypto.Hazmat.Poly1305;
+IMPORT SYSTEM, W := Crypto.Words, B := Crypto.Bytes;
+
+CONST
+  KeySize* = 32;  (* LIMITS.md#poly1305 *)
+  TagSize* = 16;  (* LIMITS.md#poly1305 *)
+  Limb = 3FFFFFFH;
+
+TYPE
+  (** An authentication in progress: the clamped r, the accumulator h, the
+      final pad s, and up to 16 message bytes waiting for a whole block. *)
+  Mac* = RECORD
+    r, h: ARRAY 40 OF BYTE;   (* five limbs, 8 bytes each, little-endian *)  (* LIMITS.md#poly1305 *)
+    pad, buffer: ARRAY 16 OF BYTE;  (* LIMITS.md#poly1305 *)
+    used: INTEGER;
+    started: BOOLEAN
+  END;
+
+(* Limb i of the 40-byte array a. *)
+PROCEDURE Get(a: ARRAY OF BYTE; i: INTEGER): INTEGER;
+  RETURN B.LoadLe64(a, 8 * i)
+END Get;
+
+PROCEDURE Put(VAR a: ARRAY OF BYTE; i, v: INTEGER);
+BEGIN
+  B.StoreLe64(v, a, 8 * i)
+END Put;
+
+(** Starts an authentication under the 32-byte one-time key: r is its
+    first half, clamped (RFC 8439 2.5), s its second. LIMITS.md#poly1305 *)
+PROCEDURE Start*(VAR m: Mac; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(LEN(key) = KeySize);
+  Put(m.r, 0, W.And(B.LoadLe32(key, 0), 3FFFFFFH));
+  Put(m.r, 1, W.And(W.Shr64(B.LoadLe32(key, 3), 2), 3FFFF03H));
+  Put(m.r, 2, W.And(W.Shr64(B.LoadLe32(key, 6), 4), 3FFC0FFH));
+  Put(m.r, 3, W.And(W.Shr64(B.LoadLe32(key, 9), 6), 3F03FFFH));
+  Put(m.r, 4, W.And(W.Shr64(B.LoadLe32(key, 12), 8), 00FFFFFH));
+  FOR i := 0 TO 4 DO Put(m.h, i, 0) END;
+  FOR i := 0 TO 15 DO m.pad[i] := key[16 + i] END;
+  m.used := 0; m.started := TRUE
+END Start;
+
+(* Adds the 16-byte block at data[at ..] and 2^(8 * 16) when full (else the
+   caller has placed the final 1 byte), then multiplies by r. *)
+PROCEDURE Fold(VAR m: Mac; data: ARRAY OF BYTE; at, high: INTEGER);
+VAR h0, h1, h2, h3, h4, r0, r1, r2, r3, r4, s1, s2, s3, s4, d0, d1, d2, d3, d4, c: INTEGER;
+BEGIN
+  r0 := Get(m.r, 0); r1 := Get(m.r, 1); r2 := Get(m.r, 2); r3 := Get(m.r, 3); r4 := Get(m.r, 4);
+  s1 := W.Mul64(r1, 5); s2 := W.Mul64(r2, 5); s3 := W.Mul64(r3, 5); s4 := W.Mul64(r4, 5);
+  h0 := W.Add64(Get(m.h, 0), W.And(B.LoadLe32(data, at), Limb));
+  h1 := W.Add64(Get(m.h, 1), W.And(W.Shr64(B.LoadLe32(data, at + 3), 2), Limb));
+  h2 := W.Add64(Get(m.h, 2), W.And(W.Shr64(B.LoadLe32(data, at + 6), 4), Limb));
+  h3 := W.Add64(Get(m.h, 3), W.And(W.Shr64(B.LoadLe32(data, at + 9), 6), Limb));
+  h4 := W.Add64(Get(m.h, 4), W.Or(W.Shr64(B.LoadLe32(data, at + 12), 8), high));
+  d0 := W.Add64(W.Add64(W.Add64(W.Add64(W.Mul64(h0, r0), W.Mul64(h1, s4)), W.Mul64(h2, s3)), W.Mul64(h3, s2)), W.Mul64(h4, s1));
+  d1 := W.Add64(W.Add64(W.Add64(W.Add64(W.Mul64(h0, r1), W.Mul64(h1, r0)), W.Mul64(h2, s4)), W.Mul64(h3, s3)), W.Mul64(h4, s2));
+  d2 := W.Add64(W.Add64(W.Add64(W.Add64(W.Mul64(h0, r2), W.Mul64(h1, r1)), W.Mul64(h2, r0)), W.Mul64(h3, s4)), W.Mul64(h4, s3));
+  d3 := W.Add64(W.Add64(W.Add64(W.Add64(W.Mul64(h0, r3), W.Mul64(h1, r2)), W.Mul64(h2, r1)), W.Mul64(h3, r0)), W.Mul64(h4, s4));
+  d4 := W.Add64(W.Add64(W.Add64(W.Add64(W.Mul64(h0, r4), W.Mul64(h1, r3)), W.Mul64(h2, r2)), W.Mul64(h3, r1)), W.Mul64(h4, r0));
+  c := W.Shr64(d0, 26); h0 := W.And(d0, Limb);
+  d1 := W.Add64(d1, c); c := W.Shr64(d1, 26); h1 := W.And(d1, Limb);
+  d2 := W.Add64(d2, c); c := W.Shr64(d2, 26); h2 := W.And(d2, Limb);
+  d3 := W.Add64(d3, c); c := W.Shr64(d3, 26); h3 := W.And(d3, Limb);
+  d4 := W.Add64(d4, c); c := W.Shr64(d4, 26); h4 := W.And(d4, Limb);
+  h0 := W.Add64(h0, W.Mul64(c, 5)); c := W.Shr64(h0, 26); h0 := W.And(h0, Limb);
+  h1 := W.Add64(h1, c);
+  Put(m.h, 0, h0); Put(m.h, 1, h1); Put(m.h, 2, h2); Put(m.h, 3, h3); Put(m.h, 4, h4)
+END Fold;
+
+(** Absorbs data[at .. at + count - 1]. For layers that authenticate part of
+    an array, as ChaCha20-Poly1305 does its ciphertext. *)
+PROCEDURE UpdatePart*(VAR m: Mac; data: ARRAY OF BYTE; at, count: INTEGER);
+VAR i, n: INTEGER;
+BEGIN
+  ASSERT(m.started & (at >= 0) & (count >= 0) & (count <= LEN(data) - at));
+  i := at; n := at + count;
+  WHILE i < n DO
+    IF (m.used = 0) & (n - i >= 16) THEN
+      Fold(m, data, i, 1000000H); INC(i, 16)
+    ELSE
+      IF m.used = 16 THEN Fold(m, m.buffer, 0, 1000000H); m.used := 0 END;
+      m.buffer[m.used] := data[i]; INC(m.used); INC(i)
+    END
+  END
+END UpdatePart;
+
+(** Absorbs all of data. *)
+PROCEDURE Update*(VAR m: Mac; data: ARRAY OF BYTE);
+BEGIN
+  UpdatePart(m, data, 0, LEN(data))
+END Update;
+
+(** Overwrites the state with zeros and ends the authentication. *)
+PROCEDURE Wipe*(VAR m: Mac);
+BEGIN
+  SYSTEM.WIPE(m.r); SYSTEM.WIPE(m.h); SYSTEM.WIPE(m.pad); SYSTEM.WIPE(m.buffer);
+  m.used := 0; m.started := FALSE
+END Wipe;
+
+(** Writes the tag of everything absorbed into tag[at .. at + 15] and ends
+    the authentication, wiping its state. *)
+PROCEDURE FinishPart*(VAR m: Mac; VAR tag: ARRAY OF BYTE; at: INTEGER);
+VAR h0, h1, h2, h3, h4, g0, g1, g2, g3, g4, c, keep, f, i: INTEGER;
+BEGIN
+  ASSERT(m.started & (at >= 0) & (TagSize <= LEN(tag) - at));
+  IF m.used = 16 THEN Fold(m, m.buffer, 0, 1000000H)
+  ELSIF m.used > 0 THEN
+    m.buffer[m.used] := 1;
+    FOR i := m.used + 1 TO 15 DO m.buffer[i] := 0 END;
+    Fold(m, m.buffer, 0, 0)
+  END;
+  h0 := Get(m.h, 0); h1 := Get(m.h, 1); h2 := Get(m.h, 2); h3 := Get(m.h, 3); h4 := Get(m.h, 4);
+  (* carry fully *)
+  c := W.Shr64(h1, 26); h1 := W.And(h1, Limb);
+  h2 := W.Add64(h2, c); c := W.Shr64(h2, 26); h2 := W.And(h2, Limb);
+  h3 := W.Add64(h3, c); c := W.Shr64(h3, 26); h3 := W.And(h3, Limb);
+  h4 := W.Add64(h4, c); c := W.Shr64(h4, 26); h4 := W.And(h4, Limb);
+  h0 := W.Add64(h0, W.Mul64(c, 5)); c := W.Shr64(h0, 26); h0 := W.And(h0, Limb);
+  h1 := W.Add64(h1, c);
+  (* g = h + 5 - 2^130; keep h when g is negative, that is when h < p *)
+  g0 := W.Add64(h0, 5); c := W.Shr64(g0, 26); g0 := W.And(g0, Limb);
+  g1 := W.Add64(h1, c); c := W.Shr64(g1, 26); g1 := W.And(g1, Limb);
+  g2 := W.Add64(h2, c); c := W.Shr64(g2, 26); g2 := W.And(g2, Limb);
+  g3 := W.Add64(h3, c); c := W.Shr64(g3, 26); g3 := W.And(g3, Limb);
+  g4 := W.Sub64(W.Add64(h4, c), 4000000H);
+  keep := ASR(g4, 63);   (* all ones when g4 < 0 *)
+  g4 := W.And(g4, Limb);
+  h0 := W.Select(keep, h0, g0); h1 := W.Select(keep, h1, g1); h2 := W.Select(keep, h2, g2);
+  h3 := W.Select(keep, h3, g3); h4 := W.Select(keep, h4, g4);
+  (* h mod 2^128, as four 32-bit words, plus s *)
+  h0 := W.And(W.Or(h0, W.Shl64(h1, 26)), 0FFFFFFFFH);
+  h1 := W.And(W.Or(W.Shr64(h1, 6), W.Shl64(h2, 20)), 0FFFFFFFFH);
+  h2 := W.And(W.Or(W.Shr64(h2, 12), W.Shl64(h3, 14)), 0FFFFFFFFH);
+  h3 := W.And(W.Or(W.Shr64(h3, 18), W.Shl64(h4, 8)), 0FFFFFFFFH);
+  f := W.Add64(h0, B.LoadLe32(m.pad, 0)); B.StoreLe32(f, tag, at);
+  f := W.Add64(W.Add64(h1, B.LoadLe32(m.pad, 4)), W.Shr64(f, 32)); B.StoreLe32(f, tag, at + 4);
+  f := W.Add64(W.Add64(h2, B.LoadLe32(m.pad, 8)), W.Shr64(f, 32)); B.StoreLe32(f, tag, at + 8);
+  f := W.Add64(W.Add64(h3, B.LoadLe32(m.pad, 12)), W.Shr64(f, 32)); B.StoreLe32(f, tag, at + 12);
+  Wipe(m)
+END FinishPart;
+
+(** Writes the tag of everything absorbed into tag, 16 bytes, and ends the
+    authentication. *)
+PROCEDURE Finish*(VAR m: Mac; VAR tag: ARRAY OF BYTE);
+BEGIN
+  ASSERT(LEN(tag) = TagSize);
+  FinishPart(m, tag, 0)
+END Finish;
+
+(** The tag of all of message under the one-time key, in one call. *)
+PROCEDURE Tag*(key, message: ARRAY OF BYTE; VAR tag: ARRAY OF BYTE);
+VAR m: Mac;
+BEGIN
+  Start(m, key); Update(m, message); Finish(m, tag)
+END Tag;
+
+END Crypto.Hazmat.Poly1305.

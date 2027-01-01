@@ -1,3 +1,8 @@
 QUALIFICATION.md
 /evidence/
 /*HANDOFF.md
+/.gritpack/
+/packages/
+*/packages/
+*.bin
+/tests/model/__pycache__/

@@ -1,0 +1,87 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** HKDF (RFC 5869) over any hash of Crypto.Hash: keys from input key
+    material, in two steps. Extract concentrates the material's entropy
+    into a pseudorandom key; Expand stretches that key into as many bytes
+    as asked, separated by info.
+
+        Hkdf.Derive(Hash.Sha256, salt, shared, info, key);   (* fills all of key *)
+
+        Hkdf.Extract(prk, Hash.Sha256, salt, shared);
+        Hkdf.Expand(prk, sendingInfo, sending);
+        Hkdf.Expand(prk, receivingInfo, receiving);
+        Hkdf.Wipe(prk)
+
+    The salt is public and may be empty, which RFC 5869 2.2 reads as
+    Hash.Size(alg) zero bytes. An output is at most 255 times the digest
+    length (8160 bytes for SHA-256, RFC 5869 2.3); a longer one traps.
+    Nothing allocates. A Prk holds the pseudorandom key from Extract or
+    FromKey until Wipe. Assigning a Prk copies the key. *)
+MODULE Crypto.Hkdf;
+IMPORT SYSTEM, H := Crypto.Hash, Hmac := Crypto.Hmac;
+
+CONST
+  (** The most output blocks of one Expand (RFC 5869 2.3: L <= 255 HashLen).
+      LIMITS.md#hkdf-output *)
+  MaxBlocks* = 255;
+
+TYPE
+  (** A pseudorandom key: an HMAC keyed with it, absorbing nothing. *)
+  Prk* = RECORD
+    mac: Hmac.Mac
+  END;
+
+(** HKDF-Extract (RFC 5869 2.2): PRK = HMAC-Hash(salt, material). *)
+PROCEDURE Extract*(VAR p: Prk; alg: INTEGER; salt, material: ARRAY OF BYTE);
+VAR m: Hmac.Mac; prk: ARRAY H.MaxSize OF BYTE;
+BEGIN
+  Hmac.Start(m, alg, salt); Hmac.Update(m, material); Hmac.FinishPart(m, prk, 0);
+  Hmac.StartPart(p.mac, alg, prk, 0, H.Size(alg));
+  SYSTEM.WIPE(prk)
+END Extract;
+
+(** A Prk from a pseudorandom key already extracted (RFC 5869 3.3), such as
+    one a protocol's key schedule carries. It should be at least
+    Hash.Size(alg) bytes. *)
+PROCEDURE FromKey*(VAR p: Prk; alg: INTEGER; key: ARRAY OF BYTE);
+BEGIN
+  Hmac.Start(p.mac, alg, key)
+END FromKey;
+
+(** HKDF-Expand (RFC 5869 2.3) into all of out: the first LEN(out) bytes of
+    T(1) T(2) ..., where T(i) = HMAC-Hash(PRK, T(i - 1) info i). Traps
+    unless LEN(out) <= MaxBlocks * Hash.Size(alg). p is unchanged, so it
+    expands again with another info. *)
+PROCEDURE Expand*(VAR p: Prk; info: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+VAR m: Hmac.Mac; t: ARRAY H.MaxSize OF BYTE; counter: ARRAY 1 OF BYTE;
+  size, done, i, n: INTEGER;
+BEGIN
+  size := Hmac.Size(p.mac);
+  ASSERT((size # 0) & (LEN(out) <= MaxBlocks * size));
+  done := 0; n := 0;
+  WHILE done < LEN(out) DO
+    m := p.mac;
+    IF n > 0 THEN Hmac.UpdatePart(m, t, 0, size) END;
+    INC(n); counter[0] := n;
+    Hmac.Update(m, info); Hmac.Update(m, counter); Hmac.FinishPart(m, t, 0);
+    i := 0;
+    WHILE (i < size) & (done < LEN(out)) DO out[done] := t[i]; INC(i); INC(done) END
+  END;
+  SYSTEM.WIPE(t)
+END Expand;
+
+(** Overwrites the pseudorandom key with zeros. Expanding afterwards traps. *)
+PROCEDURE Wipe*(VAR p: Prk);
+BEGIN
+  Hmac.Wipe(p.mac)
+END Wipe;
+
+(** Extract, then Expand into all of out, in one call. *)
+PROCEDURE Derive*(alg: INTEGER; salt, material, info: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+VAR p: Prk;
+BEGIN
+  Extract(p, alg, salt, material); Expand(p, info, out); Wipe(p)
+END Derive;
+
+END Crypto.Hkdf.

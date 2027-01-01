@@ -1,0 +1,127 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** The ChaCha20 stream cipher (RFC 8439 2.3 and 2.4) and HChaCha20
+    (draft-irtf-cfrg-xchacha 2.2): the keystream under ChaCha20-Poly1305
+    and XChaCha20-Poly1305.
+
+        ChaCha20.Xor(key, nonce, 1, plaintext, ciphertext)
+
+    Hazmat: a keystream authenticates nothing, and a (key, nonce, counter)
+    used twice reveals the XOR of two plaintexts. Applications seal with
+    Crypto.Aead.ChaCha20Poly1305.
+
+    The key is 32 bytes and secret; the 12-byte nonce and the 32-bit block
+    counter are public. The rounds use only 32-bit addition, exclusive or
+    and rotation by constant counts. The working words are locals, left in
+    the frame when a call returns: clearing them needs the compiler
+    (NEEDS.md#frame-scrubbing). The keystream buffer is wiped. *)
+MODULE Crypto.Hazmat.ChaCha20;
+IMPORT SYSTEM, W := Crypto.Words, B := Crypto.Bytes;
+
+CONST
+  KeySize* = 32;
+  NonceSize* = 12;
+  BlockSize* = 64;  (* LIMITS.md#chacha20 *)
+  (** The block counter is 32 bits (RFC 8439 2.3). LIMITS.md#chacha20 *)
+  Blocks* = 100000000H;
+
+TYPE
+  Words = ARRAY 16 OF INTEGER;  (* LIMITS.md#chacha20 *)
+
+(* The quarter round of RFC 8439 2.1 on words a, b, c and d. *)
+PROCEDURE Quarter(VAR x: Words; a, b, c, d: INTEGER);
+BEGIN
+  x[a] := W.Add32(x[a], x[b]); x[d] := W.Rol32(W.Xor(x[d], x[a]), 16);
+  x[c] := W.Add32(x[c], x[d]); x[b] := W.Rol32(W.Xor(x[b], x[c]), 12);
+  x[a] := W.Add32(x[a], x[b]); x[d] := W.Rol32(W.Xor(x[d], x[a]), 8);
+  x[c] := W.Add32(x[c], x[d]); x[b] := W.Rol32(W.Xor(x[b], x[c]), 7)
+END Quarter;
+
+(* Twenty rounds: ten column rounds and ten diagonal rounds, alternating. LIMITS.md#chacha20 *)
+PROCEDURE Rounds(VAR x: Words);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 1 TO 10 DO
+    Quarter(x, 0, 4, 8, 12); Quarter(x, 1, 5, 9, 13);
+    Quarter(x, 2, 6, 10, 14); Quarter(x, 3, 7, 11, 15);
+    Quarter(x, 0, 5, 10, 15); Quarter(x, 1, 6, 11, 12);
+    Quarter(x, 2, 7, 8, 13); Quarter(x, 3, 4, 9, 14)
+  END
+END Rounds;
+
+(* "expand 32-byte k" and the key in words 0 to 11. LIMITS.md#chacha20 *)
+PROCEDURE Setup(VAR x: Words; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(LEN(key) = KeySize);
+  x[0] := 61707865H; x[1] := 3320646EH; x[2] := 79622D32H; x[3] := 6B206574H;
+  FOR i := 0 TO 7 DO x[4 + i] := B.LoadLe32(key, 4 * i) END
+END Setup;
+
+(* The keystream block for counter into out[at .. at + 63]. LIMITS.md#chacha20 *)
+PROCEDURE Keystream(key: ARRAY OF BYTE; counter: INTEGER; nonce: ARRAY OF BYTE;
+  VAR out: ARRAY OF BYTE; at: INTEGER);
+VAR state, x: Words; i: INTEGER;
+BEGIN
+  ASSERT((LEN(nonce) = NonceSize) & (counter >= 0) & (counter < Blocks));
+  Setup(state, key);
+  state[12] := counter;
+  FOR i := 0 TO 2 DO state[13 + i] := B.LoadLe32(nonce, 4 * i) END;
+  x := state; Rounds(x);
+  FOR i := 0 TO 15 DO B.StoreLe32(W.Add32(x[i], state[i]), out, at + 4 * i) END
+END Keystream;
+
+(** The 64-byte keystream block for key, block number counter and the
+    96-bit nonce (RFC 8439 2.3). Block 0 of a ChaCha20-Poly1305 nonce makes
+    the Poly1305 key; encryption starts at block 1. *)
+PROCEDURE Block*(key: ARRAY OF BYTE; counter: INTEGER; nonce: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+BEGIN
+  ASSERT(LEN(out) = BlockSize);
+  Keystream(key, counter, nonce, out, 0)
+END Block;
+
+(** Encrypts or decrypts: output[outAt + i] := input[inAt + i] XOR the
+    keystream from block counter, for i below count. For layers that keep
+    the text inside larger arrays, as the AEADs do. The keystream must not
+    pass block 2^32 - 1. *)
+PROCEDURE XorPart*(key, nonce: ARRAY OF BYTE; counter: INTEGER;
+  input: ARRAY OF BYTE; inAt: INTEGER; VAR output: ARRAY OF BYTE; outAt, count: INTEGER);
+VAR stream: ARRAY BlockSize OF BYTE; done, i: INTEGER;
+BEGIN
+  ASSERT((inAt >= 0) & (outAt >= 0) & (count >= 0)
+    & (count <= LEN(input) - inAt) & (count <= LEN(output) - outAt));
+  ASSERT((counter >= 0) & ((count + BlockSize - 1) DIV BlockSize <= Blocks - counter));
+  done := 0;
+  WHILE done < count DO
+    Keystream(key, counter, nonce, stream, 0); INC(counter);
+    i := 0;
+    WHILE (i < BlockSize) & (done < count) DO
+      output[outAt + done] := W.Xor(input[inAt + done], stream[i]); INC(i); INC(done)
+    END
+  END;
+  SYSTEM.WIPE(stream)
+END XorPart;
+
+(** Encrypts or decrypts all of input into output, which must be as long,
+    with the keystream from block counter. *)
+PROCEDURE Xor*(key, nonce: ARRAY OF BYTE; counter: INTEGER; input: ARRAY OF BYTE; VAR output: ARRAY OF BYTE);
+BEGIN
+  ASSERT(LEN(input) = LEN(output));
+  XorPart(key, nonce, counter, input, 0, output, 0, LEN(input))
+END Xor;
+
+(** HChaCha20: a 32-byte subkey from key and a 16-byte nonce, the first step
+    of XChaCha20 (draft-irtf-cfrg-xchacha 2.2). Words 0 to 3 and 12 to 15
+    after the twenty rounds, with no final addition. LIMITS.md#chacha20 *)
+PROCEDURE HChaCha20*(key, nonce: ARRAY OF BYTE; VAR subkey: ARRAY OF BYTE);
+VAR x: Words; i: INTEGER;
+BEGIN
+  ASSERT((LEN(nonce) = 16) & (LEN(subkey) = KeySize));
+  Setup(x, key);
+  FOR i := 0 TO 3 DO x[12 + i] := B.LoadLe32(nonce, 4 * i) END;
+  Rounds(x);
+  FOR i := 0 TO 3 DO B.StoreLe32(x[i], subkey, 4 * i); B.StoreLe32(x[12 + i], subkey, 16 + 4 * i) END
+END HChaCha20;
+
+END Crypto.Hazmat.ChaCha20.

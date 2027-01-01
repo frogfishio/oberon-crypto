@@ -1,0 +1,144 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Machine words for the ciphers and hashes: the substrate every primitive
+    in this package is built on.
+
+    A 32-bit word is an INTEGER from 0 to 0FFFFFFFFH. A 64-bit word is any
+    INTEGER, read through its two's-complement bit view (DEFINITION 3.4), so
+    every 64-bit pattern is a word. Every operation here is modular or
+    bitwise: none can trap, and none has a branch, a table index or a
+    division whose behaviour depends on the words. Secret data may pass
+    through all of them. A shift or rotation count is public. *)
+MODULE Crypto.Words;
+IMPORT SYSTEM;
+
+CONST
+  (** The 32-bit word with every bit set. *)
+  Max32* = 0FFFFFFFFH;
+
+(** a + b modulo 2 to the 32. *)
+PROCEDURE Add32*(a, b: INTEGER): INTEGER;
+  RETURN SYSTEM.ADD32(a, b)
+END Add32;
+
+(** a - b modulo 2 to the 32. *)
+PROCEDURE Sub32*(a, b: INTEGER): INTEGER;
+  RETURN SYSTEM.SUB32(a, b)
+END Sub32;
+
+(** a rotated left by n bits within 32 bits. *)
+PROCEDURE Rol32*(a, n: INTEGER): INTEGER;
+  RETURN SYSTEM.ROL32(a, n)
+END Rol32;
+
+(** a rotated right by n bits within 32 bits. *)
+PROCEDURE Ror32*(a, n: INTEGER): INTEGER;
+  RETURN SYSTEM.ROR32(a, n)
+END Ror32;
+
+(** The 32-bit word a shifted left by n bits, 0 <= n <= 31; bits past 31 are
+    dropped. *)
+PROCEDURE Shl32*(a, n: INTEGER): INTEGER;
+  RETURN ORD(BITS(LSL(a, n)) * {0 .. 31})
+END Shl32;
+
+(** The 32-bit word a shifted right by n bits, 0 <= n <= 31. *)
+PROCEDURE Shr32*(a, n: INTEGER): INTEGER;
+  RETURN ASR(a, n)
+END Shr32;
+
+(** The 32-bit word with every bit of a inverted. *)
+PROCEDURE Not32*(a: INTEGER): INTEGER;
+  RETURN ORD(BITS(a) / {0 .. 31})
+END Not32;
+
+(** a + b modulo 2 to the 64. *)
+PROCEDURE Add64*(a, b: INTEGER): INTEGER;
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.ADD64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Add64;
+
+(** a - b modulo 2 to the 64. *)
+PROCEDURE Sub64*(a, b: INTEGER): INTEGER;
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.SUB64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Sub64;
+
+(** a * b modulo 2 to the 64. *)
+PROCEDURE Mul64*(a, b: INTEGER): INTEGER;
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.MUL64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END Mul64;
+
+(** The upper 64 bits of the unsigned 128-bit product of a and b. *)
+PROCEDURE MulHi64*(a, b: INTEGER): INTEGER;
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.MULHI64(SYSTEM.VAL(UINT64, a), SYSTEM.VAL(UINT64, b)))
+END MulHi64;
+
+(** a rotated left by n bits within 64 bits. *)
+PROCEDURE Rol64*(a, n: INTEGER): INTEGER;
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.ROL64(SYSTEM.VAL(UINT64, a), n))
+END Rol64;
+
+(** a rotated right by n bits within 64 bits. *)
+PROCEDURE Ror64*(a, n: INTEGER): INTEGER;
+  RETURN SYSTEM.VAL(INTEGER, SYSTEM.ROR64(SYSTEM.VAL(UINT64, a), n))
+END Ror64;
+
+(** The 64-bit word a shifted left by n bits, 0 <= n <= 63. *)
+PROCEDURE Shl64*(a, n: INTEGER): INTEGER;
+  RETURN LSL(a, n)
+END Shl64;
+
+(** The 64-bit word a shifted right by n bits, 0 <= n <= 63, filling with
+    zeros. *)
+PROCEDURE Shr64*(a, n: INTEGER): INTEGER;
+  RETURN ORD(BITS(ROR(a, n)) * {0 .. 63 - n})
+END Shr64;
+
+(** a XOR b, for 32- or 64-bit words. *)
+PROCEDURE Xor*(a, b: INTEGER): INTEGER;
+  RETURN ORD(BITS(a) / BITS(b))
+END Xor;
+
+(** a AND b, for 32- or 64-bit words. *)
+PROCEDURE And*(a, b: INTEGER): INTEGER;
+  RETURN ORD(BITS(a) * BITS(b))
+END And;
+
+(** a OR b, for 32- or 64-bit words. *)
+PROCEDURE Or*(a, b: INTEGER): INTEGER;
+  RETURN ORD(BITS(a) + BITS(b))
+END Or;
+
+(** a AND NOT b, for 32- or 64-bit words. *)
+PROCEDURE AndNot*(a, b: INTEGER): INTEGER;
+  RETURN ORD(BITS(a) - BITS(b))
+END AndNot;
+
+(** The 64-bit word with every bit of a inverted. *)
+PROCEDURE Not64*(a: INTEGER): INTEGER;
+  RETURN ORD(-BITS(a))
+END Not64;
+
+(** Every bit set when bit is 1, none when it is 0. Only bit 0 of bit is
+    read. The mask is how a secret choice selects without a branch. *)
+PROCEDURE Mask*(bit: INTEGER): INTEGER;
+  RETURN Sub64(0, ORD(BITS(bit) * {0}))
+END Mask;
+
+(** a where mask is all ones, b where it is zero; mask comes from Mask. *)
+PROCEDURE Select*(mask, a, b: INTEGER): INTEGER;
+  RETURN ORD((BITS(mask) * BITS(a)) + (BITS(b) - BITS(mask)))
+END Select;
+
+(** Whether a < b as unsigned 64-bit words. The result is a BOOLEAN, so
+    use it on public values only (lengths and counters). *)
+PROCEDURE Below*(a, b: INTEGER): BOOLEAN;
+  RETURN SYSTEM.VAL(UINT64, a) < SYSTEM.VAL(UINT64, b)
+END Below;
+
+(** 1 when the 64-bit word a is zero, else 0, without a branch. *)
+PROCEDURE IsZero*(a: INTEGER): INTEGER;
+  RETURN Shr64(Not64(Or(a, Sub64(0, a))), 63)
+END IsZero;
+
+END Crypto.Words.

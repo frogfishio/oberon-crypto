@@ -1,0 +1,45 @@
+Third-party material in @oberon/crypto
+
+The library's source is MIT, under LICENSE. The tests use published test
+vectors and text from others, kept unchanged in tests/vectors:
+
+tests/vectors/cavp
+  NIST Cryptographic Algorithm Validation Program response files for SHA-2,
+  SHA-3 and SHAKE. A work of the United States Government, not subject to
+  copyright in the United States.
+
+tests/vectors/sp800-185
+  The cSHAKE and KMAC samples published with NIST SP 800-185. A work of the
+  United States Government, not subject to copyright in the United States.
+
+tests/vectors/rfc
+  RFC 4231, RFC 5869 and RFC 7693. Copyright (c) the IETF Trust and the
+  persons identified as the document authors. All rights reserved. Code
+  Components are licensed under the Simplified BSD License, as the IETF
+  Trust's Legal Provisions Relating to IETF Documents describe.
+
+tests/vectors/blake2/blake2-kat.json
+  The BLAKE2 known-answer tests, from the BLAKE2 reference implementation
+  by Jean-Philippe Aumasson, Samuel Neves, Zooko Wilcox-O'Hearn and
+  Christian Winnerlein. Released under CC0 1.0 Universal.
+
+tests/vectors/blake3/test_vectors.json
+  The BLAKE3 test vectors, from the BLAKE3 team's repository
+  (BLAKE3-team/BLAKE3, test_vectors/test_vectors.json, revision
+  5598db50296ffeb363f7fe37e81c99fa5eb35121). Released under CC0 1.0
+  Universal.
+
+tests/vectors/curve25519/rfc8032.txt
+  RFC 8032, the whole document, unchanged. Copyright (c) 2017 IETF Trust and
+  the persons identified as the document authors. All rights reserved. Code
+  Components are licensed under the Simplified BSD License, as the IETF
+  Trust's Legal Provisions Relating to IETF Documents describe.
+
+tests/vectors/wycheproof
+  Project Wycheproof test vectors (C2SP/wycheproof, testvectors_v1).
+  Copyright Google LLC and the Project Wycheproof authors. Licensed under
+  the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+tests/model/vectors.py
+  The readers of the CAVP, RFC and SP 800-185 files follow kiku-crypto's
+  test/vectors/generate.py, by Alexander R. Croft, under the MIT licence.

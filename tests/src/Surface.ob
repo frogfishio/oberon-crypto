@@ -1,0 +1,154 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* The rest of the public surface, each procedure on values worked by hand
+   or published: the word and byte operations; the SP 800-185 encodings,
+   by building cSHAKE from them; the Part forms that layers use, against
+   the whole-array forms; GHASH alone (McGrew and Viega's GCM test case 2);
+   and the AEAD queries. *)
+MODULE Surface;
+IMPORT Check, W := Crypto.Words, B := Crypto.Bytes, Keccak := Crypto.Keccak, Shake := Crypto.Shake,
+  H := Crypto.Hash, Hmac := Crypto.Hmac, Poly1305 := Crypto.Hazmat.Poly1305, Aes := Crypto.Hazmat.Aes,
+  Gcm := Crypto.Hazmat.AesGcm, ChaCha20 := Crypto.Hazmat.ChaCha20, Ghash := Crypto.Hazmat.Ghash,
+  Aead := Crypto.Aead;
+
+PROCEDURE Words;
+VAR top: INTEGER;
+BEGIN
+  top := W.Shl64(1, 63);
+  Check.That((W.Add32(0FFFFFFFFH, 1) = 0) & (W.Sub32(0, 1) = 0FFFFFFFFH), "Add32 and Sub32 wrap");
+  Check.That((W.Rol32(80000001H, 1) = 3) & (W.Ror32(3, 1) = 80000001H), "Rol32 and Ror32");
+  Check.That((W.Shl32(0FFFFFFFFH, 4) = 0FFFFFFF0H) & (W.Shr32(80000000H, 31) = 1), "Shl32 and Shr32");
+  Check.That(W.Not32(0) = 0FFFFFFFFH, "Not32");
+  Check.That((W.Add64(-1, 1) = 0) & (W.Sub64(0, 1) = -1) & (W.Sub64(top, 1) = W.Not64(top)), "Add64 and Sub64 wrap");
+  Check.That((W.Mul64(100000000H, 100000000H) = 0) & (W.Mul64(-1, -1) = 1), "Mul64 keeps the low word");
+  Check.That((W.MulHi64(-1, -1) = -2) & (W.MulHi64(100000000H, 100000000H) = 1), "MulHi64 gives the high word");
+  Check.That((W.Rol64(1, 63) = top) & (W.Ror64(1, 1) = top) & (W.Rol64(top, 1) = 1), "Rol64 and Ror64");
+  Check.That((W.Shr64(-1, 60) = 15) & (W.Shr64(top, 63) = 1) & (W.Shl64(-1, 60) = W.Shl64(15, 60)), "Shr64 is logical");
+  Check.That((W.And(0CH, 0AH) = 8) & (W.Or(0CH, 0AH) = 0EH) & (W.Xor(0CH, 0AH) = 6) & (W.AndNot(0CH, 0AH) = 4), "bitwise");
+  Check.That((W.Not64(0) = -1) & (W.Mask(1) = -1) & (W.Mask(0) = 0) & (W.Mask(2) = 0), "Not64 and Mask");
+  Check.That((W.Select(-1, 5, 9) = 5) & (W.Select(0, 5, 9) = 9), "Select");
+  Check.That(W.Below(1, -1) & ~W.Below(-1, 1) & ~W.Below(3, 3), "Below is unsigned");
+  Check.That((W.IsZero(0) = 1) & (W.IsZero(5) = 0) & (W.IsZero(top) = 0), "IsZero")
+END Words;
+
+PROCEDURE Bytes;
+VAR b, c: ARRAY 8 OF BYTE;
+BEGIN
+  Check.Decode("0102030405060708", b);
+  Check.That((B.LoadLe32(b, 0) = 04030201H) & (B.LoadBe32(b, 4) = 05060708H), "LoadLe32 and LoadBe32");
+  Check.That((B.LoadLe64(b, 0) = 0807060504030201H) & (B.LoadBe64(b, 0) = 0102030405060708H), "LoadLe64 and LoadBe64");
+  B.StoreLe32(0A1B2C3D4H, c, 0); B.StoreBe32(0A1B2C3D4H, c, 4);
+  Check.That(Check.Same(c, "d4c3b2a1a1b2c3d4"), "StoreLe32 and StoreBe32");
+  B.StoreLe64(0102030405060708H, c, 0);
+  Check.That(Check.Same(c, "0807060504030201"), "StoreLe64");
+  B.StoreBe64(0102030405060708H, c, 0);
+  Check.That(Check.Same(c, "0102030405060708"), "StoreBe64");
+  B.Copy(b, c);
+  Check.That(B.Equal(b, c), "Copy")
+END Bytes;
+
+(* cSHAKE128 of "abc" with N = "" and S = "Email Signature", built from the
+   sponge and SP 800-185's encodings, against Shake.DigestCustom; and
+   SHAKE128 squeezed through Adopt. *)
+PROCEDURE Encodings;
+VAR s: Keccak.Sponge; x: Shake.Xof; data: ARRAY 3 OF BYTE; custom: ARRAY 15 OF BYTE;
+  built, expected: ARRAY 32 OF BYTE; six: ARRAY 6 OF BYTE;
+BEGIN
+  Check.Decode("616263", data); Check.Decode("456d61696c205369676e6174757265", custom);
+  Keccak.Start(s, 168);
+  Check.That(Keccak.Rate(s) = 168, "Keccak.Rate");
+  Keccak.AbsorbBytepadStart(s); Keccak.AbsorbEncodedString(s, Check.Empty);
+  Keccak.AbsorbEncodedString(s, custom); Keccak.FillBlock(s);
+  Keccak.Absorb(s, data); Keccak.Pad(s, 04H); Keccak.Squeeze(s, built); Keccak.Wipe(s);
+  Shake.DigestCustom(Shake.Shake128, Check.Empty, custom, data, expected);
+  Check.That(B.Equal(built, expected), "cSHAKE built from Keccak's encodings");
+  Shake.StartCustom(x, Shake.Shake128, Check.Empty, custom); Shake.Absorb(x, data);
+  Shake.Squeeze(x, built); Shake.Wipe(x);
+  Check.That(B.Equal(built, expected), "Shake.StartCustom");
+  (* left_encode(0) = 01 00 and right_encode(256) = 01 00 02, then "a":
+     SHAKE128 of those six bytes *)
+  Keccak.Start(s, 168); Keccak.AbsorbLeftEncoded(s, 0); Keccak.AbsorbRightEncoded(s, 256);
+  Keccak.AbsorbByte(s, 61H);
+  Shake.Adopt(x, s, 1FH); Shake.Squeeze(x, built); Shake.Wipe(x);
+  Check.That(Keccak.Rate(s) = 0, "Adopt wipes the sponge it takes");
+  Check.Decode("010001000261", six);
+  Shake.Digest(Shake.Shake128, six, expected);
+  Check.That(B.Equal(built, expected), "left_encode, right_encode and AbsorbByte")
+END Encodings;
+
+(* The Part forms against the whole-array forms. *)
+PROCEDURE Parts;
+VAR big: ARRAY 100 OF BYTE; message: ARRAY 40 OF BYTE; d: ARRAY 32 OF BYTE; s: H.State;
+  m: Hmac.Mac; p: Poly1305.Mac; key: ARRAY 32 OF BYTE; nonce: ARRAY 12 OF BYTE;
+  c: Aes.Cipher; block: ARRAY 16 OF BYTE; sealed: ARRAY 56 OF BYTE; opened: ARRAY 40 OF BYTE;
+  stream: ARRAY 40 OF BYTE; out: ARRAY 16 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 99 DO big[i] := i END;
+  FOR i := 0 TO 39 DO message[i] := 30 + i END;
+  FOR i := 0 TO 31 DO key[i] := 100 + i END;
+  FOR i := 0 TO 11 DO nonce[i] := i END;
+  H.Start(s, H.Sha256); H.Update(s, message); H.FinishPart(s, big, 50);
+  H.Digest(H.Sha256, message, d);
+  Check.That((big[50] = d[0]) & (big[81] = d[31]) & (big[49] = 49) & (big[82] = 82),
+    "Hash.FinishPart writes only its 32 bytes");
+  Check.That((H.BlockSize(H.Sha256) = 64) & (H.BlockSize(H.Sha512) = 128) & (H.BlockSize(H.Sha3x256) = 136)
+    & (H.BlockSize(H.Blake2s) = 64) & H.Valid(H.Blake2b) & ~H.Valid(0) & ~H.Valid(12), "Hash.BlockSize and Valid");
+  FOR i := 0 TO 31 DO big[10 + i] := key[i] END;
+  Hmac.StartPart(m, H.Sha256, big, 10, 32); Hmac.Update(m, message); Hmac.FinishPart(m, big, 60);
+  Hmac.Tag(H.Sha256, key, message, d);
+  Check.That((big[60] = d[0]) & (big[91] = d[31]) & (big[92] = 92), "Hmac.StartPart and FinishPart");
+  Poly1305.Start(p, key); Poly1305.UpdatePart(p, big, 3, 40); Poly1305.FinishPart(p, sealed, 7);
+  FOR i := 0 TO 39 DO opened[i] := big[3 + i] END;
+  Poly1305.Tag(key, opened, block);
+  Check.That((sealed[7] = block[0]) & (sealed[22] = block[15]), "Poly1305.UpdatePart and FinishPart");
+  ChaCha20.XorPart(key, nonce, 1, big, 20, sealed, 10, 40);
+  FOR i := 0 TO 39 DO opened[i] := big[20 + i] END;
+  ChaCha20.Xor(key, nonce, 1, opened, stream);
+  Check.That((sealed[10] = stream[0]) & (sealed[49] = stream[39]), "ChaCha20.XorPart");
+  Aes.Start(c, key);
+  Aes.EncryptPart(c, big, 5, sealed, 30);
+  FOR i := 0 TO 15 DO block[i] := big[5 + i] END;
+  Aes.Encrypt(c, block, out);
+  Check.That((sealed[30] = out[0]) & (sealed[45] = out[15]), "Aes.EncryptPart");
+  Gcm.SealWith(c, nonce, message, Check.Empty, sealed);
+  Check.That(Gcm.OpenWith(c, nonce, sealed, Check.Empty, opened) & B.Equal(opened, message), "AesGcm.SealWith and OpenWith");
+  Aes.Wipe(c)
+END Parts;
+
+(* GCM test case 2 of McGrew and Viega: GHASH under H = AES-128 of zeros,
+   over the one-block ciphertext and its length block. *)
+PROCEDURE Ghashes;
+VAR g: Ghash.Mac; h, c, lengths, value: ARRAY 16 OF BYTE; out: ARRAY 20 OF BYTE;
+BEGIN
+  Check.Decode("66e94bd4ef8a2c3b884cfa59ca342b2e", h);
+  Check.Decode("0388dace60b6a392f328c2b971b2fe78", c);
+  Check.Decode("00000000000000000000000000000080", lengths);
+  Ghash.Start(g, h); Ghash.Update(g, c); Ghash.PadToBlock(g); Ghash.Update(g, lengths); Ghash.Finish(g, value);
+  Check.That(Check.Same(value, "f38cbb1ad69223dcc3457ae5b6b0f885"), "GHASH, GCM test case 2");
+  Ghash.Start(g, h); Ghash.UpdatePart(g, c, 0, 5); Ghash.UpdatePart(g, c, 5, 11);
+  Ghash.PadToBlock(g); Ghash.Update(g, lengths); Ghash.FinishPart(g, out, 2);
+  Check.That((out[2] = value[0]) & (out[17] = value[15]), "GHASH in parts, FinishPart");
+  (* a partial block padded with zeros equals the block written out whole *)
+  Ghash.Start(g, h); Ghash.UpdatePart(g, c, 0, 5); Ghash.PadToBlock(g); Ghash.Finish(g, value);
+  c[5] := 0; c[6] := 0; c[7] := 0; c[8] := 0; c[9] := 0; c[10] := 0; c[11] := 0; c[12] := 0;
+  c[13] := 0; c[14] := 0; c[15] := 0;
+  Ghash.Start(g, h); Ghash.Update(g, c); Ghash.Finish(g, lengths);
+  Check.That(B.Equal(value, lengths), "GHASH pads a partial block with zeros");
+  Ghash.Start(g, h); Ghash.Wipe(g)
+END Ghashes;
+
+PROCEDURE Aeads;
+VAR key: Aead.Key; k: ARRAY 16 OF BYTE;
+BEGIN
+  Check.That((Aead.KeySize(Aead.ChaCha20Poly1305) = 32) & (Aead.KeySize(Aead.Aes128Gcm) = 16)
+    & (Aead.NonceSize(Aead.XChaCha20Poly1305) = 24) & (Aead.NonceSize(Aead.Aes256Gcm) = 12), "Aead sizes");
+  Aead.SetKey(key, Aead.Aes128Gcm, k); Aead.WipeKey(key)
+END Aeads;
+
+PROCEDURE Run*;
+BEGIN
+  Words; Bytes; Encodings; Parts; Ghashes; Aeads
+END Run;
+
+END Surface.

@@ -1,0 +1,405 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Integers modulo p = 2^255 - 19, the field under edwards25519 (RFC 8032
+    5.1) and curve25519 (RFC 7748 4.1).
+
+        Field25519.Load(encodingOfA, a); Field25519.Load(encodingOfB, b);
+        Field25519.Multiply(a, b, product);
+        Field25519.Store(product, encoding);
+        Field25519.Wipe(a); Field25519.Wipe(b); Field25519.Wipe(product)
+
+    Hazmat: this is arithmetic, not a protocol.
+
+    Elements may be secret. No branch, array index or division depends on
+    one, and the tests answer 1 or 0 as an INTEGER, not as a BOOLEAN, so
+    that a secret answer can feed Words.Mask. That is a property of this
+    source. The compiler does not check it, and does not promise to keep it in
+    the code it makes (NEEDS.md#secret-types). The exponents of Invert and
+    SquareRootRatio are fixed and public.
+
+    Every result is a VAR parameter, and in every procedure here it may be
+    the same variable as any operand, or as all of them: Multiply(a, a, a)
+    squares a in place. An operand is borrowed, not copied, so each procedure
+    finishes reading its operands before it writes a result. An encoding is
+    exactly 32 bytes; another length traps. When it is part of a longer array,
+    pass WINDOW(array, start, 32). An element that was never set, or was
+    wiped, is 0.
+
+    Representation. An element is five limbs l0 .. l4 for the value
+    l0 + l1 2^51 + l2 2^102 + l3 2^153 + l4 2^204. One bound holds for
+    every element at every call:
+
+        0 <= limb <= 2^51.                                             (1)
+
+    A value has more than one such form, and only Store and the tests choose
+    the least one. Each operation makes five columns, each below 2^62, and
+    Settle carries them back to (1); the comment at each operation says why
+    its columns fit. Sums and small products are INTEGER arithmetic, which
+    traps on overflow: with these bounds it never does, so its check always
+    goes the same way. The limbs are kept as bytes so that Wipe can clear
+    them. While an operation runs they are INTEGER locals, which stay in the
+    frame when it returns (NEEDS.md#frame-scrubbing); every Element used on
+    the way is wiped. *)
+MODULE Crypto.Hazmat.Field25519;
+IMPORT SYSTEM, Binary, U64 := Bits.U64, W := Crypto.Words;
+
+CONST
+  Size* = 32;  (* LIMITS.md#curve25519 *)
+  Limb = 7FFFFFFFFFFFFH;       (* 2^51 - 1 *)  (* LIMITS.md#curve25519 *)
+  TwiceP0 = 0FFFFFFFFFFFDAH;   (* 2p in limbs near 2^52: the first is 2^52 - 38, *)
+  TwiceP = 0FFFFFFFFFFFFEH;    (* and the other four are 2^52 - 2 *)
+
+TYPE
+  (** An integer modulo p. Assigning one copies it, secret or not. *)
+  Element* = RECORD
+    limbs: ARRAY 40 OF BYTE   (* five limbs, 8 bytes each, little-endian *)  (* LIMITS.md#curve25519 *)
+  END;
+
+VAR
+  sqrtMinusOne: Element;   (* 2^((p - 1) / 4), whose square is -1 *)
+
+(* The little-endian word at bytes[at .. at + 7], and its store. *)
+PROCEDURE Word(bytes: ARRAY OF BYTE; at: INTEGER): INTEGER;
+VAR word: INTEGER;
+BEGIN
+  ASSERT(Binary.ReadI64LE(bytes, at, word))
+  RETURN word
+END Word;
+
+PROCEDURE PutWord(VAR bytes: ARRAY OF BYTE; at, word: INTEGER);
+BEGIN
+  ASSERT(Binary.WriteI64LE(bytes, at, word))
+END PutWord;
+
+PROCEDURE Get(a: Element; i: INTEGER): INTEGER;
+  RETURN Word(a.limbs, 8 * i)
+END Get;
+
+PROCEDURE Put(VAR a: Element; i, limb: INTEGER);
+BEGIN
+  PutWord(a.limbs, 8 * i, limb)
+END Put;
+
+(** Overwrites a with zeros, which is the element 0. *)
+PROCEDURE Wipe*(VAR a: Element);
+BEGIN
+  SYSTEM.WIPE(a.limbs)
+END Wipe;
+
+(* Carries five columns, each from 0 to 2^62, into the element they stand
+   for. A carry is at most 2^11, so no column passes 2^63. The carry out of
+   column 4 counts 2^255s, and 2^255 = 19 modulo p: it adds less than 2^16 to
+   column 0, now below 2^51, so the last carry is 0 or 1. Column 1 was below
+   2^51 and is now at most 2^51; the others are below it. That is bound (1). *)
+PROCEDURE Settle(c0, c1, c2, c3, c4: INTEGER; VAR out: Element);
+BEGIN
+  c1 := c1 + ASR(c0, 51); c0 := W.And(c0, Limb);
+  c2 := c2 + ASR(c1, 51); c1 := W.And(c1, Limb);
+  c3 := c3 + ASR(c2, 51); c2 := W.And(c2, Limb);
+  c4 := c4 + ASR(c3, 51); c3 := W.And(c3, Limb);
+  c0 := c0 + 19 * ASR(c4, 51); c4 := W.And(c4, Limb);
+  c1 := c1 + ASR(c0, 51); c0 := W.And(c0, Limb);
+  Put(out, 0, c0); Put(out, 1, c1); Put(out, 2, c2); Put(out, 3, c3); Put(out, 4, c4)
+END Settle;
+
+(* The limbs of the least non-negative value of a. By (1) the value v is
+   below 2^255 + 2^205, so v - p is below p and one subtraction is enough.
+   v >= p exactly when v + 19 >= 2^255: q, the carry of v + 19 out of bit
+   254, is 1 then and 0 otherwise. v - qp is v + 19q - q 2^255, so adding 19q
+   and dropping bit 255 subtracts p when it must be. *)
+PROCEDURE Least(a: Element; VAR l0, l1, l2, l3, l4: INTEGER);
+VAR q: INTEGER;
+BEGIN
+  l0 := Get(a, 0); l1 := Get(a, 1); l2 := Get(a, 2); l3 := Get(a, 3); l4 := Get(a, 4);
+  q := ASR(l0 + 19, 51); q := ASR(l1 + q, 51); q := ASR(l2 + q, 51); q := ASR(l3 + q, 51); q := ASR(l4 + q, 51);
+  l0 := l0 + 19 * q;
+  l1 := l1 + ASR(l0, 51); l0 := W.And(l0, Limb);
+  l2 := l2 + ASR(l1, 51); l1 := W.And(l1, Limb);
+  l3 := l3 + ASR(l2, 51); l2 := W.And(l2, Limb);
+  l4 := l4 + ASR(l3, 51); l3 := W.And(l3, Limb);
+  l4 := W.And(l4, Limb)
+END Least;
+
+(** The element n, a public number from 0 to 2^51 - 1; another n traps.
+    LIMITS.md#curve25519 *)
+PROCEDURE Small*(n: INTEGER; VAR a: Element);
+BEGIN
+  ASSERT((n >= 0) & (n <= Limb));
+  Wipe(a); Put(a, 0, n)
+END Small;
+
+(* The 256 bits of an encoding as four limbs of 51 bits and one of 52, whose
+   top bit is bit 255. *)
+PROCEDURE Split(bytes: ARRAY OF BYTE; VAR l0, l1, l2, l3, l4: INTEGER);
+VAR w0, w1, w2, w3: INTEGER;
+BEGIN
+  ASSERT(LEN(bytes) = Size);
+  w0 := Word(bytes, 0); w1 := Word(bytes, 8); w2 := Word(bytes, 16); w3 := Word(bytes, 24);
+  l0 := W.And(w0, Limb);
+  l1 := W.And(W.Or(W.Shr64(w0, 51), LSL(w1, 13)), Limb);
+  l2 := W.And(W.Or(W.Shr64(w1, 38), LSL(w2, 26)), Limb);
+  l3 := W.And(W.Or(W.Shr64(w2, 25), LSL(w3, 39)), Limb);
+  l4 := W.Shr64(w3, 12)
+END Split;
+
+(** The element whose little-endian encoding is bytes, 32 of them. Bit 255
+    is ignored, as RFC 7748 5 asks, and a value from p to 2^255 - 1 is taken
+    modulo p. A format that must refuse those asks Canonical first. *)
+PROCEDURE Load*(bytes: ARRAY OF BYTE; VAR a: Element);
+VAR l0, l1, l2, l3, l4: INTEGER;
+BEGIN
+  Split(bytes, l0, l1, l2, l3, l4);
+  Put(a, 0, l0); Put(a, 1, l1); Put(a, 2, l2); Put(a, 3, l3); Put(a, 4, W.And(l4, Limb))
+END Load;
+
+(** Writes the encoding of a, the 32 little-endian bytes of its value from 0
+    to p - 1. Equal elements give equal bytes. *)
+PROCEDURE Store*(a: Element; VAR bytes: ARRAY OF BYTE);
+VAR l0, l1, l2, l3, l4: INTEGER;
+BEGIN
+  ASSERT(LEN(bytes) = Size);
+  Least(a, l0, l1, l2, l3, l4);
+  PutWord(bytes, 0, W.Or(l0, LSL(l1, 51)));
+  PutWord(bytes, 8, W.Or(ASR(l1, 13), LSL(l2, 38)));
+  PutWord(bytes, 16, W.Or(ASR(l2, 26), LSL(l3, 25)));
+  PutWord(bytes, 24, W.Or(ASR(l3, 39), LSL(l4, 12)))
+END Store;
+
+(** 1 when the 32 bytes are an encoding Store can write, a value below p
+    with bit 255 clear, else 0. *)
+PROCEDURE Canonical*(bytes: ARRAY OF BYTE): INTEGER;
+VAR l0, l1, l2, l3, l4, c: INTEGER;
+BEGIN
+  Split(bytes, l0, l1, l2, l3, l4);
+  (* the value is below p when the value + 19 has no bit from 255 up *)
+  c := ASR(l0 + 19, 51); c := ASR(l1 + c, 51); c := ASR(l2 + c, 51); c := ASR(l3 + c, 51); c := ASR(l4 + c, 51)
+  RETURN W.IsZero(c)
+END Canonical;
+
+(** out := a + b. Each column is at most 2^52. *)
+PROCEDURE Add*(a, b: Element; VAR out: Element);
+BEGIN
+  Settle(Get(a, 0) + Get(b, 0), Get(a, 1) + Get(b, 1), Get(a, 2) + Get(b, 2),
+    Get(a, 3) + Get(b, 3), Get(a, 4) + Get(b, 4), out)
+END Add;
+
+(** out := a - b. It is a + 2p - b: each limb of 2p is at least 2^52 - 38 and
+    each of b at most 2^51, so no column is negative, and none reaches 2^53. *)
+PROCEDURE Subtract*(a, b: Element; VAR out: Element);
+BEGIN
+  Settle(Get(a, 0) + TwiceP0 - Get(b, 0), Get(a, 1) + TwiceP - Get(b, 1), Get(a, 2) + TwiceP - Get(b, 2),
+    Get(a, 3) + TwiceP - Get(b, 3), Get(a, 4) + TwiceP - Get(b, 4), out)
+END Subtract;
+
+(** out := -a, which is 2p - a, as in Subtract. *)
+PROCEDURE Negate*(a: Element; VAR out: Element);
+BEGIN
+  Settle(TwiceP0 - Get(a, 0), TwiceP - Get(a, 1), TwiceP - Get(a, 2), TwiceP - Get(a, 3), TwiceP - Get(a, 4), out)
+END Negate;
+
+(* Adds the product a b to a column: its low 51 bits to low, and the rest,
+   which belongs to the next column, to high. The product must be below
+   2^113, so that its bits from 51 up are below 2^62. *)
+PROCEDURE Accumulate(a, b: INTEGER; VAR low, high: INTEGER);
+VAR word, top: INTEGER;
+BEGIN
+  word := U64.ToWord(U64.WrapMultiply(U64.FromWord(a), U64.FromWord(b)));
+  top := U64.ToWord(U64.MultiplyHigh(U64.FromWord(a), U64.FromWord(b)));
+  low := low + W.And(word, Limb);
+  high := high + W.Or(W.Shr64(word, 51), LSL(top, 13))
+END Accumulate;
+
+(* Joins the columns of a product. Column i is low i, and high i - 1 from the
+   column below; high 4 counts 2^255s and wraps to column 0 times 19. *)
+PROCEDURE Join(low0, high0, low1, high1, low2, high2, low3, high3, low4, high4: INTEGER; VAR out: Element);
+BEGIN
+  Settle(low0 + 19 * high4, low1 + high0, low2 + high1, low3 + high2, low4 + high3, out)
+END Join;
+
+(** out := a b. The schoolbook product of the limbs, where the product of
+    limbs i and j with i + j >= 5 stands at 2^(51 (i + j)), which is
+    19 times 2^(51 (i + j - 5)) modulo p.
+
+    By (1) a product is at most 19 times 2^102, below 2^107. Each of the 5 in
+    a column adds less than 2^51 to low, and at most 2^51 to high, or 19
+    times that when it wrapped. Column 4 has none that wrapped, so 19 high 4
+    is at most 95 times 2^51, and high 0 to 3 are at most 77 times 2^51. Each
+    joined column is at most 100 times 2^51, below 2^58. *)
+PROCEDURE Multiply*(a, b: Element; VAR out: Element);
+VAR a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, n1, n2, n3, n4: INTEGER;
+  low0, low1, low2, low3, low4, high0, high1, high2, high3, high4: INTEGER;
+BEGIN
+  a0 := Get(a, 0); a1 := Get(a, 1); a2 := Get(a, 2); a3 := Get(a, 3); a4 := Get(a, 4);
+  b0 := Get(b, 0); b1 := Get(b, 1); b2 := Get(b, 2); b3 := Get(b, 3); b4 := Get(b, 4);
+  n1 := 19 * b1; n2 := 19 * b2; n3 := 19 * b3; n4 := 19 * b4;
+  low0 := 0; low1 := 0; low2 := 0; low3 := 0; low4 := 0;
+  high0 := 0; high1 := 0; high2 := 0; high3 := 0; high4 := 0;
+  Accumulate(a0, b0, low0, high0); Accumulate(a1, n4, low0, high0); Accumulate(a2, n3, low0, high0);
+  Accumulate(a3, n2, low0, high0); Accumulate(a4, n1, low0, high0);
+  Accumulate(a0, b1, low1, high1); Accumulate(a1, b0, low1, high1); Accumulate(a2, n4, low1, high1);
+  Accumulate(a3, n3, low1, high1); Accumulate(a4, n2, low1, high1);
+  Accumulate(a0, b2, low2, high2); Accumulate(a1, b1, low2, high2); Accumulate(a2, b0, low2, high2);
+  Accumulate(a3, n4, low2, high2); Accumulate(a4, n3, low2, high2);
+  Accumulate(a0, b3, low3, high3); Accumulate(a1, b2, low3, high3); Accumulate(a2, b1, low3, high3);
+  Accumulate(a3, b0, low3, high3); Accumulate(a4, n4, low3, high3);
+  Accumulate(a0, b4, low4, high4); Accumulate(a1, b3, low4, high4); Accumulate(a2, b2, low4, high4);
+  Accumulate(a3, b1, low4, high4); Accumulate(a4, b0, low4, high4);
+  Join(low0, high0, low1, high1, low2, high2, low3, high3, low4, high4, out)
+END Multiply;
+
+(** out := a a, with the two equal products of limbs i and j made once and
+    doubled. A product is at most 38 times 2^102, below 2^108, and the
+    columns add up to no more than Multiply's. *)
+PROCEDURE Square*(a: Element; VAR out: Element);
+VAR a0, a1, a2, a3, a4, d0, d1, d2, d3, n3, n4: INTEGER;
+  low0, low1, low2, low3, low4, high0, high1, high2, high3, high4: INTEGER;
+BEGIN
+  a0 := Get(a, 0); a1 := Get(a, 1); a2 := Get(a, 2); a3 := Get(a, 3); a4 := Get(a, 4);
+  d0 := 2 * a0; d1 := 2 * a1; d2 := 2 * a2; d3 := 2 * a3; n3 := 19 * a3; n4 := 19 * a4;
+  low0 := 0; low1 := 0; low2 := 0; low3 := 0; low4 := 0;
+  high0 := 0; high1 := 0; high2 := 0; high3 := 0; high4 := 0;
+  Accumulate(a0, a0, low0, high0); Accumulate(d1, n4, low0, high0); Accumulate(d2, n3, low0, high0);
+  Accumulate(d0, a1, low1, high1); Accumulate(d2, n4, low1, high1); Accumulate(a3, n3, low1, high1);
+  Accumulate(d0, a2, low2, high2); Accumulate(a1, a1, low2, high2); Accumulate(d3, n4, low2, high2);
+  Accumulate(d0, a3, low3, high3); Accumulate(d1, a2, low3, high3); Accumulate(a4, n4, low3, high3);
+  Accumulate(d0, a4, low4, high4); Accumulate(d1, a3, low4, high4); Accumulate(a2, a2, low4, high4);
+  Join(low0, high0, low1, high1, low2, high2, low3, high3, low4, high4, out)
+END Square;
+
+(* out := high^(2^n) low: when high is a^(2^m - 1) and low is a^(2^n - 1),
+   out is a^(2^(m + n) - 1). The count n is public. *)
+PROCEDURE Extend(high: Element; n: INTEGER; low: Element; VAR out: Element);
+VAR t: Element; i: INTEGER;
+BEGIN
+  DEFER Wipe(t);
+  t := high;
+  FOR i := 1 TO n DO Square(t, t) END;
+  Multiply(t, low, out)
+END Extend;
+
+(* out := a^(2^250 - 1), by the exponents 2^n - 1 for n = 1, 2, 4, 5, 10, 20,
+   40, 50, 100, 200, 250. Inversion, square roots and the square root of -1
+   all end from here. LIMITS.md#curve25519 *)
+PROCEDURE Power250(a: Element; VAR out: Element);
+VAR t, e10, e50: Element;
+BEGIN
+  DEFER Wipe(t); DEFER Wipe(e10); DEFER Wipe(e50);
+  Extend(a, 1, a, t);            (* 2 *)
+  Extend(t, 2, t, t);            (* 4 *)
+  Extend(t, 1, a, t);            (* 5 *)
+  Extend(t, 5, t, e10);          (* 10 *)
+  Extend(e10, 10, e10, t);       (* 20 *)
+  Extend(t, 20, t, t);           (* 40 *)
+  Extend(t, 10, e10, e50);       (* 50 *)
+  Extend(e50, 50, e50, t);       (* 100 *)
+  Extend(t, 100, t, t);          (* 200 *)
+  Extend(t, 50, e50, out)        (* 250 *)
+END Power250;
+
+(** out := 1 / a, or 0 when a is 0. It is a^(p - 2) by Fermat's theorem, and
+    p - 2 = 2^255 - 21 = 32 (2^250 - 1) + 11. LIMITS.md#curve25519 *)
+PROCEDURE Invert*(a: Element; VAR out: Element);
+VAR a2, a11, t: Element;
+BEGIN
+  DEFER Wipe(a2); DEFER Wipe(a11); DEFER Wipe(t);
+  Square(a, a2);
+  Square(a2, t); Square(t, t); Multiply(t, a2, t); Multiply(t, a, a11);   (* 8 + 2 + 1 *)
+  Power250(a, t);
+  Extend(t, 5, a11, out)
+END Invert;
+
+(** 1 when a is 0, else 0. *)
+PROCEDURE IsZero*(a: Element): INTEGER;
+VAR l0, l1, l2, l3, l4: INTEGER;
+BEGIN
+  Least(a, l0, l1, l2, l3, l4)
+  RETURN W.IsZero(W.Or(W.Or(W.Or(l0, l1), W.Or(l2, l3)), l4))
+END IsZero;
+
+(** 1 when a and b are the same element, else 0. *)
+PROCEDURE Equal*(a, b: Element): INTEGER;
+VAR difference: Element;
+BEGIN
+  DEFER Wipe(difference);
+  Subtract(a, b, difference)
+  RETURN IsZero(difference)
+END Equal;
+
+(** The sign of a as RFC 8032 5.1.2 has it: 1 when the least value of a is
+    odd, else 0. Of a and -a, unless they are 0, exactly one is negative. *)
+PROCEDURE IsNegative*(a: Element): INTEGER;
+VAR l0, l1, l2, l3, l4: INTEGER;
+BEGIN
+  Least(a, l0, l1, l2, l3, l4)
+  RETURN W.And(l0, 1)
+END IsNegative;
+
+(** out := a when bit is 1, b when it is 0. The bit may be secret; only its
+    bit 0 is read.
+
+    An optimizer that recognizes the mask as a choice may jump on the bit, in
+    this form or in that of Words.Select. No wording of the source prevents
+    it: only the compiler can (NEEDS.md#value-barrier). *)
+PROCEDURE Select*(bit: INTEGER; a, b: Element; VAR out: Element);
+VAR mask, i: INTEGER;
+BEGIN
+  mask := W.Mask(bit);
+  FOR i := 0 TO 4 DO  (* LIMITS.md#curve25519 *)
+    Put(out, i, W.Xor(Get(b, i), W.And(mask, W.Xor(Get(a, i), Get(b, i)))))
+  END
+END Select;
+
+(** Exchanges a and b when bit is 1 and leaves them when it is 0. The bit
+    may be secret; only its bit 0 is read. *)
+PROCEDURE Swap*(bit: INTEGER; VAR a, b: Element);
+VAR mask, change, i: INTEGER;
+BEGIN
+  mask := W.Mask(bit);
+  FOR i := 0 TO 4 DO  (* LIMITS.md#curve25519 *)
+    change := W.And(mask, W.Xor(Get(a, i), Get(b, i)));
+    Put(a, i, W.Xor(Get(a, i), change)); Put(b, i, W.Xor(Get(b, i), change))
+  END
+END Swap;
+
+(** Looks for a square root of u / v. When there is one, root is the one of
+    the two that is not negative and the result is 1. When there is none, or
+    v is 0 and u is not, root is 0 and the result is 0. For u = 0 the root is
+    0 and the result 1.
+
+    RFC 8032 5.1.3: r = u v^3 (u v^7)^((p - 5) / 8) gives v r^2 equal to u, or
+    to -u, or, when u / v has no root, to neither; in the second case r times
+    the square root of -1 is the answer. (p - 5) / 8 = 2^252 - 3 =
+    4 (2^250 - 1) + 1. LIMITS.md#curve25519 *)
+PROCEDURE SquareRootRatio*(u, v: Element; VAR root: Element): INTEGER;
+VAR v3, base, r, t, zero: Element; found, turned: INTEGER;
+BEGIN
+  DEFER Wipe(v3); DEFER Wipe(base); DEFER Wipe(r); DEFER Wipe(t);
+  Square(v, t); Multiply(t, v, v3);
+  Square(v3, t); Multiply(t, v, t); Multiply(t, u, base);   (* u v^7 *)
+  Power250(base, r); Extend(r, 2, base, r);
+  Multiply(r, v3, r); Multiply(r, u, r);
+  Square(r, t); Multiply(t, v, t);
+  found := Equal(t, u);
+  Negate(t, t); turned := Equal(t, u);
+  Multiply(r, sqrtMinusOne, t); Select(turned, t, r, r);
+  found := W.Or(found, turned);
+  Negate(r, t); Select(IsNegative(r), t, r, r);
+  Small(0, zero); Select(found, r, zero, root)
+  RETURN found
+END SquareRootRatio;
+
+(* The square root of -1. 2 is not a square modulo p, since p = 5 modulo 8,
+   so 2^((p - 1) / 2) = -1 and 2^((p - 1) / 4) is a root of it.
+   (p - 1) / 4 = 2^253 - 5 = 8 (2^250 - 1) + 3. LIMITS.md#curve25519 *)
+PROCEDURE Prepare;
+VAR two, eight: Element;
+BEGIN
+  Small(2, two); Small(8, eight);
+  Power250(two, sqrtMinusOne);
+  Extend(sqrtMinusOne, 3, eight, sqrtMinusOne)
+END Prepare;
+
+BEGIN
+  Prepare
+END Crypto.Hazmat.Field25519.

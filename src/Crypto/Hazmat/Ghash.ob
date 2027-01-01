@@ -1,0 +1,128 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** GHASH, the universal hash of GCM (NIST SP 800-38D 6.4): a 16-byte value
+    over blocks of data under a hash key H = AES_K(0^128).
+
+        Ghash.Start(g, hashKey);
+        Ghash.Update(g, associated); Ghash.PadToBlock(g);
+        Ghash.Finish(g, value)
+
+    Hazmat: it authenticates nothing until GCM masks it with an encrypted
+    counter block.
+
+    The key and the running value are secret; the data is public (in GCM it
+    is the ciphertext). Multiplication in GF(2^128) is SP 800-38D's
+    Algorithm 1 with every choice made by a mask: 128 steps, each reading
+    and writing the same words whatever the bits are. No table and no
+    integer multiplication, so no multiplier's timing is involved. A field
+    element is two 64-bit words, high and low: a block read as a big-endian
+    128-bit number. Finish wipes the state. *)
+MODULE Crypto.Hazmat.Ghash;
+IMPORT SYSTEM, W := Crypto.Words, B := Crypto.Bytes;
+
+CONST
+  BlockSize* = 16;  (* LIMITS.md#ghash *)
+  Reduction = 0E1H;  (* the top byte of the reduction word E1000000 00000000H *)
+
+TYPE
+  (** A hash in progress: the key H, the running value, and up to 16 bytes
+      waiting for a whole block. *)
+  Mac* = RECORD
+    key, value: ARRAY BlockSize OF BYTE;  (* big-endian 128-bit numbers *)
+    buffer: ARRAY BlockSize OF BYTE;
+    used: INTEGER;
+    started: BOOLEAN
+  END;
+
+(** Starts a hash under the 16-byte hash key H. *)
+PROCEDURE Start*(VAR g: Mac; key: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(LEN(key) = BlockSize);
+  FOR i := 0 TO BlockSize - 1 DO g.key[i] := key[i]; g.value[i] := 0 END;
+  g.used := 0; g.started := TRUE
+END Start;
+
+(* value := (value + block at data[at ..]) * H, SP 800-38D 6.3 Algorithm 1
+   with GCM's bit order and the polynomial x^128 + x^7 + x^2 + x + 1. LIMITS.md#ghash *)
+PROCEDURE Fold(VAR g: Mac; data: ARRAY OF BYTE; at: INTEGER);
+VAR xHigh, xLow, high, low, productHigh, productLow, word, bit, carry, step: INTEGER;
+BEGIN
+  xHigh := W.Xor(B.LoadBe64(g.value, 0), B.LoadBe64(data, at));
+  xLow := W.Xor(B.LoadBe64(g.value, 8), B.LoadBe64(data, at + 8));
+  high := B.LoadBe64(g.key, 0); low := B.LoadBe64(g.key, 8); productHigh := 0; productLow := 0;
+  FOR step := 0 TO 127 DO
+    IF step < 64 THEN word := xHigh ELSE word := xLow END;   (* the step is public *)
+    bit := W.Mask(W.Shr64(word, 63 - step MOD 64));
+    productHigh := W.Xor(productHigh, W.And(bit, high));
+    productLow := W.Xor(productLow, W.And(bit, low));
+    carry := W.Mask(low);
+    low := W.Or(W.Shr64(low, 1), W.Shl64(high, 63));
+    high := W.Xor(W.Shr64(high, 1), W.And(carry, W.Shl64(Reduction, 56)))
+  END;
+  B.StoreBe64(productHigh, g.value, 0); B.StoreBe64(productLow, g.value, 8)
+END Fold;
+
+(** Absorbs data[at .. at + count - 1]. Calls may split data anywhere; a
+    partial block waits for the next call, PadToBlock or Finish. *)
+PROCEDURE UpdatePart*(VAR g: Mac; data: ARRAY OF BYTE; at, count: INTEGER);
+VAR i, n: INTEGER;
+BEGIN
+  ASSERT(g.started & (at >= 0) & (count >= 0) & (count <= LEN(data) - at));
+  i := at; n := at + count;
+  WHILE i < n DO
+    IF (g.used = 0) & (n - i >= BlockSize) THEN
+      Fold(g, data, i); INC(i, BlockSize)
+    ELSE
+      g.buffer[g.used] := data[i]; INC(g.used); INC(i);
+      IF g.used = BlockSize THEN Fold(g, g.buffer, 0); g.used := 0 END
+    END
+  END
+END UpdatePart;
+
+(** Absorbs all of data. *)
+PROCEDURE Update*(VAR g: Mac; data: ARRAY OF BYTE);
+BEGIN
+  UpdatePart(g, data, 0, LEN(data))
+END Update;
+
+(** Completes a partial block with zeros, as GCM pads the associated data
+    and the ciphertext (SP 800-38D 7.1 step 5). Nothing is added at a block
+    boundary. *)
+PROCEDURE PadToBlock*(VAR g: Mac);
+BEGIN
+  ASSERT(g.started);
+  IF g.used > 0 THEN
+    WHILE g.used < BlockSize DO g.buffer[g.used] := 0; INC(g.used) END;
+    Fold(g, g.buffer, 0); g.used := 0
+  END
+END PadToBlock;
+
+(** Overwrites the state with zeros and ends the hash. *)
+PROCEDURE Wipe*(VAR g: Mac);
+BEGIN
+  SYSTEM.WIPE(g.key); SYSTEM.WIPE(g.value); SYSTEM.WIPE(g.buffer);
+  g.used := 0; g.started := FALSE
+END Wipe;
+
+(** Pads a partial block, writes the value into out[at .. at + 15] and ends
+    the hash, wiping it. *)
+PROCEDURE FinishPart*(VAR g: Mac; VAR out: ARRAY OF BYTE; at: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT((at >= 0) & (BlockSize <= LEN(out) - at));
+  PadToBlock(g);
+  FOR i := 0 TO BlockSize - 1 DO out[at + i] := g.value[i] END;
+  Wipe(g)
+END FinishPart;
+
+(** Pads a partial block, writes the 16-byte value into out and ends the
+    hash. *)
+PROCEDURE Finish*(VAR g: Mac; VAR out: ARRAY OF BYTE);
+BEGIN
+  ASSERT(LEN(out) = BlockSize);
+  FinishPart(g, out, 0)
+END Finish;
+
+END Crypto.Hazmat.Ghash.

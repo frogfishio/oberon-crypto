@@ -1,0 +1,103 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* The layers under Crypto.Hash, against published intermediate values:
+   Sha2.Compress256 and Compress512 on one padded block of "abc" (FIPS 180-4
+   Appendix A); Keccak.Permute of the zero state (lanes 0 and 1 of the
+   Keccak team's KeccakF-1600-IntermediateValues.txt); the sponge giving
+   SHA3-256 of "abc" (FIPS 202 examples); Blake2.Compress2b and Compress2s
+   of the empty input (RFC 7693 Appendix A's parameter block); and the
+   engine's laws: a split update, a copied state and Finish's wipe. *)
+MODULE Engines;
+IMPORT Check, Sha2 := Crypto.Sha2, Keccak := Crypto.Keccak, Blake2 := Crypto.Blake2,
+  H := Crypto.Hash, B := Crypto.Bytes, W := Crypto.Words;
+
+CONST
+  Sha256Abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  Sha512Abc = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+  Sha3Abc = "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532";
+  Blake2bEmpty = "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce";
+  Blake2sEmpty = "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9";
+
+PROCEDURE Compress;
+VAR block: ARRAY 128 OF BYTE; chain: ARRAY 64 OF BYTE; digest32: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  block[0] := 61H; block[1] := 62H; block[2] := 63H; block[3] := 80H; block[63] := 24;
+  Sha2.Start(Sha2.Sha256, chain); Sha2.Compress256(chain, block, 0);
+  FOR i := 0 TO 31 DO digest32[i] := chain[i] END;
+  Check.That(Check.Same(digest32, Sha256Abc), "Sha2.Compress256 of abc");
+  block[63] := 0; block[127] := 24;
+  Sha2.Start(Sha2.Sha512, chain); Sha2.Compress512(chain, block, 0);
+  Check.That(Check.Same(chain, Sha512Abc), "Sha2.Compress512 of abc")
+END Compress;
+
+PROCEDURE Permute;
+VAR state: ARRAY 200 OF BYTE;
+BEGIN
+  Keccak.Permute(state);
+  Check.That((B.LoadLe64(state, 0) = W.Or(LSL(0F1258F79H, 32), 040E1DDE7H))
+    & (B.LoadLe64(state, 8) = W.Or(LSL(084D5CCF9H, 32), 033C0478AH)), "Keccak.Permute of zero")
+END Permute;
+
+PROCEDURE Sponge;
+VAR s: Keccak.Sponge; a: ARRAY 1 OF BYTE; digest: ARRAY 32 OF BYTE; first: ARRAY 1 OF BYTE; rest: ARRAY 31 OF BYTE; i: INTEGER;
+BEGIN
+  Keccak.Start(s, 136);
+  Check.That(Keccak.Rate(s) = 136, "Keccak.Rate");
+  a[0] := 61H; Keccak.Absorb(s, a);
+  Keccak.AbsorbByte(s, 62H); Keccak.AbsorbByte(s, 63H);
+  Keccak.Pad(s, 06H);
+  Keccak.Squeeze(s, first); Keccak.Squeeze(s, rest);
+  digest[0] := first[0]; FOR i := 0 TO 30 DO digest[i + 1] := rest[i] END;
+  Check.That(Check.Same(digest, Sha3Abc), "Keccak sponge SHA3-256 of abc");
+  Keccak.Wipe(s)
+END Sponge;
+
+PROCEDURE CompressBlake2;
+VAR block: ARRAY 128 OF BYTE; chain: ARRAY 64 OF BYTE; narrow: ARRAY 32 OF BYTE;
+BEGIN
+  Blake2.Start2b(chain, 64, 0); Blake2.Compress2b(chain, block, 0, 0, 0, TRUE);
+  Check.That(Check.Same(chain, Blake2bEmpty), "Blake2.Compress2b of empty");
+  Blake2.Start2s(narrow, 32, 0); Blake2.Compress2s(narrow, block, 0, 0, TRUE);
+  Check.That(Check.Same(narrow, Blake2sEmpty), "Blake2.Compress2s of empty")
+END CompressBlake2;
+
+PROCEDURE Finish(VAR s: H.State; n: INTEGER; VAR out: ARRAY OF BYTE);
+VAR d28: ARRAY 28 OF BYTE; d32: ARRAY 32 OF BYTE; d48: ARRAY 48 OF BYTE; d64: ARRAY 64 OF BYTE; i: INTEGER;
+BEGIN
+  IF n = 28 THEN H.Finish(s, d28); FOR i := 0 TO 27 DO out[i] := d28[i] END
+  ELSIF n = 32 THEN H.Finish(s, d32); FOR i := 0 TO 31 DO out[i] := d32[i] END
+  ELSIF n = 48 THEN H.Finish(s, d48); FOR i := 0 TO 47 DO out[i] := d48[i] END
+  ELSE H.Finish(s, d64); FOR i := 0 TO 63 DO out[i] := d64[i] END
+  END
+END Finish;
+
+(* "a" through Update, then a copy, then "bc" on both: each finishes to the
+   digest of "abc", as does Digest. Finish wipes the state it ends. *)
+PROCEDURE Laws(alg: INTEGER; abc: STRING; name: STRING);
+VAR s, copy, whole: H.State; a: ARRAY 1 OF BYTE; bc: ARRAY 2 OF BYTE; d1, d2, d3: ARRAY 64 OF BYTE; n: INTEGER;
+BEGIN
+  n := H.Size(alg);
+  a[0] := 61H; bc[0] := 62H; bc[1] := 63H;
+  H.Start(s, alg); H.Update(s, a);
+  copy := s;
+  H.Update(copy, bc); H.Update(s, bc);
+  Check.That(H.DigestSize(s) = n, name + " DigestSize");
+  Finish(s, n, d1); Finish(copy, n, d2);
+  H.Start(whole, alg); H.Update(whole, "abc"::bytes); Finish(whole, n, d3);
+  Check.That(Check.SamePrefix(d1, n, abc) & Check.SamePrefix(d2, n, abc) & Check.SamePrefix(d3, n, abc), name + " laws");
+  Check.That(H.DigestSize(s) = 0, name + " Finish wipes")
+END Laws;
+
+PROCEDURE Run*;
+BEGIN
+  Compress; Permute; Sponge; CompressBlake2;
+  Laws(H.Sha224, "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7", "SHA-224");
+  Laws(H.Sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256");
+  Laws(H.Sha512, Sha512Abc, "SHA-512");
+  Laws(H.Sha3x256, "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", "SHA3-256");
+  Laws(H.Blake2b, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923", "BLAKE2b");
+  Laws(H.Blake2s, "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982", "BLAKE2s")
+END Run;
+
+END Engines.

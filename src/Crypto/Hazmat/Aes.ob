@@ -1,0 +1,244 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** The AES block cipher (FIPS 197), encryption only, in a portable
+    bitsliced form with no table: the block cipher under AES-GCM.
+
+        Aes.Start(cipher, key);              (* 16 or 32 bytes *)
+        Aes.Encrypt(cipher, block, out);     (* 16 bytes each *)
+        Aes.Wipe(cipher)
+
+    Hazmat: one block encrypted alone is ECB, which reveals equal blocks.
+
+    Table-based AES leaks its key through the cache (Bernstein 2005; Osvik,
+    Shamir and Tromer 2006), so there is no table here. The state is eight
+    16-bit planes: plane j holds bit j of each of the 16 bytes, byte (row
+    r, column c) at bit 4r + c. SubBytes is the Boyar-Peralta circuit of
+    exclusive-ors and ands, applied to all 16 bytes at once; ShiftRows
+    moves each row's four bits by masks; MixColumns rotates whole planes by
+    4, 8 and 12 bits and doubles across planes. Every step reads and writes
+    the same words in the same order whatever the key and the data.
+    Decryption is not offered: GCM only encrypts blocks.
+
+    A Cipher holds the round keys from Start until Wipe. Assigning one
+    copies them. The working planes and the key schedule's words are
+    locals, left in the frame when a call returns: clearing them needs the
+    compiler (NEEDS.md#frame-scrubbing). AES-192 is not offered
+    (LIMITS.md#aes). *)
+MODULE Crypto.Hazmat.Aes;
+IMPORT SYSTEM, W := Crypto.Words;
+
+CONST
+  BlockSize* = 16;  (* LIMITS.md#aes *)
+  (** The most rounds: AES-256's 14. LIMITS.md#aes *)
+  MaxRounds = 14;
+
+TYPE
+  Planes = ARRAY 8 OF INTEGER;  (* LIMITS.md#aes *)
+  (** An expanded key: the round keys as bit planes, and the number of
+      rounds the key size calls for (10 for 128 bits, 14 for 256). *)
+  Cipher* = RECORD
+    keys: ARRAY (MaxRounds + 1) * 16 OF BYTE;  (* plane j of round r at 16r + 2j, little-endian *)  (* LIMITS.md#aes *)
+    rounds: INTEGER
+  END;
+
+(* Sets bit position of plane j to bit j of byte, for every j. LIMITS.md#aes *)
+PROCEDURE Spread(VAR p: Planes; byte, position: INTEGER);
+VAR j: INTEGER;
+BEGIN
+  FOR j := 0 TO 7 DO p[j] := W.Or(p[j], W.Shl64(W.And(W.Shr64(byte, j), 1), position)) END
+END Spread;
+
+(* The byte whose bit j is bit position of plane j. LIMITS.md#aes *)
+PROCEDURE Gather(p: Planes; position: INTEGER): INTEGER;
+VAR j, byte: INTEGER;
+BEGIN
+  byte := 0;
+  FOR j := 0 TO 7 DO byte := W.Or(byte, W.Shl64(W.And(W.Shr64(p[j], position), 1), j)) END
+  RETURN byte
+END Gather;
+
+(* A 16-bit plane rotated right by n bits. *)
+PROCEDURE Rotate(a, n: INTEGER): INTEGER;
+  RETURN W.And(W.Or(W.Shr64(a, n), W.Shl64(a, 16 - n)), 0FFFFH)
+END Rotate;
+
+(* The S-box on every byte at once: Boyar and Peralta's circuit (2012),
+   with x0 the most significant bit (plane 7) and s0 the result's. *)
+PROCEDURE SubBytes(VAR p: Planes);
+VAR x0, x1, x2, x3, x4, x5, x6, x7, y14, y13, y9, y8, t0, y1, y4, y12, y2, y5, y3, t1, y15, y20,
+  y6, y10, y11, y7, y17, y19, y16, y21, y18, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13,
+  t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31, t32,
+  t33, t34, t35, t36, t37, t38, t39, t40, t41, t42, t43, t44, t45, z0, z1, z2, z3, z4, z5, z6,
+  z7, z8, z9, z10, z11, z12, z13, z14, z15, z16, z17, t46, t47, t48, t49, t50, t51, t52, t53,
+  t54, t55, t56, t57, t58, t59, t60, t61, t62, t63, t64, t65, t66, s0, s6, s7, t67, s3, s4, s5,
+  s1, s2: INTEGER;
+BEGIN
+  x0 := p[7]; x1 := p[6]; x2 := p[5]; x3 := p[4]; x4 := p[3]; x5 := p[2]; x6 := p[1]; x7 := p[0];
+  y14 := W.Xor(x3, x5); y13 := W.Xor(x0, x6); y9 := W.Xor(x0, x3); y8 := W.Xor(x0, x5);
+  t0 := W.Xor(x1, x2); y1 := W.Xor(t0, x7); y4 := W.Xor(y1, x3); y12 := W.Xor(y13, y14);
+  y2 := W.Xor(y1, x0); y5 := W.Xor(y1, x6); y3 := W.Xor(y5, y8); t1 := W.Xor(x4, y12);
+  y15 := W.Xor(t1, x5); y20 := W.Xor(t1, x1); y6 := W.Xor(y15, x7); y10 := W.Xor(y15, t0);
+  y11 := W.Xor(y20, y9); y7 := W.Xor(x7, y11); y17 := W.Xor(y10, y11); y19 := W.Xor(y10, y8);
+  y16 := W.Xor(t0, y11); y21 := W.Xor(y13, y16); y18 := W.Xor(x0, y16); t2 := W.And(y12, y15);
+  t3 := W.And(y3, y6); t4 := W.Xor(t3, t2); t5 := W.And(y4, x7); t6 := W.Xor(t5, t2);
+  t7 := W.And(y13, y16); t8 := W.And(y5, y1); t9 := W.Xor(t8, t7); t10 := W.And(y2, y7);
+  t11 := W.Xor(t10, t7); t12 := W.And(y9, y11); t13 := W.And(y14, y17); t14 := W.Xor(t13, t12);
+  t15 := W.And(y8, y10); t16 := W.Xor(t15, t12); t17 := W.Xor(t4, t14); t18 := W.Xor(t6, t16);
+  t19 := W.Xor(t9, t14); t20 := W.Xor(t11, t16); t21 := W.Xor(t17, y20); t22 := W.Xor(t18, y19);
+  t23 := W.Xor(t19, y21); t24 := W.Xor(t20, y18); t25 := W.Xor(t21, t22); t26 := W.And(t21, t23);
+  t27 := W.Xor(t24, t26); t28 := W.And(t25, t27); t29 := W.Xor(t28, t22); t30 := W.Xor(t23, t24);
+  t31 := W.Xor(t22, t26); t32 := W.And(t31, t30); t33 := W.Xor(t32, t24); t34 := W.Xor(t23, t33);
+  t35 := W.Xor(t27, t33); t36 := W.And(t24, t35); t37 := W.Xor(t36, t34); t38 := W.Xor(t27, t36);
+  t39 := W.And(t29, t38); t40 := W.Xor(t25, t39); t41 := W.Xor(t40, t37); t42 := W.Xor(t29, t33);
+  t43 := W.Xor(t29, t40); t44 := W.Xor(t33, t37); t45 := W.Xor(t42, t41); z0 := W.And(t44, y15);
+  z1 := W.And(t37, y6); z2 := W.And(t33, x7); z3 := W.And(t43, y16); z4 := W.And(t40, y1);
+  z5 := W.And(t29, y7); z6 := W.And(t42, y11); z7 := W.And(t45, y17); z8 := W.And(t41, y10);
+  z9 := W.And(t44, y12); z10 := W.And(t37, y3); z11 := W.And(t33, y4); z12 := W.And(t43, y13);
+  z13 := W.And(t40, y5); z14 := W.And(t29, y2); z15 := W.And(t42, y9); z16 := W.And(t45, y14);
+  z17 := W.And(t41, y8); t46 := W.Xor(z15, z16); t47 := W.Xor(z10, z11); t48 := W.Xor(z5, z13);
+  t49 := W.Xor(z9, z10); t50 := W.Xor(z2, z12); t51 := W.Xor(z2, z5); t52 := W.Xor(z7, z8);
+  t53 := W.Xor(z0, z3); t54 := W.Xor(z6, z7); t55 := W.Xor(z16, z17); t56 := W.Xor(z12, t48);
+  t57 := W.Xor(t50, t53); t58 := W.Xor(z4, t46); t59 := W.Xor(z3, t54); t60 := W.Xor(t46, t57);
+  t61 := W.Xor(z14, t57); t62 := W.Xor(t52, t58); t63 := W.Xor(t49, t58); t64 := W.Xor(z4, t59);
+  t65 := W.Xor(t61, t62); t66 := W.Xor(z1, t63); s0 := W.Xor(t59, t63);
+  s6 := W.Xor(t56, W.Xor(t62, 0FFFFH)); s7 := W.Xor(t48, W.Xor(t60, 0FFFFH));
+  t67 := W.Xor(t64, t65); s3 := W.Xor(t53, t66); s4 := W.Xor(t51, t66); s5 := W.Xor(t47, t65);
+  s1 := W.Xor(t64, W.Xor(s3, 0FFFFH)); s2 := W.Xor(t55, W.Xor(t67, 0FFFFH)); p[7] := s0;
+  p[6] := s1; p[5] := s2; p[4] := s3; p[3] := s4; p[2] := s5; p[1] := s6; p[0] := s7
+
+END SubBytes;
+
+(* LIMITS.md#aes *)
+PROCEDURE AddRoundKey(VAR p: Planes; VAR c: Cipher; round: INTEGER);
+VAR j: INTEGER;
+BEGIN
+  FOR j := 0 TO 7 DO
+    p[j] := W.Xor(p[j], W.Or(c.keys[16 * round + 2 * j], W.Shl64(c.keys[16 * round + 2 * j + 1], 8)))
+  END
+END AddRoundKey;
+
+(* Row r of every plane rotated left by r columns: column c takes column
+   (c + r) MOD 4 (FIPS 197 5.1.2). LIMITS.md#aes *)
+PROCEDURE ShiftRows(VAR p: Planes);
+VAR j, x: INTEGER;
+BEGIN
+  FOR j := 0 TO 7 DO
+    x := p[j];
+    p[j] := W.Or(W.Or(W.And(x, 000FH),
+        W.Or(W.Shr64(W.And(x, 00E0H), 1), W.Shl64(W.And(x, 0010H), 3))),
+      W.Or(W.Or(W.Shr64(W.And(x, 0C00H), 2), W.Shl64(W.And(x, 0300H), 2)),
+        W.Or(W.Shr64(W.And(x, 8000H), 3), W.Shl64(W.And(x, 7000H), 1))))
+  END
+END ShiftRows;
+
+(* Each column times {03}x^3 + {01}x^2 + {01}x + {02} (FIPS 197 5.1.3):
+   out[r] = 2(a[r] + a[r+1]) + a[r+1] + a[r+2] + a[r+3]. Rotating a plane
+   right by 4 bits moves row r + 1 into row r; doubling moves plane j into
+   plane j + 1 and folds plane 7 into planes 0, 1, 3 and 4 (x^8 = x^4 + x^3
+   + x + 1). LIMITS.md#aes *)
+PROCEDURE MixColumns(VAR p: Planes);
+VAR sums, rest: Planes; j, a, next, top: INTEGER;
+BEGIN
+  FOR j := 0 TO 7 DO
+    a := p[j]; next := Rotate(a, 4);
+    sums[j] := W.Xor(a, next);
+    rest[j] := W.Xor(W.Xor(next, Rotate(a, 8)), Rotate(a, 12))
+  END;
+  top := sums[7];
+  p[0] := W.Xor(top, rest[0]);
+  p[1] := W.Xor(W.Xor(sums[0], top), rest[1]);
+  p[2] := W.Xor(sums[1], rest[2]);
+  p[3] := W.Xor(W.Xor(sums[2], top), rest[3]);
+  p[4] := W.Xor(W.Xor(sums[3], top), rest[4]);
+  p[5] := W.Xor(sums[4], rest[5]);
+  p[6] := W.Xor(sums[5], rest[6]);
+  p[7] := W.Xor(sums[6], rest[7])
+END MixColumns;
+
+(* SubWord: the S-box on each byte of a 32-bit word, through the same
+   circuit, with the four bytes at bits 0 to 3 of the planes. LIMITS.md#aes *)
+PROCEDURE SubWord(word: INTEGER): INTEGER;
+VAR p: Planes; i, result: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO p[i] := 0 END;
+  FOR i := 0 TO 3 DO Spread(p, W.And(W.Shr64(word, 8 * i), 0FFH), i) END;
+  SubBytes(p);
+  result := 0;
+  FOR i := 0 TO 3 DO result := W.Or(result, W.Shl64(Gather(p, i), 8 * i)) END
+  RETURN result
+END SubWord;
+
+(** Expands a 16-byte (AES-128, 10 rounds) or 32-byte (AES-256, 14 rounds)
+    key (FIPS 197 5.2). Any other length traps. The round constants and
+    every index are public. LIMITS.md#aes *)
+PROCEDURE Start*(VAR c: Cipher; key: ARRAY OF BYTE);
+VAR words: ARRAY 4 * (MaxRounds + 1) OF INTEGER; constants: ARRAY 10 OF INTEGER;
+  p: Planes; n, rounds, i, temp, round, column, row: INTEGER;
+BEGIN
+  ASSERT((LEN(key) = 16) OR (LEN(key) = 32));
+  n := LEN(key) DIV 4; rounds := n + 6;
+  constants[0] := 01H; constants[1] := 02H; constants[2] := 04H; constants[3] := 08H;
+  constants[4] := 10H; constants[5] := 20H; constants[6] := 40H; constants[7] := 80H;
+  constants[8] := 1BH; constants[9] := 36H;
+  FOR i := 0 TO n - 1 DO
+    words[i] := W.Or(W.Or(W.Shl64(key[4 * i], 24), W.Shl64(key[4 * i + 1], 16)),
+      W.Or(W.Shl64(key[4 * i + 2], 8), key[4 * i + 3]))
+  END;
+  FOR i := n TO 4 * (rounds + 1) - 1 DO
+    temp := words[i - 1];
+    IF i MOD n = 0 THEN
+      temp := W.Xor(SubWord(W.Rol32(temp, 8)), W.Shl64(constants[i DIV n - 1], 24))
+    ELSIF (n > 6) & (i MOD n = 4) THEN
+      temp := SubWord(temp)
+    END;
+    words[i] := W.Xor(words[i - n], temp)
+  END;
+  (* round r's key is words 4r to 4r + 3, each a column, its most
+     significant byte in row 0 *)
+  FOR round := 0 TO rounds DO
+    FOR i := 0 TO 7 DO p[i] := 0 END;
+    FOR column := 0 TO 3 DO
+      FOR row := 0 TO 3 DO
+        Spread(p, W.And(W.Shr64(words[4 * round + column], 24 - 8 * row), 0FFH), 4 * row + column)
+      END
+    END;
+    FOR i := 0 TO 7 DO
+      c.keys[16 * round + 2 * i] := W.And(p[i], 0FFH); c.keys[16 * round + 2 * i + 1] := W.Shr64(p[i], 8)
+    END
+  END;
+  c.rounds := rounds
+END Start;
+
+(** Encrypts the 16-byte block in[inAt ..] into out[outAt ..] (FIPS 197
+    5.1). For layers that keep blocks inside larger arrays. LIMITS.md#aes *)
+PROCEDURE EncryptPart*(VAR c: Cipher; in: ARRAY OF BYTE; inAt: INTEGER; VAR out: ARRAY OF BYTE; outAt: INTEGER);
+VAR p: Planes; i, round: INTEGER;
+BEGIN
+  ASSERT((c.rounds # 0) & (inAt >= 0) & (BlockSize <= LEN(in) - inAt)
+    & (outAt >= 0) & (BlockSize <= LEN(out) - outAt));
+  (* byte 4c + r (column c, row r) at bit 4r + c *)
+  FOR i := 0 TO 7 DO p[i] := 0 END;
+  FOR i := 0 TO 15 DO Spread(p, in[inAt + i], 4 * (i MOD 4) + i DIV 4) END;
+  AddRoundKey(p, c, 0);
+  FOR round := 1 TO c.rounds - 1 DO
+    SubBytes(p); ShiftRows(p); MixColumns(p); AddRoundKey(p, c, round)
+  END;
+  SubBytes(p); ShiftRows(p); AddRoundKey(p, c, c.rounds);
+  FOR i := 0 TO 15 DO out[outAt + i] := Gather(p, 4 * (i MOD 4) + i DIV 4) END
+END EncryptPart;
+
+(** Encrypts the 16-byte block in into the 16-byte out. *)
+PROCEDURE Encrypt*(VAR c: Cipher; in: ARRAY OF BYTE; VAR out: ARRAY OF BYTE);
+BEGIN
+  ASSERT((LEN(in) = BlockSize) & (LEN(out) = BlockSize));
+  EncryptPart(c, in, 0, out, 0)
+END Encrypt;
+
+(** Overwrites every round key with zeros. Encrypting afterwards traps. *)
+PROCEDURE Wipe*(VAR c: Cipher);
+BEGIN
+  SYSTEM.WIPE(c.keys); c.rounds := 0
+END Wipe;
+
+END Crypto.Hazmat.Aes.

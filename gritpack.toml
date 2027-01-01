@@ -1,0 +1,14 @@
+[package]
+name = "@oberon/crypto"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Hashes, MACs, key derivation and authenticated encryption, written for secret data: SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3, HMAC, KMAC, HKDF, ChaCha20-Poly1305, XChaCha20-Poly1305 and AES-GCM."
+keywords = ["oberon", "oberon-07z", "crypto", "sha256", "blake3", "hmac", "hkdf", "aead", "chacha20poly1305", "aes-gcm"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "README.md", "LIMITS.md", "LICENSE", "THIRD-PARTY-NOTICES", "NEEDS.md"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0"

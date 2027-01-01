@@ -1,0 +1,183 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Integers modulo L = 2^252 + 27742317777372353535851937790883648493, the
+    order of edwards25519's base point (RFC 8032 5.1): the numbers that
+    multiply points.
+
+        Scalar25519.Reduce(digest, k);              (* 64 bytes of SHA-512 *)
+        Scalar25519.MultiplyAdd(k, s, r, sum);      (* k s + r *)
+        Scalar25519.Store(sum, encoding);
+        Scalar25519.Wipe(k)
+
+    Hazmat: this is arithmetic, not a protocol.
+
+    Scalars may be secret. No branch, array index or division depends on one,
+    except that Decode's result says whether the bytes were below L. The
+    compiler neither checks this nor promises to keep it when it optimizes
+    (NEEDS.md#secret-types).
+
+    Every result is a VAR parameter, and in every procedure here it may be
+    the same variable as any operand, or as all of them: operands are borrowed,
+    not copied, and are read before the result is written. When an encoding is
+    part of a longer array, as S is of a signature, pass
+    WINDOW(array, start, 32). A Scalar always holds the least non-negative
+    value; one that was never set, or was wiped, is 0.
+
+    While an operation runs, a number is 19 limbs of 28 bits, limb i counting
+    2^(28 i), because 252 is 9 times 28: limbs 0 to 8 are what lies below
+    2^252, and the rest count 2^252s. A number in progress may be negative:
+    its lower limbs are then from 0 to 2^28 - 1 as always and the top one,
+    limb 18, is negative. The comments bound every limb below 2^62, so the
+    INTEGER arithmetic never overflows and its check always goes the same way.
+    The limbs are locals, which stay in the frame when an operation returns
+    (NEEDS.md#frame-scrubbing). *)
+MODULE Crypto.Hazmat.Scalar25519;
+IMPORT SYSTEM, Binary, Bytes, W := Crypto.Words;
+
+CONST
+  Size* = 32;       (* LIMITS.md#curve25519 *)
+  WideSize* = 64;   (* LIMITS.md#curve25519 *)
+  Bits = 28;
+  Limb = 0FFFFFFFH;  (* 2^28 - 1 *)
+
+TYPE
+  (** An integer from 0 to L - 1. Assigning one copies it, secret or not. *)
+  Scalar* = RECORD
+    bytes: ARRAY Size OF BYTE   (* little-endian *)
+  END;
+  Limbs = ARRAY 19 OF INTEGER;  (* LIMITS.md#curve25519 *)
+
+VAR
+  order: ARRAY 10 OF INTEGER;   (* L in limbs of 28 bits *)  (* LIMITS.md#curve25519 *)
+
+(** Overwrites s with zeros, which is the scalar 0. *)
+PROCEDURE Wipe*(VAR s: Scalar);
+BEGIN
+  SYSTEM.WIPE(s.bytes)
+END Wipe;
+
+(* The limbs of a little-endian number of 32 or 64 bytes. Limb i starts at
+   bit 28 i, in the middle of a byte when i is odd. The last limb, 9 or 18,
+   lies wholly in the last byte. *)
+PROCEDURE Unpack(bytes: ARRAY OF BYTE; VAR x: Limbs);
+VAR i, at, last, word: INTEGER;
+BEGIN
+  last := 8 * LEN(bytes) DIV Bits;
+  FOR i := 0 TO LEN(x) - 1 DO x[i] := 0 END;
+  FOR i := 0 TO last - 1 DO
+    at := 7 * i DIV 2; ASSERT(Binary.ReadU32LE(bytes, at, word));
+    x[i] := W.And(ASR(word, 4 * (i MOD 2)), Limb)
+  END;
+  x[last] := ASR(bytes[LEN(bytes) - 1], 4 * (last MOD 2))
+END Unpack;
+
+(* Leaves limbs 0 to 17 from 0 to 2^28 - 1 and the value unchanged; the top
+   limb takes the sign. ASR rounds down, so a negative limb borrows. LIMITS.md#curve25519 *)
+PROCEDURE Carry(VAR x: Limbs);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 17 DO x[i + 1] := x[i + 1] + ASR(x[i], Bits); x[i] := W.And(x[i], Limb) END
+END Carry;
+
+(* Replaces h 2^252 + low by low - h c, which is the same modulo L, where
+   c = L - 2^252, below 2^125, is limbs 0 to 4 of order. A limb of h is below
+   2^28 in size, and at most 5 products meet in a limb, so no limb passes
+   5 times 2^56 + 2^28, below 2^59. LIMITS.md#curve25519 *)
+PROCEDURE Fold(VAR x: Limbs);
+VAR h: ARRAY 10 OF INTEGER; i, j: INTEGER;
+BEGIN
+  FOR i := 0 TO 9 DO h[i] := x[9 + i]; x[9 + i] := 0 END;
+  FOR i := 0 TO 9 DO
+    FOR j := 0 TO 4 DO x[i + j] := x[i + j] - h[i] * order[j] END
+  END;
+  Carry(x)
+END Fold;
+
+(* out := x modulo L, for carried limbs of a value from 0 to 2^512 - 1.
+   Three folds bound it. With c below 2^125:
+     after the first, x is above -2^385 and below 2^252;
+     so h is from -2^133 to 0, and after the second x is from 0 to
+     2^252 + 2^258;
+     so h is from 0 to 64, and after the third x is above -2^131 and
+     below 2^252.
+   A value that is not negative is then already below L, and a negative one
+   needs L added once. LIMITS.md#curve25519 *)
+PROCEDURE Settle(VAR x: Limbs; VAR out: Scalar);
+VAR negative, i, at: INTEGER;
+
+  PROCEDURE Put(word: INTEGER);
+  BEGIN
+    ASSERT(Binary.WriteI64LE(out.bytes, at, word))   (* and moves at on by 8 *)
+  END Put;
+
+BEGIN
+  Fold(x); Fold(x); Fold(x);
+  negative := ASR(x[18], 63);   (* all ones when x < 0 *)
+  FOR i := 0 TO 9 DO x[i] := x[i] + W.And(negative, order[i]) END;
+  Carry(x);
+  at := 0;
+  Put(W.Or(W.Or(x[0], LSL(x[1], 28)), LSL(x[2], 56)));
+  Put(W.Or(W.Or(ASR(x[2], 8), LSL(x[3], 20)), LSL(x[4], 48)));
+  Put(W.Or(W.Or(ASR(x[4], 16), LSL(x[5], 12)), LSL(x[6], 40)));
+  Put(W.Or(W.Or(W.Or(ASR(x[6], 24), LSL(x[7], 4)), LSL(x[8], 32)), LSL(x[9], 60)))
+END Settle;
+
+(** out := the little-endian number in bytes, modulo L. The bytes are 64, as a
+    SHA-512 digest is, or 32, as a clamped secret is (RFC 8032 5.1.5); another
+    length traps. *)
+PROCEDURE Reduce*(bytes: ARRAY OF BYTE; VAR out: Scalar);
+VAR x: Limbs;
+BEGIN
+  ASSERT((LEN(bytes) = Size) OR (LEN(bytes) = WideSize));
+  Unpack(bytes, x); Settle(x, out)
+END Reduce;
+
+(** 1 when the 32 bytes are a number below L, else 0. RFC 8032 5.1.7 refuses a
+    signature whose S is not. LIMITS.md#curve25519 *)
+PROCEDURE Canonical*(bytes: ARRAY OF BYTE): INTEGER;
+VAR x: Limbs; borrow, i: INTEGER;
+BEGIN
+  ASSERT(LEN(bytes) = Size);
+  Unpack(bytes, x);
+  borrow := 0;
+  FOR i := 0 TO 9 DO borrow := ASR(x[i] - order[i] + borrow, Bits) END
+  RETURN W.And(borrow, 1)   (* -1 when the subtraction of L went below 0 *)
+END Canonical;
+
+(** Reads a scalar from its 32-byte little-endian encoding. FALSE, with out 0,
+    when the number is not below L. *)
+PROCEDURE Decode*(bytes: ARRAY OF BYTE; VAR out: Scalar): BOOLEAN;
+VAR valid, mask, i: INTEGER;
+BEGIN
+  valid := Canonical(bytes); mask := W.Mask(valid);
+  FOR i := 0 TO Size - 1 DO out.bytes[i] := W.And(mask, bytes[i]) END
+  RETURN valid = 1
+END Decode;
+
+(** Writes the encoding of s: 32 bytes, little-endian, always below L. *)
+PROCEDURE Store*(s: Scalar; VAR bytes: ARRAY OF BYTE);
+BEGIN
+  ASSERT(LEN(bytes) = Size);
+  ASSERT(Bytes.Copy(s.bytes, 0, Size, bytes, 0))
+END Store;
+
+(** out := a b + c modulo L. The factors have 10 limbs, so at most 10
+    products meet in one: a limb is at most 10 times 2^56 + 2^28, below 2^60,
+    and the whole is below 2^506. LIMITS.md#curve25519 *)
+PROCEDURE MultiplyAdd*(a, b, c: Scalar; VAR out: Scalar);
+VAR x, y, sum: Limbs; i, j: INTEGER;
+BEGIN
+  Unpack(a.bytes, x); Unpack(b.bytes, y); Unpack(c.bytes, sum);
+  FOR i := 0 TO 9 DO
+    FOR j := 0 TO 9 DO sum[i + j] := sum[i + j] + x[i] * y[j] END
+  END;
+  Carry(sum); Settle(sum, out)
+END MultiplyAdd;
+
+BEGIN
+  (* 27742317777372353535851937790883648493 in base 2^28 from the least digit,
+     and 2^252. tests/model/curve25519.capt derives them: `order`. *)
+  order[0] := 0CF5D3EDH; order[1] := 12631A5H; order[2] := 79CD658H; order[3] := 0F9DEA2FH; order[4] := 14DEH;
+  order[5] := 0; order[6] := 0; order[7] := 0; order[8] := 0; order[9] := 1
+END Crypto.Hazmat.Scalar25519.

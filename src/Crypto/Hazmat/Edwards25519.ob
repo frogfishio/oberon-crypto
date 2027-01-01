@@ -1,0 +1,350 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** The group edwards25519 (RFC 8032 5.1): the points of
+    -x^2 + y^2 = 1 + d x^2 y^2 over the integers modulo 2^255 - 19, with
+    d = -121665/121666.
+
+        Edwards25519.MultiplyBase(secret, point);
+        Edwards25519.Encode(point, encoding);
+        IF Edwards25519.Decode(encoding, point) THEN ... END;
+        Edwards25519.Wipe(point)
+
+    Hazmat: this is arithmetic, not a signature scheme. The group has 8 L
+    points: the multiples of the base point, L of them, a prime, and their
+    sums with the eight points of small order. Whether a protocol accepts
+    points outside the first set, and whether it multiplies its equation by
+    the cofactor 8, is the caller's to decide; IsSmallOrder,
+    MultiplyByCofactor and Equal serve either choice.
+
+    Points and scalars may be secret everywhere except in
+    DoubleMultiplyPublic, whose running time depends on its operands: give it
+    public values only. In the other procedures no branch, array index or
+    division depends on a point or a scalar, except that Decode's result says
+    whether the encoding was a point. Table lookups read the whole table
+    through Field25519.Select. The compiler neither checks this nor promises to
+    keep it: see the note there (NEEDS.md#secret-types).
+
+    Every result is a VAR parameter, and in every procedure here it may be
+    the same variable as any operand, or as all of them: operands are borrowed,
+    not copied, and are read before the result is written. An encoding is
+    exactly 32 bytes; another length traps. When it is part of a longer array,
+    as R is of a signature, pass WINDOW(array, start, 32). A point that was never set, or was wiped, is not
+    a point: using it traps.
+
+    A point (x, y) is held in the extended coordinates of Hisil, Wong, Carter
+    and Dawson, "Twisted Edwards Curves Revisited" (2008): X, Y, Z, T with
+    x = X/Z, y = Y/Z, x y = T/Z and Z not 0. Addition is their formula for
+    a = -1. It is complete, as -1 is a square modulo p and d is not: it holds
+    for equal points, opposite points and the identity too, so no case is
+    singled out. *)
+MODULE Crypto.Hazmat.Edwards25519;
+IMPORT SYSTEM, W := Crypto.Words, F := Crypto.Hazmat.Field25519, S := Crypto.Hazmat.Scalar25519;
+
+CONST
+  Size* = 32;  (* LIMITS.md#curve25519 *)
+
+TYPE
+  (** A point of the group. Assigning one copies it, secret or not. *)
+  Point* = RECORD
+    x, y, z, t: F.Element;
+    set: BOOLEAN   (* whether it holds a point; never secret *)
+  END;
+  Multiples = ARRAY 8 OF Point;     (* LIMITS.md#curve25519 *)
+  Digits = ARRAY 256 OF INTEGER;    (* LIMITS.md#curve25519 *)
+
+VAR
+  d, twiceD: F.Element;
+  base: Point;
+  oddBase: Multiples;   (* 1, 3, 5 .. 15 times the base point *)
+
+(** Overwrites p with zeros. It is then no point. *)
+PROCEDURE Wipe*(VAR p: Point);
+BEGIN
+  F.Wipe(p.x); F.Wipe(p.y); F.Wipe(p.z); F.Wipe(p.t); p.set := FALSE
+END Wipe;
+
+(** p := the identity, (0, 1). *)
+PROCEDURE Identity*(VAR p: Point);
+BEGIN
+  F.Small(0, p.x); F.Small(1, p.y); F.Small(1, p.z); F.Small(0, p.t); p.set := TRUE
+END Identity;
+
+(** p := the base point of RFC 8032 5.1, which has order L. *)
+PROCEDURE Base*(VAR p: Point);
+BEGIN
+  p := base
+END Base;
+
+(* The step shared by Add and Double: the point X = e f, Y = g h, Z = f g,
+   T = e h. *)
+PROCEDURE Complete(e, f, g, h: F.Element; VAR out: Point);
+BEGIN
+  F.Multiply(e, f, out.x); F.Multiply(g, h, out.y); F.Multiply(f, g, out.z); F.Multiply(e, h, out.t);
+  out.set := TRUE
+END Complete;
+
+(** out := p + q, for any two points (Hisil and others, 3.1, the formula with
+    k = 2 d). *)
+PROCEDURE Add*(p, q: Point; VAR out: Point);
+VAR a, b, c, z, u, v, e, f, g, h: F.Element;
+BEGIN
+  ASSERT(p.set & q.set);
+  DEFER F.Wipe(a); DEFER F.Wipe(b); DEFER F.Wipe(c); DEFER F.Wipe(z); DEFER F.Wipe(u);
+  DEFER F.Wipe(v); DEFER F.Wipe(e); DEFER F.Wipe(f); DEFER F.Wipe(g); DEFER F.Wipe(h);
+  F.Subtract(p.y, p.x, u); F.Subtract(q.y, q.x, v); F.Multiply(u, v, a);
+  F.Add(p.y, p.x, u); F.Add(q.y, q.x, v); F.Multiply(u, v, b);
+  F.Multiply(p.t, q.t, c); F.Multiply(c, twiceD, c);
+  F.Multiply(p.z, q.z, z); F.Add(z, z, z);
+  F.Subtract(b, a, e); F.Subtract(z, c, f); F.Add(z, c, g); F.Add(b, a, h);
+  Complete(e, f, g, h, out)
+END Add;
+
+(** out := p + p, faster than Add (RFC 8032 5.1.4). *)
+PROCEDURE Double*(p: Point; VAR out: Point);
+VAR a, b, c, e, f, g, h: F.Element;
+BEGIN
+  ASSERT(p.set);
+  DEFER F.Wipe(a); DEFER F.Wipe(b); DEFER F.Wipe(c); DEFER F.Wipe(e);
+  DEFER F.Wipe(f); DEFER F.Wipe(g); DEFER F.Wipe(h);
+  F.Square(p.x, a); F.Square(p.y, b); F.Square(p.z, c); F.Add(c, c, c);
+  F.Add(a, b, h); F.Add(p.x, p.y, e); F.Square(e, e); F.Subtract(h, e, e);
+  F.Subtract(a, b, g); F.Add(c, g, f);
+  Complete(e, f, g, h, out)
+END Double;
+
+(** out := -p, which is (-x, y). *)
+PROCEDURE Negate*(p: Point; VAR out: Point);
+BEGIN
+  ASSERT(p.set);
+  out := p; F.Negate(p.x, out.x); F.Negate(p.t, out.t)
+END Negate;
+
+(** out := 8 p. The result is a multiple of the base point whatever p was. *)
+PROCEDURE MultiplyByCofactor*(p: Point; VAR out: Point);
+BEGIN
+  Double(p, out); Double(out, out); Double(out, out)
+END MultiplyByCofactor;
+
+(** 1 when p and q are the same point, else 0. Their coordinates may differ:
+    the fractions are compared by cross products. *)
+PROCEDURE Equal*(p, q: Point): INTEGER;
+VAR a, b: F.Element; same: INTEGER;
+BEGIN
+  ASSERT(p.set & q.set);
+  DEFER F.Wipe(a); DEFER F.Wipe(b);
+  F.Multiply(p.x, q.z, a); F.Multiply(q.x, p.z, b); same := F.Equal(a, b);
+  F.Multiply(p.y, q.z, a); F.Multiply(q.y, p.z, b)
+  RETURN W.And(same, F.Equal(a, b))
+END Equal;
+
+(** 1 when p is the identity, else 0. *)
+PROCEDURE IsIdentity*(p: Point): INTEGER;
+BEGIN
+  ASSERT(p.set)
+  RETURN W.And(F.IsZero(p.x), F.Equal(p.y, p.z))
+END IsIdentity;
+
+(** 1 when 8 p is the identity, which is so for eight points, the identity
+    among them; else 0. *)
+PROCEDURE IsSmallOrder*(p: Point): INTEGER;
+VAR q: Point;
+BEGIN
+  DEFER Wipe(q);
+  MultiplyByCofactor(p, q)
+  RETURN IsIdentity(q)
+END IsSmallOrder;
+
+(** Writes the 32-byte encoding of p (RFC 8032 5.1.2): y, with the sign of x
+    in bit 255. *)
+PROCEDURE Encode*(p: Point; VAR bytes: ARRAY OF BYTE);
+VAR inverse, x, y: F.Element;
+BEGIN
+  ASSERT(p.set & (LEN(bytes) = Size));
+  DEFER F.Wipe(inverse); DEFER F.Wipe(x); DEFER F.Wipe(y);
+  F.Invert(p.z, inverse); F.Multiply(p.x, inverse, x); F.Multiply(p.y, inverse, y);
+  F.Store(y, bytes);
+  bytes[Size - 1] := W.Or(bytes[Size - 1], LSL(F.IsNegative(x), 7))
+END Encode;
+
+(* out := p when bit is 1, q when it is 0. The bit may be secret. *)
+PROCEDURE Select(bit: INTEGER; p, q: Point; VAR out: Point);
+BEGIN
+  ASSERT(p.set & q.set);
+  F.Select(bit, p.x, q.x, out.x); F.Select(bit, p.y, q.y, out.y);
+  F.Select(bit, p.z, q.z, out.z); F.Select(bit, p.t, q.t, out.t);
+  out.set := TRUE
+END Select;
+
+(* The point with the given y whose x has the given sign, 0 or 1, by RFC 8032
+   5.1.3 steps 2 to 4: x^2 = (y^2 - 1) / (d y^2 + 1). The denominator is never
+   0, as -1/d is not a square. 1 when there is such a point; 0, with p the
+   identity, when the right side has no root, or when x is 0 and the sign is
+   1. *)
+PROCEDURE Lift(y: F.Element; sign: INTEGER; VAR p: Point): INTEGER;
+VAR one, u, v, x: F.Element; found, identity: Point; valid: INTEGER;
+BEGIN
+  DEFER F.Wipe(u); DEFER F.Wipe(v); DEFER F.Wipe(x); DEFER Wipe(found);
+  F.Small(1, one);
+  F.Square(y, v); F.Subtract(v, one, u); F.Multiply(v, d, v); F.Add(v, one, v);
+  valid := F.SquareRootRatio(u, v, x);   (* x is not negative *)
+  valid := W.And(valid, W.Xor(W.And(F.IsZero(x), sign), 1));
+  F.Negate(x, v); F.Select(sign, v, x, found.x);
+  found.y := y; F.Small(1, found.z); F.Multiply(found.x, y, found.t); found.set := TRUE;
+  Identity(identity); Select(valid, found, identity, p)
+  RETURN valid
+END Lift;
+
+(** Reads a point from its 32-byte encoding, strictly by RFC 8032 5.1.3. FALSE,
+    with p the identity, when the bytes are no encoding: y is not below
+    2^255 - 19, no x fits it, or x is 0 and its sign bit is set. So Encode
+    gives back every encoding this accepts. Points of small order, and sums
+    with them, are accepted: they are points. *)
+PROCEDURE Decode*(bytes: ARRAY OF BYTE; VAR p: Point): BOOLEAN;
+VAR y: F.Element; copy: ARRAY Size OF BYTE; identity: Point; sign, canonical, valid: INTEGER;
+BEGIN
+  ASSERT(LEN(bytes) = Size);
+  DEFER F.Wipe(y); DEFER SYSTEM.WIPE(copy);
+  copy := bytes; sign := ASR(copy[Size - 1], 7); copy[Size - 1] := W.And(copy[Size - 1], 7FH);
+  canonical := F.Canonical(copy); F.Load(copy, y);
+  valid := W.And(Lift(y, sign, p), canonical);
+  Identity(identity); Select(valid, p, identity, p)
+  RETURN valid = 1
+END Decode;
+
+(* out := n p for the secret digit n from -8 to 7, given 1 to 8 times p. Every
+   multiple is read whatever the digit. *)
+PROCEDURE Pick(multiples: Multiples; n: INTEGER; VAR out: Point);
+VAR negative, size, i: INTEGER; opposite: Point;
+BEGIN
+  DEFER Wipe(opposite);
+  negative := ASR(n, 63);   (* all ones when n < 0 *)
+  size := W.Xor(n, negative) - negative;
+  Identity(out);
+  FOR i := 0 TO LEN(multiples) - 1 DO
+    Select(W.IsZero(W.Xor(size, i + 1)), multiples[i], out, out)
+  END;
+  Negate(out, opposite); Select(negative, opposite, out, out)
+END Pick;
+
+(** out := k p, in constant time. k is the scalar's value from 0 to L - 1, also
+    when p is not a multiple of the base point.
+
+    k is written in 64 digits from -8 to 7, base 16. Digit i is that of
+    k + 8 (1 + 16 + .. + 16^63), less 8. The sum stays below 2^256, since k is
+    below 2^253. From the highest digit down, the result is multiplied by 16
+    and the digit's multiple of p is added, also when the digit is 0.
+    LIMITS.md#curve25519 *)
+PROCEDURE Multiply*(k: S.Scalar; p: Point; VAR out: Point);
+VAR multiples: Multiples; sum, term: Point; digits: ARRAY Size OF BYTE; i, j, digit, carry: INTEGER;
+
+  PROCEDURE Clean;
+  VAR i: INTEGER;
+  BEGIN
+    FOR i := 0 TO LEN(multiples) - 1 DO Wipe(multiples[i]) END;
+    Wipe(sum); Wipe(term); SYSTEM.WIPE(digits)
+  END Clean;
+
+BEGIN
+  ASSERT(p.set);
+  DEFER Clean;
+  multiples[0] := p;
+  FOR i := 1 TO LEN(multiples) - 1 DO Add(multiples[i - 1], p, multiples[i]) END;
+  S.Store(k, digits); carry := 0;
+  FOR i := 0 TO Size - 1 DO
+    carry := digits[i] + 88H + carry;
+    digits[i] := W.And(carry, 0FFH); carry := ASR(carry, 8)
+  END;
+  Identity(sum);
+  FOR i := 2 * Size - 1 TO 0 BY -1 DO
+    FOR j := 1 TO 4 DO Double(sum, sum) END;
+    digit := W.And(ASR(digits[i DIV 2], 4 * (i MOD 2)), 0FH) - 8;
+    Pick(multiples, digit, term); Add(sum, term, sum)
+  END;
+  out := sum
+END Multiply;
+
+(** out := k times the base point, in constant time. *)
+PROCEDURE MultiplyBase*(k: S.Scalar; VAR out: Point);
+BEGIN
+  Multiply(k, base, out)
+END MultiplyBase;
+
+(* The digits of a public scalar, each 0 or odd from -15 to 15, for the powers
+   of 2, with at least four zeros after each that is not 0 (the width-5
+   non-adjacent form). k is below 2^253, so digits 254 and 255 are 0 and no
+   carry is left over. LIMITS.md#curve25519 *)
+PROCEDURE Recode(k: S.Scalar; VAR digits: Digits);
+VAR bytes: ARRAY Size OF BYTE; at, i, window, carry: INTEGER;
+
+  PROCEDURE Bit(at: INTEGER): INTEGER;
+  VAR bit: INTEGER;
+  BEGIN
+    bit := 0;
+    IF at < 8 * Size THEN bit := ASR(bytes[at DIV 8], at MOD 8) MOD 2 END
+    RETURN bit
+  END Bit;
+
+BEGIN
+  S.Store(k, bytes); carry := 0; at := 0;
+  FOR i := 0 TO LEN(digits) - 1 DO digits[i] := 0 END;
+  WHILE at < LEN(digits) DO
+    IF Bit(at) = carry THEN INC(at)   (* the rest is even here *)
+    ELSE
+      window := carry;
+      FOR i := 0 TO 4 DO window := window + LSL(Bit(at + i), i) END;
+      IF window > 16 THEN digits[at] := window - 32; carry := 1
+      ELSE digits[at] := window; carry := 0
+      END;
+      at := at + 5
+    END
+  END
+END Recode;
+
+(* multiples := 1, 3, 5 .. 15 times p. *)
+PROCEDURE OddMultiples(p: Point; VAR multiples: Multiples);
+VAR twice: Point; i: INTEGER;
+BEGIN
+  Double(p, twice); multiples[0] := p;
+  FOR i := 1 TO LEN(multiples) - 1 DO Add(multiples[i - 1], twice, multiples[i]) END
+END OddMultiples;
+
+(** out := a p + b times the base point, for PUBLIC a, p and b only: the time
+    it takes and the memory it reads tell them. Verifying a signature is its
+    use. *)
+PROCEDURE DoubleMultiplyPublic*(a: S.Scalar; p: Point; b: S.Scalar; VAR out: Point);
+VAR odd: Multiples; forP, forBase: Digits; sum: Point; i: INTEGER;
+
+  PROCEDURE Step(digit: INTEGER; multiples: Multiples);
+  VAR opposite: Point;
+  BEGIN
+    IF digit > 0 THEN Add(sum, multiples[digit DIV 2], sum)
+    ELSIF digit < 0 THEN Negate(multiples[(-digit) DIV 2], opposite); Add(sum, opposite, sum)
+    END
+  END Step;
+
+BEGIN
+  ASSERT(p.set);
+  OddMultiples(p, odd); Recode(a, forP); Recode(b, forBase);
+  Identity(sum);
+  FOR i := LEN(forP) - 1 TO 0 BY -1 DO
+    Double(sum, sum); Step(forP[i], odd); Step(forBase[i], oddBase)
+  END;
+  out := sum
+END DoubleMultiplyPublic;
+
+(* The constants, from their definitions in RFC 8032 5.1: d = -121665/121666,
+   and the base point, which has y = 4/5 and the x that is not negative. *)
+PROCEDURE Prepare;
+VAR a, b: F.Element; found: INTEGER;
+BEGIN
+  F.Small(121665, a); F.Negate(a, a); F.Small(121666, b); F.Invert(b, b); F.Multiply(a, b, d);
+  F.Add(d, d, twiceD);
+  F.Small(4, a); F.Small(5, b); F.Invert(b, b); F.Multiply(a, b, a);
+  found := Lift(a, 0, base);   (* always 1; the tests hold the point to RFC 8032 *)
+  OddMultiples(base, oddBase)
+END Prepare;
+
+BEGIN
+  Prepare
+END Crypto.Hazmat.Edwards25519.

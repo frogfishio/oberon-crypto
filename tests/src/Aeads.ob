@@ -1,0 +1,85 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(* What the generated AEAD and Poly1305 vector modules call. A valid case
+   seals and compares, then opens and compares; an invalid one opens and
+   checks that it fails with the plaintext all zeros. *)
+MODULE Aeads;
+IMPORT Check, B := Crypto.Bytes, Poly1305 := Crypto.Hazmat.Poly1305,
+  ChaChaPoly := Crypto.Hazmat.ChaCha20Poly1305, XChaChaPoly := Crypto.Hazmat.XChaCha20Poly1305,
+  Gcm := Crypto.Hazmat.AesGcm;
+
+CONST
+  ChaCha* = 1; XChaCha* = 2; AesGcm* = 3;
+
+PROCEDURE Seal(alg: INTEGER; key, nonce, message, associated: ARRAY OF BYTE; VAR sealed: ARRAY OF BYTE);
+BEGIN
+  CASE alg OF
+    ChaCha: ChaChaPoly.Seal(key, nonce, message, associated, sealed)
+  | XChaCha: XChaChaPoly.Seal(key, nonce, message, associated, sealed)
+  | AesGcm: Gcm.Seal(key, nonce, message, associated, sealed)
+  END
+END Seal;
+
+PROCEDURE Open(alg: INTEGER; key, nonce, sealed, associated: ARRAY OF BYTE; VAR message: ARRAY OF BYTE): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  CASE alg OF
+    ChaCha: ok := ChaChaPoly.Open(key, nonce, sealed, associated, message)
+  | XChaCha: ok := XChaChaPoly.Open(key, nonce, sealed, associated, message)
+  | AesGcm: ok := Gcm.Open(key, nonce, sealed, associated, message)
+  END
+  RETURN ok
+END Open;
+
+PROCEDURE Zeros(b: ARRAY OF BYTE): BOOLEAN;
+VAR i, diff: INTEGER;
+BEGIN
+  diff := 0;
+  FOR i := 0 TO LEN(b) - 1 DO diff := diff + b[i] END
+  RETURN diff = 0
+END Zeros;
+
+(* A valid case: sealing message gives expected (ciphertext and tag), and
+   opening it gives message back. sealed and opened are scratch of the
+   right lengths. *)
+PROCEDURE Valid*(alg: INTEGER; key, nonce, associated, message: ARRAY OF BYTE;
+  VAR sealed, opened: ARRAY OF BYTE; expected, name: STRING);
+BEGIN
+  Seal(alg, key, nonce, message, associated, sealed);
+  Check.That(Check.Same(sealed, expected), name);
+  Check.That(Open(alg, key, nonce, sealed, associated, opened) & B.Equal(opened, message),
+    name + " opens")
+END Valid;
+
+(* A valid case with an empty message: sealing gives expected, the tag
+   alone. Opening needs a plaintext array of length 0, which Oberon 1.2.0
+   cannot declare (NEEDS.md#ranges-and-empty-arrays). *)
+PROCEDURE ValidEmpty*(alg: INTEGER; key, nonce, associated: ARRAY OF BYTE;
+  VAR sealed: ARRAY OF BYTE; expected, name: STRING);
+BEGIN
+  Seal(alg, key, nonce, Check.Empty, associated, sealed);
+  Check.That(Check.Same(sealed, expected), name)
+END ValidEmpty;
+
+(* An invalid case: opening sealed fails and leaves opened all zeros. *)
+PROCEDURE Invalid*(alg: INTEGER; key, nonce, associated, sealed: ARRAY OF BYTE;
+  VAR opened: ARRAY OF BYTE; name: STRING);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(opened) - 1 DO opened[i] := 0AAH END;
+  Check.That(~Open(alg, key, nonce, sealed, associated, opened) & Zeros(opened), name + " is rejected")
+END Invalid;
+
+(* A Poly1305 tag over message, whole and a byte at a time. *)
+PROCEDURE Poly*(key, message: ARRAY OF BYTE; expected, name: STRING);
+VAR m: Poly1305.Mac; tag: ARRAY Poly1305.TagSize OF BYTE; one: ARRAY 1 OF BYTE; i: INTEGER; ok: BOOLEAN;
+BEGIN
+  Poly1305.Tag(key, message, tag); ok := Check.Same(tag, expected);
+  Poly1305.Start(m, key);
+  FOR i := 0 TO LEN(message) - 1 DO one[0] := message[i]; Poly1305.Update(m, one) END;
+  Poly1305.Finish(m, tag);
+  Check.That(ok & Check.Same(tag, expected), name)
+END Poly;
+
+END Aeads.

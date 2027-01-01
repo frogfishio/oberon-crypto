@@ -1,0 +1,223 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Authenticated encryption of a sequence of records, with the key and
+    the nonce sequence held together so that no nonce repeats: the
+    ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128-GCM and AES-256-GCM
+    constructions of Crypto.Hazmat, behind one interface.
+
+        Aead.SetKey(key, Aead.ChaCha20Poly1305, secret);   (* copy in; wipe yours *)
+        Aead.StartSealing(sealer, key, iv);                (* the key moves in *)
+        Aead.Seal(sealer, payload, header, record);        (* nonce: iv XOR 0, then 1, ... *)
+        Aead.EndSealing(sealer)                            (* wipes the key *)
+
+        Aead.StartOpening(opener, key, iv);
+        IF Aead.Open(opener, record, header, payload) THEN ... END;
+        Aead.EndOpening(opener)
+
+    The receiver makes its own key from the same bytes and an opener with
+    the same iv; records open in the order they were sealed. Record i's
+    nonce is iv with i, a big-endian 64-bit number, XORed into its last 8
+    bytes: TLS 1.3's per-record nonce (RFC 8446 5.3). The iv may be public.
+
+    A sealed record is the ciphertext then the 16-byte tag: LEN(record) =
+    LEN(payload) + Overhead, or the call traps. A failed Open returns FALSE,
+    leaves the payload all zeros (or untouched, when the record is shorter
+    than a tag) and does not advance the opener, so a forged record cannot
+    desynchronise it. After 2^64 - 1 records the sequence is exhausted and
+    the next Seal or Open traps rather than repeat a nonce.
+
+    StartSealing and StartOpening wipe the Key they are given, so one key
+    makes one sealer or one opener. The compiler does not stop a program
+    from copying a Key, Sealer or Opener by assignment, which would repeat
+    nonces: that is the caller's to avoid (NEEDS.md#linear-records). Nor
+    does it stop a protocol that restarts from reusing a counter. *)
+MODULE Crypto.Aead;
+IMPORT SYSTEM, W := Crypto.Words, ChaChaPoly := Crypto.Hazmat.ChaCha20Poly1305,
+  XChaChaPoly := Crypto.Hazmat.XChaCha20Poly1305, Gcm := Crypto.Hazmat.AesGcm, Aes := Crypto.Hazmat.Aes;
+
+CONST
+  (** The constructions. *)
+  ChaCha20Poly1305* = 1; XChaCha20Poly1305* = 2; Aes128Gcm* = 3; Aes256Gcm* = 4;
+  (** Bytes that sealing adds to a record: the tag. *)
+  Overhead* = 16;
+  (** The longest key and nonce of any construction. LIMITS.md#aead-lengths *)
+  MaxKey = 32; MaxNonce = 24;
+
+TYPE
+  (** A key for one construction. *)
+  Key* = RECORD
+    alg: INTEGER;
+    bytes: ARRAY MaxKey OF BYTE
+  END;
+
+  (* What sealers and openers share: the key (its bytes for ChaCha20, its
+     expanded form for AES), the nonce's fixed part and the next record's
+     number, an unsigned 64-bit count. *)
+  Sequence = RECORD
+    key: Key;
+    cipher: Aes.Cipher;
+    iv: ARRAY MaxNonce OF BYTE;
+    next: INTEGER
+  END;
+
+  (** Sealing a sequence of records. *)
+  Sealer* = RECORD sequence: Sequence END;
+  (** Opening a sequence of records, in the order they were sealed. *)
+  Opener* = RECORD sequence: Sequence END;
+
+(** The key length of alg in bytes: 32, or 16 for Aes128Gcm. *)
+PROCEDURE KeySize*(alg: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  CASE alg OF
+    ChaCha20Poly1305, XChaCha20Poly1305, Aes256Gcm: n := 32
+  | Aes128Gcm: n := 16
+  END
+  RETURN n
+END KeySize;
+
+(** The nonce length of alg in bytes, which is the iv's: 12, or 24 for
+    XChaCha20Poly1305. *)
+PROCEDURE NonceSize*(alg: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  CASE alg OF
+    ChaCha20Poly1305, Aes128Gcm, Aes256Gcm: n := 12
+  | XChaCha20Poly1305: n := 24
+  END
+  RETURN n
+END NonceSize;
+
+(** Makes k a key for alg from bytes, which must be KeySize(alg) long. The
+    bytes are copied: wipe the caller's copy when it is no longer needed. *)
+PROCEDURE SetKey*(VAR k: Key; alg: INTEGER; bytes: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(LEN(bytes) = KeySize(alg));
+  SYSTEM.WIPE(k.bytes);
+  FOR i := 0 TO LEN(bytes) - 1 DO k.bytes[i] := bytes[i] END;
+  k.alg := alg
+END SetKey;
+
+(** Wipes a key that never became a sealer or an opener. *)
+PROCEDURE WipeKey*(VAR k: Key);
+BEGIN
+  SYSTEM.WIPE(k.bytes); k.alg := 0
+END WipeKey;
+
+(* LIMITS.md#aead-lengths *)
+PROCEDURE Begin(VAR q: Sequence; VAR k: Key; iv: ARRAY OF BYTE);
+VAR short: ARRAY 16 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT((k.alg # 0) & (LEN(iv) = NonceSize(k.alg)));
+  q.key := k; WipeKey(k);
+  IF q.key.alg = Aes128Gcm THEN
+    FOR i := 0 TO 15 DO short[i] := q.key.bytes[i] END;
+    Aes.Start(q.cipher, short); SYSTEM.WIPE(short); SYSTEM.WIPE(q.key.bytes)
+  ELSIF q.key.alg = Aes256Gcm THEN
+    Aes.Start(q.cipher, q.key.bytes); SYSTEM.WIPE(q.key.bytes)
+  END;
+  FOR i := 0 TO LEN(iv) - 1 DO q.iv[i] := iv[i] END;
+  q.next := 0
+END Begin;
+
+(* The nonce of record q.next into nonce: the iv with the record number
+   XORed into its last 8 bytes, big-endian. LIMITS.md#aead-lengths *)
+PROCEDURE Nonce(VAR q: Sequence; VAR nonce: ARRAY OF BYTE);
+VAR n, i: INTEGER;
+BEGIN
+  n := LEN(nonce);
+  FOR i := 0 TO n - 9 DO nonce[i] := q.iv[i] END;
+  FOR i := 0 TO 7 DO nonce[n - 8 + i] := W.Xor(q.iv[n - 8 + i], W.And(W.Shr64(q.next, 56 - 8 * i), 0FFH)) END
+END Nonce;
+
+(* Ends a sequence, wiping its key. *)
+PROCEDURE End(VAR q: Sequence);
+BEGIN
+  IF (q.key.alg = Aes128Gcm) OR (q.key.alg = Aes256Gcm) THEN Aes.Wipe(q.cipher) END;
+  WipeKey(q.key); SYSTEM.WIPE(q.iv); q.next := 0
+END End;
+
+(** Begins sealing records under k, which moves into the sealer and is
+    wiped, with nonces made from iv (NonceSize bytes). *)
+PROCEDURE StartSealing*(VAR s: Sealer; VAR k: Key; iv: ARRAY OF BYTE);
+BEGIN
+  Begin(s.sequence, k, iv)
+END StartSealing;
+
+(** Begins opening records sealed under k, which moves into the opener and
+    is wiped, with nonces made from iv. *)
+PROCEDURE StartOpening*(VAR o: Opener; VAR k: Key; iv: ARRAY OF BYTE);
+BEGIN
+  Begin(o.sequence, k, iv)
+END StartOpening;
+
+(** Seals the next record: encrypts payload and authenticates it with
+    associated under the next nonce, into record (LEN(payload) + Overhead
+    bytes). LIMITS.md#aead-lengths *)
+PROCEDURE Seal*(VAR s: Sealer; payload, associated: ARRAY OF BYTE; VAR record: ARRAY OF BYTE);
+VAR twelve: ARRAY 12 OF BYTE; long: ARRAY 24 OF BYTE; alg: INTEGER;
+BEGIN
+  alg := s.sequence.key.alg;
+  ASSERT((alg # 0) & (s.sequence.next # -1));   (* -1 is 2^64 - 1: exhausted *)
+  CASE alg OF
+    ChaCha20Poly1305:
+      Nonce(s.sequence, twelve);
+      ChaChaPoly.Seal(s.sequence.key.bytes, twelve, payload, associated, record)
+  | XChaCha20Poly1305:
+      Nonce(s.sequence, long);
+      XChaChaPoly.Seal(s.sequence.key.bytes, long, payload, associated, record)
+  | Aes128Gcm, Aes256Gcm:
+      Nonce(s.sequence, twelve);
+      Gcm.SealWith(s.sequence.cipher, twelve, payload, associated, record)
+  END;
+  s.sequence.next := W.Add64(s.sequence.next, 1)
+END Seal;
+
+(** Opens the next record into payload (LEN(record) - Overhead bytes).
+    Whether record is the one sealed at this position with this associated
+    data; the opener advances only when it is. LIMITS.md#aead-lengths *)
+PROCEDURE Open*(VAR o: Opener; record, associated: ARRAY OF BYTE; VAR payload: ARRAY OF BYTE): BOOLEAN;
+VAR twelve: ARRAY 12 OF BYTE; long: ARRAY 24 OF BYTE; alg: INTEGER; ok: BOOLEAN;
+BEGIN
+  alg := o.sequence.key.alg;
+  ASSERT((alg # 0) & (o.sequence.next # -1));
+  CASE alg OF
+    ChaCha20Poly1305:
+      Nonce(o.sequence, twelve);
+      ok := ChaChaPoly.Open(o.sequence.key.bytes, twelve, record, associated, payload)
+  | XChaCha20Poly1305:
+      Nonce(o.sequence, long);
+      ok := XChaChaPoly.Open(o.sequence.key.bytes, long, record, associated, payload)
+  | Aes128Gcm, Aes256Gcm:
+      Nonce(o.sequence, twelve);
+      ok := Gcm.OpenWith(o.sequence.cipher, twelve, record, associated, payload)
+  END;
+  IF ok THEN o.sequence.next := W.Add64(o.sequence.next, 1) END
+  RETURN ok
+END Open;
+
+(** Records sealed so far. *)
+PROCEDURE Sealed*(VAR s: Sealer): INTEGER;
+  RETURN s.sequence.next
+END Sealed;
+
+(** Records opened so far. *)
+PROCEDURE Opened*(VAR o: Opener): INTEGER;
+  RETURN o.sequence.next
+END Opened;
+
+(** Ends the sequence and wipes the key. Sealing afterwards traps. *)
+PROCEDURE EndSealing*(VAR s: Sealer);
+BEGIN
+  End(s.sequence)
+END EndSealing;
+
+(** Ends the sequence and wipes the key. Opening afterwards traps. *)
+PROCEDURE EndOpening*(VAR o: Opener);
+BEGIN
+  End(o.sequence)
+END EndOpening;
+
+END Crypto.Aead.

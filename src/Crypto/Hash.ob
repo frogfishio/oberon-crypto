@@ -1,0 +1,262 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+(** Cryptographic hash functions: SHA-2 (FIPS 180-4), SHA-3 (FIPS 202) and
+    BLAKE2 (RFC 7693), behind one interface.
+
+      Hash.Digest(Hash.Sha256, message, digest);      (* one call *)
+
+      Hash.Start(s, Hash.Sha256);                     (* streaming *)
+      Hash.Update(s, header); Hash.Update(s, body);
+      Hash.Finish(s, digest);
+
+    The algorithm is a value, so HMAC and HKDF (Crypto.Hmac, Crypto.Hkdf)
+    take the same names. The digest is a byte array exactly Size(algorithm)
+    long; another length traps, as an index out of range does. A State
+    copied by assignment continues alone, so a common prefix is hashed once.
+
+    BLAKE2 also takes a key and a digest length: StartKeyed (RFC 7693 3.3).
+
+    Finish ends the state and wipes it. Using a state that was never
+    started, or has finished, traps. Wipe ends a state without a digest.
+    Every hash here is written for secret input, as HMAC, HKDF and keyed
+    BLAKE2 need: no byte of input steers a branch or an index. The compiler
+    does not check that; see the README. Nothing here allocates. *)
+MODULE Crypto.Hash;
+IMPORT SYSTEM, W := Crypto.Words, B := Crypto.Bytes, Sha2 := Crypto.Sha2,
+  Keccak := Crypto.Keccak, Blake2 := Crypto.Blake2;
+
+CONST
+  (** The algorithms. *)
+  Sha224* = 1; Sha256* = 2; Sha384* = 3; Sha512* = 4; Sha512t256* = 5;
+  Sha3x224* = 6; Sha3x256* = 7; Sha3x384* = 8; Sha3x512* = 9;
+  Blake2b* = 10; Blake2s* = 11;
+
+  (** The longest digest of any algorithm, in bytes. LIMITS.md#digest-and-block *)
+  MaxSize* = 64;
+  (** The longest block of any algorithm, in bytes: SHA3-224's rate.
+      LIMITS.md#digest-and-block *)
+  MaxBlock* = 144;
+
+TYPE
+  (** A hash computation in progress. *)
+  State* = RECORD
+    alg, size: INTEGER;
+    chain: ARRAY Keccak.Width OF BYTE;  (* chaining value or Keccak state *)
+    block: ARRAY Blake2.Block2b OF BYTE;  (* the block being filled (SHA-2, BLAKE2) *)
+    used: INTEGER;  (* bytes in block, or the Keccak position *)
+    low, high: INTEGER  (* bytes absorbed, a 128-bit count *)
+  END;
+
+(** Whether alg names an algorithm of this module. *)
+PROCEDURE Valid*(alg: INTEGER): BOOLEAN;
+  RETURN (alg >= Sha224) & (alg <= Blake2s)
+END Valid;
+
+(** The digest length of alg in bytes (for BLAKE2, its longest digest). *)
+PROCEDURE Size*(alg: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  CASE alg OF
+    Sha224, Sha3x224: n := 28
+  | Sha256, Sha512t256, Sha3x256: n := 32
+  | Sha384, Sha3x384: n := 48
+  | Sha512, Sha3x512: n := 64
+  | Blake2b: n := Blake2.MaxSize2b
+  | Blake2s: n := Blake2.MaxSize2s
+  END
+  RETURN n
+END Size;
+
+(** The block length of alg in bytes: what HMAC pads its key to (FIPS 198-1;
+    for SHA-3 the rate, FIPS 202 6.1). *)
+PROCEDURE BlockSize*(alg: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  CASE alg OF
+    Sha224, Sha256, Blake2s: n := 64
+  | Sha384, Sha512, Sha512t256, Blake2b: n := 128
+  | Sha3x224, Sha3x256, Sha3x384, Sha3x512: n := Keccak.Width - 2 * Size(alg)
+  END
+  RETURN n
+END BlockSize;
+
+(** The digest length the state s will give. *)
+PROCEDURE DigestSize*(VAR s: State): INTEGER;
+  RETURN s.size
+END DigestSize;
+
+(** Overwrites s with zeros and ends it. *)
+PROCEDURE Wipe*(VAR s: State);
+BEGIN
+  SYSTEM.WIPE(s.chain); SYSTEM.WIPE(s.block);
+  s.alg := 0; s.size := 0; s.used := 0; s.low := 0; s.high := 0
+END Wipe;
+
+PROCEDURE IsKeccak(alg: INTEGER): BOOLEAN;
+  RETURN (alg >= Sha3x224) & (alg <= Sha3x512)
+END IsKeccak;
+
+PROCEDURE StartWith(VAR s: State; alg, size, keyLength: INTEGER);
+BEGIN
+  Wipe(s); s.alg := alg; s.size := size;
+  CASE alg OF
+    Sha224: Sha2.Start(Sha2.Sha224, s.chain)
+  | Sha256: Sha2.Start(Sha2.Sha256, s.chain)
+  | Sha384: Sha2.Start(Sha2.Sha384, s.chain)
+  | Sha512: Sha2.Start(Sha2.Sha512, s.chain)
+  | Sha512t256: Sha2.Start(Sha2.Sha512t256, s.chain)
+  | Sha3x224, Sha3x256, Sha3x384, Sha3x512:
+  | Blake2b: Blake2.Start2b(s.chain, size, keyLength)
+  | Blake2s: Blake2.Start2s(s.chain, size, keyLength)
+  END
+END StartWith;
+
+(** Makes s a computation of alg that has absorbed nothing. An unknown alg
+    traps. *)
+PROCEDURE Start*(VAR s: State; alg: INTEGER);
+BEGIN
+  ASSERT(Valid(alg));
+  StartWith(s, alg, Size(alg), 0)
+END Start;
+
+(* Counts n more bytes in the 128-bit total. *)
+PROCEDURE Count(VAR s: State; n: INTEGER);
+VAR before: INTEGER;
+BEGIN
+  before := s.low; s.low := W.Add64(s.low, n);
+  IF W.Below(s.low, before) THEN INC(s.high) END
+END Count;
+
+(* Folds the full block at data[at ..] into the chain. *)
+PROCEDURE Fold(VAR s: State; data: ARRAY OF BYTE; at: INTEGER; last: BOOLEAN);
+BEGIN
+  CASE s.alg OF
+    Sha224, Sha256: Sha2.Compress256(s.chain, data, at)
+  | Sha384, Sha512, Sha512t256: Sha2.Compress512(s.chain, data, at)
+  | Blake2b: Blake2.Compress2b(s.chain, data, at, s.low, s.high, last)
+  | Blake2s: Blake2.Compress2s(s.chain, data, at, s.low, last)
+  END
+END Fold;
+
+(** Absorbs data[at .. at + count - 1] after everything absorbed so far.
+    For layers that hash part of an array they hold, as Crypto.Hmac and
+    Crypto.Hkdf do; an application passes the whole array to Update. *)
+PROCEDURE UpdatePart*(VAR s: State; data: ARRAY OF BYTE; at, count: INTEGER);
+VAR i, n, rate, blockSize: INTEGER;
+BEGIN
+  ASSERT(Valid(s.alg) & (at >= 0) & (count >= 0) & (count <= LEN(data) - at));
+  n := at + count; i := at;
+  IF IsKeccak(s.alg) THEN
+    rate := BlockSize(s.alg);
+    WHILE i < n DO
+      s.chain[s.used] := W.Xor(s.chain[s.used], data[i]); INC(s.used); INC(i);
+      IF s.used = rate THEN Keccak.Permute(s.chain); s.used := 0 END
+    END
+  ELSIF (s.alg = Blake2b) OR (s.alg = Blake2s) THEN
+    (* the last block is folded with the final flag, so a full block waits
+       until more input arrives (RFC 7693 3.3) *)
+    blockSize := BlockSize(s.alg);
+    WHILE i < n DO
+      IF s.used = blockSize THEN Count(s, blockSize); Fold(s, s.block, 0, FALSE); s.used := 0 END;
+      s.block[s.used] := data[i]; INC(s.used); INC(i)
+    END
+  ELSE
+    blockSize := BlockSize(s.alg);
+    WHILE i < n DO
+      IF (s.used = 0) & (n - i >= blockSize) THEN
+        Fold(s, data, i, FALSE); INC(i, blockSize)
+      ELSE
+        s.block[s.used] := data[i]; INC(s.used); INC(i);
+        IF s.used = blockSize THEN Fold(s, s.block, 0, FALSE); s.used := 0 END
+      END
+    END;
+    Count(s, count)
+  END
+END UpdatePart;
+
+(** Absorbs all of data after everything absorbed so far. *)
+PROCEDURE Update*(VAR s: State; data: ARRAY OF BYTE);
+BEGIN
+  UpdatePart(s, data, 0, LEN(data))
+END Update;
+
+(** Makes s a keyed BLAKE2 computation (RFC 7693 3.3) giving a size-byte
+    digest: alg is Blake2b (size 1 .. 64, key up to 64 bytes) or Blake2s
+    (size 1 .. 32, key up to 32 bytes). An empty key means no key. Anything
+    else traps. *)
+PROCEDURE StartKeyed*(VAR s: State; alg: INTEGER; key: ARRAY OF BYTE; size: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT((alg = Blake2b) OR (alg = Blake2s));
+  ASSERT((size >= 1) & (size <= Size(alg)) & (LEN(key) <= Size(alg)));
+  StartWith(s, alg, size, LEN(key));
+  IF LEN(key) > 0 THEN
+    (* the key, padded with zeros, is the first block *)
+    FOR i := 0 TO LEN(key) - 1 DO s.block[i] := key[i] END;
+    s.used := BlockSize(alg)
+  END
+END StartKeyed;
+
+(* SHA-2 padding (FIPS 180-4 5.1): a 1 bit, zeros, then the bit length in
+   the last 8 (or 16) bytes of a block. LIMITS.md#sha2 *)
+PROCEDURE FinishSha2(VAR s: State);
+VAR blockSize, lengthAt, bitsLow, bitsHigh, i: INTEGER;
+BEGIN
+  blockSize := BlockSize(s.alg);
+  IF blockSize = 64 THEN lengthAt := 56 ELSE lengthAt := 112 END;
+  bitsLow := W.Shl64(s.low, 3);
+  bitsHigh := W.Or(W.Shl64(s.high, 3), W.Shr64(s.low, 61));
+  s.block[s.used] := 80H; INC(s.used);
+  IF s.used > lengthAt THEN
+    FOR i := s.used TO blockSize - 1 DO s.block[i] := 0 END;
+    Fold(s, s.block, 0, FALSE); s.used := 0
+  END;
+  FOR i := s.used TO blockSize - 9 DO s.block[i] := 0 END;
+  IF blockSize = 128 THEN B.StoreBe64(bitsHigh, s.block, 112) END;
+  B.StoreBe64(bitsLow, s.block, blockSize - 8);
+  Fold(s, s.block, 0, FALSE)
+END FinishSha2;
+
+(** Writes the digest of everything absorbed into digest[at ..], which must
+    hold DigestSize(s) bytes from at, and ends s, wiping it. For layers that
+    keep a digest inside a larger array; an application uses Finish. *)
+PROCEDURE FinishPart*(VAR s: State; VAR digest: ARRAY OF BYTE; at: INTEGER);
+VAR i, rate: INTEGER;
+BEGIN
+  ASSERT(Valid(s.alg) & (at >= 0) & (s.size <= LEN(digest) - at));
+  IF IsKeccak(s.alg) THEN
+    rate := BlockSize(s.alg);
+    s.chain[s.used] := W.Xor(s.chain[s.used], 06H);
+    s.chain[rate - 1] := W.Xor(s.chain[rate - 1], 80H);
+    Keccak.Permute(s.chain);
+    FOR i := 0 TO s.size - 1 DO digest[at + i] := s.chain[i] END
+  ELSIF (s.alg = Blake2b) OR (s.alg = Blake2s) THEN
+    Count(s, s.used);
+    FOR i := s.used TO BlockSize(s.alg) - 1 DO s.block[i] := 0 END;
+    Fold(s, s.block, 0, TRUE);
+    FOR i := 0 TO s.size - 1 DO digest[at + i] := s.chain[i] END
+  ELSE
+    FinishSha2(s);
+    FOR i := 0 TO s.size - 1 DO digest[at + i] := s.chain[i] END
+  END;
+  Wipe(s)
+END FinishPart;
+
+(** Writes the digest of everything absorbed into digest, which must be
+    exactly DigestSize(s) bytes, and ends s, wiping it. *)
+PROCEDURE Finish*(VAR s: State; VAR digest: ARRAY OF BYTE);
+BEGIN
+  ASSERT(Valid(s.alg) & (LEN(digest) = s.size));
+  FinishPart(s, digest, 0)
+END Finish;
+
+(** The digest of all of data under alg, in one call; digest must be exactly
+    Size(alg) bytes. *)
+PROCEDURE Digest*(alg: INTEGER; data: ARRAY OF BYTE; VAR digest: ARRAY OF BYTE);
+VAR s: State;
+BEGIN
+  Start(s, alg); Update(s, data); Finish(s, digest)
+END Digest;
+
+END Crypto.Hash.
