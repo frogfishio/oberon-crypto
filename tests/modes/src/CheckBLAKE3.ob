@@ -71,7 +71,7 @@ BEGIN
 END Values;
 
 PROCEDURE Refusals;
-VAR s: H.State; o: H.Digest; short: ARRAY 31 OF BYTE; long: ARRAY 33 OF BYTE; none: ARRAY 32 OF BYTE; i: INTEGER;
+VAR part: Bytes.Range; s: H.State; o: H.Digest; short: ARRAY 31 OF BYTE; long: ARRAY 33 OF BYTE; none: ARRAY 32 OF BYTE; i: INTEGER;
 BEGIN
   ASSERT(H.OpenKeyed(s, none) = H.InvalidKey); none[31] := 128; ASSERT(H.OpenKeyed(s, none) = H.Ok); H.Wipe(s); (* BLAKE3, a key of all zero *)
   FOR i := 0 TO 30 DO short[i] := 1 END; FOR i := 0 TO 32 DO long[i] := 1 END;
@@ -79,16 +79,26 @@ BEGIN
   ASSERT(H.OpenKeyed(s, ""::bytes) = H.InvalidKey); ASSERT(H.Finish(s, o) = H.Closed);
   FOR i := 0 TO 31 DO o[i] := 85 END;
   ASSERT(H.DeriveKey("context"::bytes, ""::bytes, o) = H.InvalidKey);
+  part.start := 5; part.count := 3; ASSERT(H.DeriveKeyRange("context"::bytes, "seven b"::bytes, part, o) = H.InvalidRange);   (* fault material-outside *)
   FOR i := 0 TO 31 DO ASSERT(o[i] = 85) END;
   (* A plain hash with the same state must not keep the key or the mode. *)
   ASSERT(H.OpenKeyed(s, key) = H.Ok); H.Open(s); ASSERT(H.Finish(s, o) = H.Ok);
   ASSERT(T.Same(o, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"::bytes))
 END Refusals;
 
+(* The chunk before the last that MaxBytes allows, when most subtrees wait. A message of 2^63 bytes cannot be made, so the numbers go into the
+   state: its length, the subtrees that wait and the number of the chunk. *)
+PROCEDURE Deep;
+VAR s: H.State; data: ARRAY 1025 OF BYTE; depth: INTEGER;
+BEGIN
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854773760); SYSTEM.PUTLE(SYSTEM.OFFSET(SYSTEM.ADR(s), 24), 52); SYSTEM.PUTLE(SYSTEM.OFFSET(SYSTEM.ADR(s), 136), 9007199254740990);
+  ASSERT(H.Update(s, data) = H.Ok); SYSTEM.GETLE(SYSTEM.OFFSET(SYSTEM.ADR(s), 24), depth); ASSERT(depth = 53)
+END Deep;
+
 PROCEDURE Run*;
 VAR i: INTEGER;
 BEGIN
   FOR i := 0 TO 31 DO key[i] := T.data[100 + i] END;
-  Values; Refusals
+  Values; Refusals; Deep
 END Run;
 END CheckBLAKE3.

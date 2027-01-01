@@ -6,6 +6,7 @@ TYPE
   (* Gives its data in pieces of step bytes. In pass wrong it changes the last byte. *)
   Pieces = RECORD (E.Source) data: ARRAY 3000 OF BYTE; count, step, pass, wrong: INTEGER END;
   Broken = RECORD (E.Source) start, count: INTEGER END;
+  Once = RECORD (E.Source) pass: INTEGER END;
 
 PROCEDURE Read(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
 VAR n, i: INTEGER;
@@ -21,6 +22,10 @@ END Read;
 
 PROCEDURE Break(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
 BEGIN part.start := source(Broken).start; part.count := source(Broken).count END Break;
+
+(* An empty message, but in the first pass its end is a part outside the block. *)
+PROCEDURE BreakOnce(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+BEGIN INC(source(Once).pass); part.start := 0; IF source(Once).pass = 1 THEN part.count := -1 ELSE part.count := 0 END END BreakOnce;
 
 (* message is the first count bytes of data. *)
 PROCEDURE Sign(key: E.PrivateKey; data: ARRAY OF BYTE; count: INTEGER; VAR signature: E.Signature): INTEGER;
@@ -92,7 +97,7 @@ PROCEDURE Equal(a, b: E.Signature): BOOLEAN;
 BEGIN RETURN T.Same(a, b) END Equal;
 
 PROCEDURE Sources;
-VAR seed: ARRAY 32 OF BYTE; key: E.PrivateKey; p: E.PublicKey; whole, signature, old: E.Signature; s: Pieces; b: Broken;
+VAR seed: ARRAY 32 OF BYTE; key: E.PrivateKey; p: E.PublicKey; whole, signature, old: E.Signature; s: Pieces; b: Broken; o: Once;
     message: ARRAY 100 OF BYTE; i, x: INTEGER;
 BEGIN
   x := 5; T.Fill(x, seed); T.Fill(x, message);
@@ -116,6 +121,7 @@ BEGIN
   b.start := 1; b.count := 1024; ASSERT(E.SignSource(key, Break, b, signature) = E.InvalidRange);
   ASSERT(E.VerifySource(p, Break, b, whole) = E.InvalidRange);
   ASSERT(Equal(signature, old));
+  ASSERT(E.SignSource(key, BreakOnce, o, signature) = E.InvalidRange); ASSERT((o.pass = 1) & Equal(signature, old));   (* fault sign-first-pass *)
   (* Every signature is the same again, and the message is free to be the signature. *)
   signature := whole; ASSERT(E.Sign(key, signature, signature) = E.Ok); ASSERT(E.Verify(p, whole, signature) = E.Ok)
 END Sources;
@@ -153,9 +159,21 @@ BEGIN
   ASSERT(E.Generate(a) = E.Ok); ASSERT(E.ExportPrivate(a, back) = E.Ok); ASSERT(~T.Same(data, back))
 END Refusals;
 
+(* A public key whose last byte is 80H: the sign is set and the seven bits beside it are 0. *)
+PROCEDURE Leading;
+VAR seed, own: ARRAY 32 OF BYTE; key: E.PrivateKey; public: E.PublicKey; signature: E.Signature; n: INTEGER;
+BEGIN
+  n := 0;
+  REPEAT
+    INC(n); seed[0] := n MOD 256; seed[1] := n DIV 256; ASSERT(E.ImportPrivate(seed, key) = E.Ok); ASSERT((E.PublicOf(key, public) = E.Ok) & (E.ExportPublic(public, own) = E.Ok))
+  UNTIL (own[31] = 128) OR (n = 4000);
+  ASSERT(own[31] = 128); ASSERT(E.Sign(key, own, signature) = E.Ok); ASSERT(E.Verify(public, own, signature) = E.Ok)   (* fault sign-alone *)
+END Leading;
+
 PROCEDURE main(): INTEGER;
 BEGIN
   Published; Rules; Sources; Refusals;
+  Leading;
   RETURN 0
 END main;
 END Main.

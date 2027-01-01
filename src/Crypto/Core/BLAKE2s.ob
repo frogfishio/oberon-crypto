@@ -185,6 +185,8 @@ END FinishTo;
 PROCEDURE Finish*(VAR s: State; VAR digest: Digest): INTEGER;
 BEGIN RETURN FinishTo(s, digest) END Finish;
 
+(* With -O the compiler drops "s := empty" when nothing reads s afterwards. FILL writes a single zero, but the compiler cannot see into it, so the assignment
+   in front of it stays. Do not take it away as superfluous. It is the same wherever a FILL of length 1 stands in this library. *)
 PROCEDURE Clear(VAR s: State);
 BEGIN SYSTEM.WIPE(s.block); s := empty; SYSTEM.FILL(SYSTEM.ADR(s), 0, 1) END Clear;
 

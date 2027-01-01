@@ -15,15 +15,9 @@ CONST
   Tries = 128;
 
 PROCEDURE FillWork(VAR data: ARRAY OF BYTE): INTEGER;
-VAR block: ARRAY E.Most OF BYTE; i, status: INTEGER;
+VAR status: INTEGER;
 BEGIN
-  status := Ok; i := 0;
-  WHILE (status = Ok) & (i < LEN(data)) DO
-    IF (i MOD E.Most = 0) & ~E.Fetch(block) THEN status := Unavailable
-    ELSE data[i] := block[i MOD E.Most]; INC(i) END
-  END;
-  SYSTEM.WIPE(block);
-  IF status # Ok THEN SYSTEM.WIPE(data) END;
+  IF E.Fetch(data) THEN status := Ok ELSE SYSTEM.WIPE(data); status := Unavailable END;
   RETURN status
 END FillWork;
 

@@ -1,0 +1,54 @@
+MODULE Main;
+(* The key step of XChaCha20 against its published example, draft-irtf-cfrg-xchacha, 2.2.1, through the public interface.
+   XChaCha20-Poly1305 works out a second key from the key and the first 16 bytes of the nonce. The rest is ChaCha20-Poly1305 with that
+   key, and with 4 zero bytes and the last 8 of the nonce. So both must give the same. ChaCha20-Poly1305 has tests of its own in tests/seal. *)
+IMPORT Bytes, L := Crypto.ExplicitNonce.XChaCha20Poly1305, C := Crypto.ExplicitNonce.ChaCha20Poly1305;
+
+CONST Most = 300;
+
+TYPE Text = ARRAY Most OF BYTE;
+
+VAR long: L.Key; short: C.Key; longNonce: L.Nonce; shortNonce: C.Nonce; plain: Text; associated: ARRAY 20 OF BYTE;
+
+(* Write the bytes of hex to the start of data. *)
+PROCEDURE Put(hex: ARRAY OF BYTE; VAR data: ARRAY OF BYTE);
+VAR i, d: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(hex) - 1 DO
+    d := hex[i]; IF d >= 97 THEN d := d - 87 ELSE d := d - 48 END;
+    IF ODD(i) THEN data[i DIV 2] := data[i DIV 2] + d ELSE data[i DIV 2] := d*16 END
+  END
+END Put;
+
+PROCEDURE Keys;
+VAR key, second: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 31 DO key[i] := i END;
+  Put("000000090000004a0000000031415927"::bytes, longNonce);
+  Put("82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc"::bytes, second);
+  ASSERT(L.LoadKey(long, key) = L.Ok); ASSERT(C.LoadKey(short, second) = C.Ok);
+  FOR i := 0 TO 7 DO longNonce[16 + i] := 160 + i; shortNonce[4 + i] := 160 + i END;
+  FOR i := 0 TO Most - 1 DO plain[i] := (i*7 + 3) MOD 256 END; FOR i := 0 TO LEN(associated) - 1 DO associated[i] := 200 + i END
+END Keys;
+
+(* Seal with each, compare, and open with each what the other has sealed. *)
+PROCEDURE Both(count: INTEGER);
+VAR a, b: Text; s: L.State; t: C.State; one: L.Tag; two: C.Tag; part: Bytes.Range;
+BEGIN
+  a := plain; b := plain; part.start := 0; part.count := count;
+  ASSERT(L.Open(s, long, longNonce) = L.Ok); ASSERT(L.Associate(s, associated) = L.Ok); ASSERT(L.Encrypt(s, a, part, one) = L.Ok);
+  ASSERT(C.Open(t, short, shortNonce) = C.Ok); ASSERT(C.Associate(t, associated) = C.Ok); ASSERT(C.Encrypt(t, b, part, two) = C.Ok);
+  ASSERT(Bytes.Equal(one, two));   (* the same tag *)
+  ASSERT(Bytes.Equal(a, b));   (* the same text *)
+  ASSERT((count < 16) OR ~Bytes.Equal(a, plain));
+  ASSERT(L.Open(s, long, longNonce) = L.Ok); ASSERT(L.Associate(s, associated) = L.Ok); ASSERT(L.Decrypt(s, b, part, two) = L.Ok);
+  ASSERT(C.Open(t, short, shortNonce) = C.Ok); ASSERT(C.Associate(t, associated) = C.Ok); ASSERT(C.Decrypt(t, a, part, one) = C.Ok);
+  ASSERT(Bytes.Equal(a, plain)); ASSERT(Bytes.Equal(b, plain))
+END Both;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Keys; Both(0); Both(1); Both(63); Both(64); Both(65); Both(127); Both(128); Both(129); Both(Most);
+  RETURN 0
+END main;
+END Main.

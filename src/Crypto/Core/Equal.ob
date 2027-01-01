@@ -1,5 +1,6 @@
-(** Compare secrets: MAC tags, tokens, keys. The time depends on the lengths and never on
-   the content. The heap-free core of Crypto.Equal and Crypto.EqualBytes. *)
+(** Compare secrets: MAC tags, tokens, keys. Every byte is looked at, wherever the first difference is.
+   Whether the compiled code takes the same time for all of them is not confirmed: docs/CHECKS.md.
+   The heap-free core of Crypto.Equal and Crypto.EqualBytes. *)
 MODULE Crypto.Core.Equal;
 IMPORT Scrub := Crypto.Internal.Scrub;
 

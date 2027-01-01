@@ -369,11 +369,20 @@ BEGIN
   RETURN value
 END Next;
 
+PROCEDURE Put(VAR data: ARRAY OF BYTE; at, word: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO 3 DO data[at + i] := ASR(word, 8*i) MOD 256 END END Put;
+
 PROCEDURE Run*;
-VAR at, n, i, count: INTEGER; key: ARRAY 32 OF BYTE; data: ARRAY 256 OF BYTE; tag: ARRAY 16 OF BYTE; s: P.State; all: D.State;
+VAR at, n, i, count: INTEGER; key, edges: ARRAY 32 OF BYTE; data: ARRAY 256 OF BYTE; tag: ARRAY 16 OF BYTE; s: P.State; all: D.State;
     part: Bytes.Range; digest: D.Digest;
 BEGIN
   at := 0; D.Open(all);
+  (* The key and the text have words whose low bits are all 0, up to the place where a limb ends. OpenSSL made the tag. *)
+  Put(key, 0, 0C000000H); Put(key, 4, 0FF00000H); Put(key, 8, 0FFFC000H); Put(key, 12, 0FFFFF00H); FOR i := 0 TO 15 DO key[16 + i] := i + 1 END;
+  FOR i := 0 TO 16 BY 16 DO Put(edges, i, 0FC000000H); Put(edges, i + 4, 0FFF00000H); Put(edges, i + 8, 0FFFFC000H); Put(edges, i + 12, 0FFFFFF00H) END;
+  P.Open(s, key); part.start := 0; part.count := 32; P.Update(s, edges, part); P.Finish(s, tag);
+  ASSERT(T.Same(tag, "fc2cc3ef2019e19cc48426ef6615e73d"::bytes));   (* fault poly-edges *)
   FOR n := 1 TO 322 DO
     count := Next(at); FOR i := 0 TO 31 DO key[i] := Next(at) END; FOR i := 0 TO count - 1 DO data[i] := Next(at) END;
     P.Open(s, key); part.start := 0; part.count := count DIV 3; P.Update(s, data, part);

@@ -1,5 +1,5 @@
 MODULE Main;
-IMPORT Crypto.HMAC256, IO, IO.Console;
+IMPORT Crypto, Crypto.HMAC256, IO, IO.Console;
 
 PROCEDURE main(): INTEGER;
 VAR key: HMAC256.Key; tag: HMAC256.Tag; status, result: INTEGER;
@@ -12,7 +12,7 @@ BEGIN
     ASSERT(Console.PrintLine(HMAC256.Hex(tag)) = IO.Ok);
     IF HMAC256.IsHex(tag, "b1c0") THEN result := 2
     ELSIF HMAC256.VerifyText(key, "order=17", tag) & ~HMAC256.VerifyText(key, "order=18", tag) THEN result := 0 END
-  END;
+  ELSE ASSERT(Console.PrintLine(Crypto.Describe(status)) = IO.Ok) END;
   HMAC256.WipeKey(key);
   RETURN result
 END main;

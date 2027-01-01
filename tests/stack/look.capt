@@ -1,0 +1,426 @@
+;; What does a call of the library leave on the stack? lldb stops the program of this folder after each call and copies the memory below the caller. This module
+;; writes the commands for lldb, starts it, and judges the copies. look.sh is the command, and says more.
+;; Only plain commands of lldb are used: no expression, no script, nothing that runs in the program or changes its memory.
+module Crypto::Stack.
+use Std::Json.
+
+struct Fault { id: Text, file: Text, old: Text, new: Text }.
+struct Bar { faults: List[Fault] }.
+
+cat parts: List[Text] -> Text [ ret parts join: "" ].
+place at: Text -> Path [ (Path parse: at) ifOk: [ :p | ret p ] ifFail: [ :e | ]. ret "/not-a-path"#path. ].
+read path: Text -> Text [ ret ((readFileText path: (place at: path) maxBytes: 16MiB) content). ].
+write path: Text content: Text -> Text [ gone := exec program: "rm"#path args: #( "-f", path ). x := createFileText path: (place at: path) content: content. ret "". ].
+number of: Text -> i32 [ (Int parse: of) ifOk: [ :n | ret n ] ifFail: [ :e | ]. ret 0 - 1. ].
+hex of: Text -> i64 [ (Int parse: (of replace: "0x" with: "") radix: 16) ifOk: [ :n | ret n ] ifFail: [ :e | ]. ret 0. ].
+
+;; One start of lldb. "" if it ended with 0, else what it said.
+lldb work: Text run: Text program: Text -> Text [
+  o := exec program: "/usr/bin/lldb"#path args: #( "--no-lldbinit", "--batch", "-s", (cat parts: #( work, "/", run, ".lldb" )), program )
+    timeout: 5min stdoutLimit: 16MiB stderrLimit: 16MiB checkExit: false.
+  x := write path: (cat parts: #( work, "/", run, ".said" )) content: (cat parts: #( (o stdout), "\n--- errors\n", (o stderr) )).
+  (o success) ifTrue: [ ret "" ].
+  ret (cat parts: #( "lldb ended with ", (Text from: (o exitCode)) )).
+].
+
+;; The breakpoint is one of the processor's, so that not even the code of the program is changed for it. It lies at the first instruction of Stop.
+start run: Text parts: Text work: Text -> List[Text] [
+  ret #( "settings set script-lang none", "settings set interpreter.prompt-on-quit false", "settings set stop-disassembly-display never", "settings set target.prefer-dynamic-value no-dynamic-values",
+    "breakpoint set -H -K false -r \"Look_[0-9a-f]*\\.Stop$\"",
+    (cat parts: #( "process launch -o ", work, "/", run, ".out -e ", work, "/", run, ".err -- ", run, " ", parts )) ).
+].
+
+;; Where the stack of the main program ends at the first stop.
+top text: Text -> Text [
+  found := "sp = (0x[0-9a-f]+)"#regex find: text.
+  ret found ifSome: [ :m | ((m groups) at: 1) ] ifNone: [ "" ].
+].
+
+;; Where the stack of the main program ends. The system puts a few words of text above the stack, and their length is not the same in every process, so this differs by
+;; 16 bytes now and then. Asks until two processes agree.
+export where parts: Text program: Text work: Text -> Text [
+  seen := List empty: Text. i := 0.
+  [ i < 12 ] whileTrue: [
+    run := "0".
+    x := write path: (cat parts: #( work, "/first.lldb" )) content: (((start run: run parts: parts work: work) join: "\n") append: "\nregister read sp\nquit\n").
+    said := lldb work: work run: "first" program: program.
+    (said = "") ifFalse: [ ret said ].
+    sp := top text: (read path: (cat parts: #( work, "/first.said" ))).
+    (sp = "") ifTrue: [ ret "lldb did not stop at the marker" ].
+    (seen includes: sp) ifTrue: [ ret cat parts: #( "sp ", sp ) ].
+    seen := seen push: sp. i := i + 1. ].
+  ret "the stack never lies in the same place twice".
+].
+
+;; One run with copies. run is the number of the secrets, parts is "FIRST LAST", sp is what `where` gave, heap is the place of a variable that holds an address on the heap, size is how much is copied below sp. A process whose stack lies
+;; elsewhere is not counted, and another one is started.
+export copy run: Text parts: Text program: Text work: Text sp: Text heap: Text size: i32 -> Text [
+  registers := "x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31".
+  high := hex of: sp. low := high - (size as: i64). copies := cat parts: #( work, "/", run, ".copy" ).
+  each := cat parts: #( "register read sp ", registers, "\nmemory read --force --binary --outfile ", copies, " --append-outfile ", (Text from: low), " ", (Text from: high), "\nmemory read --force --format x --size 8 --count 1 ", heap, "\nprocess continue" ).
+  before := cat parts: #( "register read ", registers, "\nprocess continue" ).
+  lines := (start run: run parts: parts work: work) push: "register read sp\nprocess continue".
+  ((read path: (cat parts: #( work, "/names" ))) lines) forEach: [ :l | ((l contains: "|nothing|") | (l startsWith: "29|")) ifFalse: [ lines := lines push: before ]. lines := lines push: each. ].
+  x := write path: (cat parts: #( work, "/", run, ".lldb" )) content: ((lines join: "\n") append: "\nprocess status\nquit\n").
+  i := 0. second := 0.
+  [ i < 48 ] whileTrue: [
+    gone := exec program: "rm"#path args: #( "-f", copies ).
+    said := lldb work: work run: run program: program.
+    how := ended text: (read path: (cat parts: #( work, "/", run, ".said" ))).
+    ((how = "") | (how = "again")) ifFalse: [ ret how ].
+    (said = "") ifFalse: [ ret said ].
+    (how = "again") ifTrue: [ second := second + 1. (second = 20) ifTrue: [ ret "lldb stopped beside its breakpoints in 20 runs" ]. ] ifFalse: [
+        ((top text: (read path: (cat parts: #( work, "/", run, ".said" )))) = sp) ifTrue: [ ret "copied" ].
+      i := i + 1. ]. ].
+  ret "the stack never lies in the same place again".
+].
+
+;; ---- a stop that comes twice --------------------------------------------
+
+;; Now and then, more often when the machine is busy, the processor reports a breakpoint a second time at the moment when lldb lets the program go on from it. lldb takes that for a
+;; trap and stops with EXC_BREAKPOINT, at the same instruction and with the same registers. Much more seldom the trap of its single step from a breakpoint comes late, somewhere in the program: that one has
+;; subcode=0x0, while the trap of an instruction in the program has its address there. "" if the text of lldb tells of no other stop than these and the breakpoints, else the first other one.
+strange text: Text -> Text [
+  out := "". first := true.
+  (text splitOn: "stop reason = ") forEach: [ :s | why := (s lines) at: 0.
+    (first | (why startsWith: "breakpoint ") | (why startsWith: "EXC_BREAKPOINT (code=1, subcode=0x0)")) ifFalse: [
+      place := "". ("^EXC_BREAKPOINT [(]code=1, subcode=0x([0-9a-f]+)[)]"#regex find: why) ifSome: [ :m | place := (m groups) at: 1 ] ifNone: [ ].
+      at := "". ("^ *frame #0: 0x([0-9a-f]+) .*(Look_[0-9a-f]*[.]Stop|Scrub_[0-9a-f]*[.]Zero|Scrub_[0-9a-f]*[.]ZeroEdge)$"#regex find: ((s lines) at: 1)) ifSome: [ :m | at := (m groups) at: 1 ] ifNone: [ ].
+      (((place != "") & (at != "")) & ((hex of: place) = (hex of: at))) ifFalse: [ (out = "") ifTrue: [ out := why ]. ]. ].
+    first := false. ].
+  ret out.
+].
+
+;; Why a run is of no use: "" if the program has ended with 0, "again" if a late step came or if it only met second stops, else the reason. A program that failed is never run again.
+ended text: Text -> Text [
+  other := strange text: text.
+  (other = "") ifFalse: [ ret (cat parts: #( "the program stopped: ", other )) ].
+  (text contains: "exited with status = 0 ") ifFalse: [
+    ("exited with .*"#regex find: text) ifSome: [ :m | ret (cat parts: #( "the program ", ((m groups) at: 0) )) ] ifNone: [ ]. ].
+  (text contains: "stop reason = EXC_BREAKPOINT (code=1, subcode=0x0)") ifTrue: [ ret "again" ].
+  (text contains: "exited with status = 0 ") ifTrue: [ ret "" ].
+  (text contains: "stop reason = EXC_BREAKPOINT ") ifTrue: [ ret "again" ].
+  ret "the program never ran to its end".
+].
+
+;; ---- judging ------------------------------------------------------------
+
+;; What lldb said at each stop after a call, or, with before, at the stop before each call: empty where there was none.
+stopsOf said: Text before: bool -> List[Text] [
+  out := List empty: Text. last := "".
+  (said splitOn: "\n(lldb) register read ") forEach: [ :s |
+    (s startsWith: "x0 ") ifTrue: [ last := s ].
+    (s startsWith: "sp x0 ") ifTrue: [ before ifTrue: [ out := out push: last ] ifFalse: [ out := out push: s ]. last := "". ]. ].
+  ret out.
+].
+
+;; The registers at one stop, a line for each, as "x0 = ...".
+registersOf stop: Text -> List[Text] [
+  out := List empty: Text.
+  (stop lines) forEach: [ :l | t := (l trimmed). ("^[xv][0-9]+ = "#regex occursIn: t) ifTrue: [ out := out push: t ]. ].
+  ret out.
+].
+
+
+;; The registers that are not the same in all runs and that the call has changed. before is what they held before it, or empty.
+moved all: List[List[Text]] before: List[List[Text]] at: i32 -> Text [
+  base := registersOf stop: ((all at: 0) at: at). old := registersOf stop: ((before at: 0) at: at). out := List empty: Text. r := 1.
+  [ r < (all count) ] whileTrue: [
+    now := registersOf stop: ((all at: r) at: at). was := registersOf stop: ((before at: r) at: at). k := 0.
+    [ (k < (base count)) & (k < (now count)) ] whileTrue: [
+      ((base at: k) = (now at: k)) ifFalse: [
+        kept := (k < (old count)) & (k < (was count)). kept ifTrue: [ kept := ((base at: k) = (old at: k)) & ((now at: k) = (was at: k)) ].
+        name := (((base at: k) splitOn: " =") at: 0). ((kept not) & ((out includes: name) not)) ifTrue: [ out := out push: name ]. ].
+      k := k + 1. ].
+    r := r + 1. ].
+  ret out join: " ".
+].
+
+;; Offsets as pieces of the stack, in bytes below the caller: 1 is the first one. Above it they are 0 and less.
+pieces of: List[i32] below: i32 most: i32 -> Text [
+  out := List empty: Text. from := 0. to := 0. open := false. many := 0.
+  of forEach: [ :o |
+    (open & (o = (to + 1))) ifTrue: [ to := o ] ifFalse: [
+      open ifTrue: [ many := many + 1. (many <= most) ifTrue: [ out := out push: (cat parts: #( (Text from: (below - to)), "-", (Text from: (below - from)) )) ]. ].
+      from := o. to := o. open := true. ]. ].
+  open ifTrue: [ many := many + 1. (many <= most) ifTrue: [ out := out push: (cat parts: #( (Text from: (below - to)), "-", (Text from: (below - from)) )) ]. ].
+  (many > most) ifTrue: [ out := out push: (cat parts: #( "and ", (Text from: (many - most)), " more" )) ].
+  ret out join: " ".
+].
+
+
+
+;; The bytes from one place to another in the copy of a run.
+bytesOf work: Text run: i32 from: i32 count: i32 -> Octets [
+  o := exec program: "xxd"#path args: #( "-p", "-s", (Text from: from), "-l", (Text from: count), (cat parts: #( work, "/", (Text from: run), ".copy" )) ) stdoutLimit: 16MiB.
+  (Octets fromHex: ((o stdout) replace: "\n" with: "")) ifOk: [ :b | ret b ] ifFail: [ :e | ]. ret Octets fromUtf8: "".
+].
+
+;; Is this word where a value lies on the heap? The system puts the heap elsewhere in each process. heads says where, for each run. So the word must be as far from there in every run.
+onHeap all: List[Octets] at: i32 heads: List[i64] -> bool [
+  far := 0 as: i64. r := 0.
+  [ r < (all count) ] whileTrue: [
+    b := all at: r. head := heads at: r.
+    (((b at: (at + 6)) = 0) & ((b at: (at + 7)) = 0)) ifFalse: [ ret false ].
+    n := (b unsignedAt: at bytes: 8 order: #Little) - head.
+    (r = 0) ifTrue: [ far := n ]. (n = far) ifFalse: [ ret false ].
+    r := r + 1. ].
+  ret (far < 1073741824) & (far > ((0 as: i64) - 1073741824)).
+].
+
+;; Did the call give this word out, for everyone to see, in every run? given has what the program printed after the call.
+public all: List[Octets] at: i32 given: List[Text] -> bool [
+  r := 0.
+  [ r < (all count) ] whileTrue: [
+    ((given at: r) contains: (((all at: r) sliceFrom: at to: (at + 8)) hex)) ifFalse: [ ret false ].
+    r := r + 1. ].
+  ret true.
+].
+
+;; The places that are neither of the two.
+secret places: List[i32] work: Text base: i32 heads: List[i64] given: List[Text] -> List[i32] [
+  (((places count) = 0) | ((places count) > 3000)) ifTrue: [ ret places ].
+  low := ((places at: 0) / 8) * 8. count := (((places at: ((places count) - 1)) / 8) * 8) + 8 - low.
+  all := List empty: Octets. r := 0.
+  [ r < (heads count) ] whileTrue: [ all := all push: (bytesOf work: work run: r from: (base + low) count: count). r := r + 1. ].
+  out := List empty: i32. last := 0 - 1. harmless := false.
+  places forEach: [ :o | w := ((o / 8) * 8) - low.
+    (w = last) ifFalse: [ last := w. harmless := (onHeap all: all at: w heads: heads) | (public all: all at: w given: given) ].
+    harmless ifFalse: [ out := out push: o ]. ].
+  ret out.
+].
+
+;; What a run printed as public after a call.
+givenBy out: Text name: Text -> Text [
+  got := "". start := cat parts: #( "public|", name, "|" ).
+  (out lines) forEach: [ :l | (l startsWith: start) ifTrue: [ got := (got append: ((l splitOn: "|") at: 2)) append: " " ]. ].
+  ret got.
+].
+
+head stop: Text -> i64 [
+  found := "0x[0-9a-f]+: (0x[0-9a-f]+)"#regex find: stop.
+  ret found ifSome: [ :m | hex of: ((m groups) at: 1) ] ifNone: [ 0 as: i64 ].
+].
+
+;; The word of 8 bytes at a place in the copy of each run.
+wordOf work: Text runs: i32 at: i32 -> Text [
+  out := List empty: Text. r := 0.
+  [ r < runs ] whileTrue: [
+    o := exec program: "xxd"#path args: #( "-p", "-s", (Text from: at), "-l", "8", (cat parts: #( work, "/", (Text from: r), ".copy" )) ).
+    out := out push: ((o stdout) trimmed). r := r + 1. ].
+  ret out join: " ".
+].
+
+;; The first few words that hold the given places, in all runs, with how far below the caller they begin.
+words of: List[i32] work: Text runs: i32 base: i32 below: i32 -> List[Text] [
+  out := List empty: Text. last := 0 - 1.
+  of forEach: [ :o | w := (o / 8) * 8.
+    ((w != last) & ((out count) < 8)) ifTrue: [ last := w. out := out push: (cat parts: #( "  the word at ", (Text from: (below - w)), ": ", (wordOf work: work runs: runs at: (base + w)) )). ]. ].
+  ret out.
+].
+
+;; How many of the bytes 1 to 10240 below the caller are not zero at stop i of the first run, and how many from there to 86016. below is where the caller lies in the copy.
+nonzero work: Text stop: i32 below: i32 size: i32 -> List[i32] [
+  one := cat parts: #( work, "/one.copy" ).
+  x := exec program: "dd"#path args: #( (cat parts: #( "if=", work, "/0.copy" )), (cat parts: #( "of=", one )), (cat parts: #( "bs=", (Text from: size) )), (cat parts: #( "skip=", (Text from: stop) )), "count=1" ).
+  o := exec program: "cmp"#path args: #( "-l", (cat parts: #( "--ignore-initial=", (Text from: (below - 86016)), ":0" )), "--bytes=86016", one, "/dev/zero" ) stdoutLimit: 16MiB checkExit: false.
+  near := 0. far := 0.
+  ((o stdout) lines) forEach: [ :l | ((number of: (((l trimmed) splitOn: " ") at: 0)) > 75776) ifTrue: [ near := near + 1 ] ifFalse: [ far := far + 1 ]. ].
+  ret #( near, far ).
+].
+
+;; WORK/names has a line for each stop: part|name|status|why|plain. WORK/differ has a line for each byte that is not the same in all runs, in order: its place in the
+;; copies, counted from 1, and two of its values. limit is how many bytes of the first 10240 may be other than zero after a call that zeros them, without what is public, and deep how many of the 75776 after them. The report goes to WORK/report, and its last line is "stack: ..." with the number of findings.
+export judge work: Text runs: i32 size: i32 limit: i32 deep: i32 -> Text [
+  all := List empty: List[Text]. before := List empty: List[Text]. low := 0 as: i64. r := 0.
+  [ r < runs ] whileTrue: [
+    said := read path: (cat parts: #( work, "/", (Text from: r), ".said" )). all := all push: (stopsOf said: said before: false). before := before push: (stopsOf said: said before: true).
+    high := hex of: (top text: said). ((r > 0) & ((high - (size as: i64)) != low)) ifTrue: [ ret "the stack lies elsewhere in another run" ].
+    low := high - (size as: i64).
+    r := r + 1. ].
+  outs := List empty: Text. r := 0. [ r < runs ] whileTrue: [ outs := outs push: (read path: (cat parts: #( work, "/", (Text from: r), ".out" ))). r := r + 1. ].
+  names := ((read path: (cat parts: #( work, "/names" ))) lines). report := List empty: Text. wrong := 0. left := 0. framed := 0. loose := 0. most := 0. deepest := 0.
+  differ := List empty: i32.
+  ((read path: (cat parts: #( work, "/differ" ))) lines) forEach: [ :l | differ := differ push: (number of: (((l trimmed) splitOn: " ") at: 0)) ].
+  at := 0. i := 0.
+  [ i < (names count) ] whileTrue: [
+    word := (names at: i) splitOn: "|". name := word at: 1. why := word at: 3.
+    place := hex of: (top text: ("sp" append: ((((all at: 0) at: i) splitOn: "\n      sp") at: 1))).
+    r := 1. [ r < runs ] whileTrue: [ ((hex of: (top text: ("sp" append: ((((all at: r) at: i) splitOn: "\n      sp") at: 1)))) = place) ifFalse: [ ret (cat parts: #( name, ": the caller lies elsewhere in another run" )) ]. r := r + 1. ].
+    below := 0. ((place - low) tryAs: i32) ifOk: [ :n | below := n ] ifFail: [ :e | ret "the caller lies outside the copy" ].
+    ((below > 147456) & (below < size)) ifFalse: [ ret (cat parts: #( name, ": the copy is not deep enough" )) ].
+    base := i * size. under := List empty: i32. over := List empty: i32. go := true.
+    [ (at < (differ count)) & go ] whileTrue: [
+      o := ((differ at: at) - 1) - base.
+      (o < size) ifTrue: [ (o < below) ifTrue: [ under := under push: o ] ifFalse: [ over := over push: o ]. at := at + 1. ] ifFalse: [ go := false ]. ].
+    control := name startsWith: "control ". free := control | (why != "").
+    (free | (((under count) + (over count)) = 0)) ifFalse: [
+      heads := List empty: i64. given := List empty: Text. r := 0.
+      [ r < runs ] whileTrue: [ heads := heads push: (head stop: ((all at: r) at: i)). given := given push: (givenBy out: (outs at: r) name: name). r := r + 1. ].
+      under := secret places: under work: work base: base heads: heads given: given. over := secret places: over work: work base: base heads: heads given: given. ].
+    ((under count) > 0) ifTrue: [
+      kind := "FOUND". control ifTrue: [ kind := "control" ] ifFalse: [ (why = "") ifTrue: [ wrong := wrong + 1 ] ifFalse: [ kind := "leaves". left := left + 1. ]. ].
+      report := report push: (cat parts: #( kind, " ", (word at: 0), "|", name, "|", (Text from: (under count)), " bytes|", (pieces of: under below: below most: 12) )).
+      (kind = "FOUND") ifTrue: [ (words of: under work: work runs: runs base: base below: below) forEach: [ :w | report := report push: w ]. ]. ]
+    ifFalse: [ control ifTrue: [ wrong := wrong + 1. report := report push: (cat parts: #( "NOT NOTICED ", name )). ]. ].
+    ((over count) > 0) ifTrue: [ framed := framed + 1. report := report push: (cat parts: #( "above ", (word at: 0), "|", name, "|", (Text from: (over count)), " bytes|", (pieces of: over below: below most: 12) )). ].
+    swept := ((control | (why != "") | ((word at: 4) = "plain") | (name = "nothing")) not).
+    swept ifTrue: [ filled := nonzero work: work stop: i below: below size: size. rest := (filled at: 0) - (((givenBy out: (outs at: 0) name: name) size) / 2). (rest > most) ifTrue: [ most := rest ].
+      (rest > limit) ifTrue: [ wrong := wrong + 1. report := report push: (cat parts: #( "FOUND ", (word at: 0), "|", name, "|", (Text from: rest), " bytes of the first 10240 are not zero: nothing has zeroed them" )). ].
+      rest := filled at: 1. (rest > deepest) ifTrue: [ deepest := rest ].
+      (rest > deep) ifTrue: [ wrong := wrong + 1. report := report push: (cat parts: #( "FOUND ", (word at: 0), "|", name, "|", (Text from: rest), " bytes of 10241 to 86016 are not zero: nothing has zeroed them" )). ]. ].
+    regs := "". (name = "nothing") ifFalse: [ regs := moved all: all before: before at: i ]. (regs = "") ifFalse: [ loose := loose + 1. report := report push: (cat parts: #( "registers ", (word at: 0), "|", name, "|", regs )). ].
+    i := i + 1. ].
+  x := write path: (cat parts: #( work, "/report" )) content: (cat parts: #( (report join: "\n"), "\nstack: ", (Text from: (names count)), " stops, ", (Text from: wrong), " findings, ", (Text from: left), " that say why, ", (Text from: framed), " with a byte in the frames above, ", (Text from: loose), " with a register, at most ", (Text from: most), " and ", (Text from: deepest), " bytes that are not zero in the first 10240 and from there to 86016 after a call that zeros them\n" )).
+  (wrong = 0) ifTrue: [ ret "good" ].
+  ret "findings".
+].
+
+;; ---- registers while the stack is zeroed --------------------------------
+
+;; One run without copies. At each stop lldb notes the place, and at the start of each procedure that writes zeros also the registers that a called procedure must
+;; give back as they were. A called procedure may save them among the zeros, so the procedure that starts the zeros must hold no secret in them. Stack starts with Zero and Deep with ZeroEdge.
+;; At a second stop lldb waits for a command: it gets the registers and goes on, and `once` takes these stops out. The commands suffice for 200 of them. After a late step the run is done again.
+export hold run: Text parts: Text program: Text work: Text heap: Text -> Text [
+  registers := "sp x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 v8 v9 v10 v11 v12 v13 v14 v15".
+  lines := #( "settings set script-lang none", "settings set interpreter.prompt-on-quit false", "settings set stop-disassembly-display never",
+    "breakpoint set -H -K false -G true -r \"Look_[0-9a-f]*\\.Stop$\" -C \"register read pc\"",
+    (cat parts: #( "breakpoint set -H -K false -G true -r \"Scrub_[0-9a-f]*\\.Zero(Edge)?$\" -C \"register read ", registers, "\" -C \"memory read --force --format x --size 8 --count 1 ", heap, "\"" )),
+    (cat parts: #( "process launch -o ", work, "/", run, ".out -e ", work, "/", run, ".err -- ", run, " ", parts )) ).
+  i := 0. [ i < 200 ] whileTrue: [ lines := (lines push: (cat parts: #( "register read pc ", registers ))) push: "process continue". i := i + 1. ].
+  x := write path: (cat parts: #( work, "/held", run, ".lldb" )) content: ((lines join: "\n") append: "\nprocess status\nquit\n").
+  i := 0.
+  [ i < 20 ] whileTrue: [
+    ;; It ends with 1, because the first command that is left over finds no program any more.
+    said := lldb work: work run: (cat parts: #( "held", run )) program: program.
+    text := read path: (cat parts: #( work, "/held", run, ".said" )).
+    how := ended text: text. ((how = "") | (how = "again")) ifFalse: [ ret how ].
+    (how = "") ifTrue: [
+      clean := once text: text. (clean = "") ifTrue: [ ret "a second stop does not have the registers of the first" ].
+      x := write path: (cat parts: #( work, "/held", run, ".once" )) content: clean.
+      ret "noted". ].
+    i := i + 1. ].
+  ret "lldb stopped beside its breakpoints in 20 runs".
+].
+
+;; The registers of a stop as one text, or, at the marker, its place.
+noted of: Text marker: bool -> Text [
+  marker ifTrue: [ ("pc = (0x[0-9a-f]+)"#regex find: of) ifSome: [ :m | ret ((m groups) at: 1) ] ifNone: [ ret "" ]. ].
+  all := registersOf stop: of. ((all count) = 18) ifFalse: [ ret "" ].
+  ret cat parts: #( (top text: of), " ", (all join: " ") ).
+].
+
+;; What lldb said without the second stops. Each must have the registers of the stop before it, or its place if that was at the marker: else "".
+once text: Text -> Text [
+  out := List empty: Text. last := "". marker := false.
+  (text splitOn: "\n(lldb) register read pc sp ") forEach: [ :s | rest := s.
+    ((out count) > 0) ifTrue: [
+      (s contains: "error: Command requires a process") ifTrue: [ ret out join: "\n" ].
+      parts := s splitOn: "\n(lldb) process continue\n". ((parts count) = 2) ifFalse: [ ret "" ].
+      now := noted of: (parts at: 0) marker: marker. ((now = "") | ((now = last) not)) ifTrue: [ ret "" ].
+      rest := parts at: 1. ].
+    ;; The last stop in this piece, if there is one.
+    stops := rest splitOn: "register read ".
+    ((stops count) > 1) ifTrue: [ stop := stops at: ((stops count) - 1). marker := stop startsWith: "pc\n".
+      last := noted of: stop marker: marker. ].
+    out := out push: rest. ].
+  ret out join: "\n".
+].
+
+;; What lldb noted between two stops at the marker, without what procedures deeper down zeroed, which the outermost zeros cover. Those have the highest sp.
+outermost between: Text -> List[Text] [
+  high := 0 as: i64. out := List empty: Text.
+  (between splitOn: "register read sp ") forEach: [ :s |
+    at := hex of: (top text: s).
+    (at > high) ifTrue: [ high := at. out := List empty: Text ].
+    ((at = high) & (at > 0)) ifTrue: [ out := out push: s ]. ].
+  ret out.
+].
+
+;; Compares what the runs noted. A register that is not the same in all runs is a finding, unless it holds an address on the heap or on the stack, which starts 16 bytes higher or lower in some runs.
+export held work: Text runs: i32 -> Text [
+  all := List empty: List[Text]. r := 0.
+  [ r < runs ] whileTrue: [ all := all push: ((read path: (cat parts: #( work, "/held", (Text from: r), ".once" ))) splitOn: "register read pc\n"). r := r + 1. ].
+  at := 2. zeros := 0. wrong := 0. report := List empty: Text.
+  ((read path: (cat parts: #( work, "/names" ))) lines) forEach: [ :l |
+    word := l splitOn: "|". alone := l contains: "|nothing|".
+    sets := List empty: List[Text]. r := 0.
+    [ r < runs ] whileTrue: [ noted := (all at: r) at: at. alone ifTrue: [ noted := "" ]. sets := sets push: (outermost between: noted). r := r + 1. ].
+    names := "". k := 0.
+    [ k < ((sets at: 0) count) ] whileTrue: [
+      zeros := zeros + 1. base := registersOf stop: ((sets at: 0) at: k). j := 0.
+      [ j < (base count) ] whileTrue: [
+        value := hex of: (((base at: j) splitOn: " ") at: 2). far := value - (head stop: ((sets at: 0) at: k)). deep := value - (hex of: (top text: ((sets at: 0) at: k))).
+        same := true. near := (far < 1073741824) & (far > ((0 as: i64) - 1073741824)). framed := (deep < 8388608) & (deep > ((0 as: i64) - 8388608)). r := 1.
+        [ r < runs ] whileTrue: [
+          (((sets at: r) count) = ((sets at: 0) count)) ifFalse: [ ret (cat parts: #( (word at: 1), ": not as many zeros in another run" )) ].
+          now := (registersOf stop: ((sets at: r) at: k)) at: j. (now = (base at: j)) ifFalse: [ same := false ].
+          is := hex of: ((now splitOn: " ") at: 2). ((is - (head stop: ((sets at: r) at: k))) = far) ifFalse: [ near := false ].
+          ((is - (hex of: (top text: ((sets at: r) at: k)))) = deep) ifFalse: [ framed := false ].
+          r := r + 1. ].
+        name := ((base at: j) splitOn: " ") at: 0.
+        (same | near | framed | (names contains: (cat parts: #( name, " " )))) ifFalse: [ names := cat parts: #( names, name, " " ) ].
+        j := j + 1. ].
+      k := k + 1. ].
+    (names = "") ifFalse: [ wrong := wrong + 1. report := report push: (cat parts: #( "FOUND ", (word at: 0), "|", (word at: 1), "|", names, "|hold a secret while the stack is zeroed" )). ].
+    at := at + 2. alone ifTrue: [ at := at - 1 ]. ].
+  x := write path: (cat parts: #( work, "/report" )) content: (cat parts: #( (report join: "\n"), "\nstack: ", (Text from: zeros), " times the start of zeros, ", (Text from: wrong), " findings with a secret in a register then\n" )).
+  (wrong = 0) ifTrue: [ ret "good" ].
+  ret "findings".
+].
+
+;; ---- the paint ----------------------------------------------------------
+
+;; How many bytes differ between the first two runs, of the count bytes that lie directly below the caller at a stop. With places, the first few of them, in bytes below it.
+painted work: Text end: i32 count: i32 -> List[i32] [
+  o := exec program: "cmp"#path args: #( "-l", (cat parts: #( "--ignore-initial=", (Text from: (end - count)) )), (cat parts: #( "--bytes=", (Text from: count) )),
+    (cat parts: #( work, "/0.copy" )), (cat parts: #( work, "/1.copy" )) ) stdoutLimit: 16MiB checkExit: false.
+  out := List empty: i32.
+  ((o stdout) lines) forEach: [ :l | out := out push: (count - (number of: (((l trimmed) splitOn: " ") at: 0))) + 1 ].
+  ret out.
+].
+
+;; The places from 1 to count that a falling list leaves out.
+missing from: List[i32] count: i32 -> List[i32] [
+  out := List empty: i32. next := count.
+  from forEach: [ :p | [ next > p ] whileTrue: [ out := out push: next. next := next - 1. ]. next := p - 1. ].
+  [ next > 0 ] whileTrue: [ out := out push: next. next := next - 1. ].
+  ret out.
+].
+
+;; The two runs of src/Gaps.ob differ in the paint only: a byte that differs was not written. After Stack and Deep no byte may differ that they promise to zero. After "paint", where
+;; nothing is called, every byte should. The painting frames leave a few words of their own among it, so each byte has to differ at one of the two places that Gaps.Do calls from.
+export gaps work: Text size: i32 -> Text [
+  names := ((read path: (cat parts: #( work, "/names" ))) lines). report := List empty: Text. wrong := 0. i := 0. holes := List empty: List[i32].
+  one := read path: (cat parts: #( work, "/0.said" )). high := hex of: (top text: one).
+  ((hex of: (top text: (read path: (cat parts: #( work, "/1.said" ))))) = high) ifFalse: [ ret "the stack lies elsewhere in another run" ].
+  stops := stopsOf said: one before: false.
+  [ i < (names count) ] whileTrue: [
+    name := ((names at: i) splitOn: "|") at: 1. depth := 86016. (name = "Scrub.Stack") ifTrue: [ depth := 10240 ].
+    above := 0. ((high - (hex of: (top text: ("sp" append: (((stops at: i) splitOn: "\n      sp") at: 1))))) tryAs: i32) ifOk: [ :n | above := n ] ifFail: [ :e | ret "the caller lies outside the copy" ].
+    ((above + depth) < size) ifFalse: [ ret "the copy is not deep enough" ].
+    left := painted work: work end: (((i + 1) * size) - above) count: depth. bad := left.
+    (name = "paint") ifTrue: [
+      mine := missing from: left count: depth. holes := holes push: mine. bad := List empty: i32.
+      ((mine count) > 2000) ifTrue: [ bad := mine ].
+      (((holes count) > 2) & ((bad count) = 0)) ifTrue: [ other := holes at: ((holes count) - 3). mine forEach: [ :p | (other includes: p) ifTrue: [ bad := bad push: p ]. ]. ]. ].
+    known := ((bad collect: [ :p | Text from: p ]) join: " ") = "20 19 18 17".
+    known ifTrue: [ report := report push: (cat parts: #( "known ", name, "|the 4 bytes that src/Crypto/Internal/Scrub.ob names, 17 to 20 below the caller" )). bad := List empty: i32. ].
+    (((bad count) = 0) & (known not)) ifTrue: [ report := report push: (cat parts: #( "good ", name, "|", (Text from: depth), " bytes" )) ] ifFalse: [
+      known ifFalse: [ wrong := wrong + 1. where := List empty: Text. bad forEach: [ :p | ((where count) < 12) ifTrue: [ where := where push: (Text from: p) ]. ].
+      report := report push: (cat parts: #( "FOUND ", (Text from: i), "|", name, "|", (Text from: (bad count)), " of ", (Text from: depth), " bytes|", (where join: " ") )). ]. ].
+    i := i + 1. ].
+  ((holes count) = 4) ifFalse: [ ret "not all callers were looked at" ].
+  x := write path: (cat parts: #( work, "/report" )) content: (cat parts: #( (report join: "\n"), "\nstack: ", (Text from: (names count)), " stops, ", (Text from: wrong), " findings\n" )).
+  (wrong = 0) ifTrue: [ ret "good" ].
+  ret "findings".
+].
+
+;; Plant the fault with this name from bar into the library in the folder. "" if its old text was there exactly once, else what is wrong.
+export plant bar: Text id: Text library: Text -> Text [
+  (Json decodeStrict: (read path: bar) as: Bar maxBytes: 16MiB maxDepth: 32 maxEntries: 100000 maxNodes: 1000000) ifOk: [ :b |
+    (b faults) forEach: [ :f | ((f id) = id) ifTrue: [
+      file := cat parts: #( library, "/", (f file) ). source := read path: file.
+      (source replaceOnce: (f old) with: (f new)) ifOk: [ :t | x := write path: file content: t. ret "" ] ifFail: [ :e | ret (e message) ]. ]. ]. ] ifFail: [ :e | ret (e message) ].
+  ret "no such fault".
+].

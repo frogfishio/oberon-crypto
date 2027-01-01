@@ -1,0 +1,35 @@
+MODULE Main;
+(* The limit of SecretBox, 256 GiB, with an array that is really so long. Every call refuses before it reads a byte, and the array is never written, so the
+   system gives addresses and no memory. If it refuses these, too, there is nothing to look at: the test says so and succeeds. *)
+IMPORT Bytes, Host, C := Crypto.Core.SecretBox;
+CONST Max = 274877906944 - 64; Over = 40;
+TYPE Huge = POINTER TO RECORD byte: ARRAY 274877906921 OF BYTE END;
+
+PROCEDURE Refusals;
+VAR p: Huge; k: C.Key; secret: ARRAY C.KeySize OF BYTE; none: ARRAY 1 OF BYTE; out, old: ARRAY 100 OF BYTE; part: Bytes.Range; i: INTEGER;
+BEGIN
+  ASSERT((C.MaxText = Max) & (C.Overhead = Over));
+  secret[0] := 1; ASSERT(C.LoadKey(k, secret) = C.Ok);
+  FOR i := 0 TO LEN(out) - 1 DO out[i] := i; old[i] := i END;
+  NEW(p);
+  IF p = NIL THEN Host.Write(BYTES("The system does not give 256 GiB of addresses: the limit was not looked at."::bytes))
+  ELSE
+    ASSERT(LEN(p.byte) = Max + Over + 1);
+    part.start := 0; part.count := Max; ASSERT(C.SealRange(k, p.byte, part, none, out) = C.NoSpace);   (* fault huge-seal-early *)
+    part.count := Max + 1; ASSERT(C.SealRange(k, p.byte, part, none, out) = C.TooLarge);   (* fault huge-seal *)
+    part.start := Over; ASSERT(C.SealRange(k, p.byte, part, none, out) = C.TooLarge);
+    ASSERT(C.Seal(k, p.byte, none, out) = C.TooLarge);
+    part.start := 0; part.count := Max + Over; ASSERT(C.OpenRange(k, p.byte, part, none, out) = C.NoSpace);
+    part.count := Max + Over + 1; ASSERT(C.OpenRange(k, p.byte, part, none, out) = C.TooLarge);   (* fault huge-open *)
+    ASSERT(C.Open(k, p.byte, none, out) = C.TooLarge);
+    ASSERT(Bytes.Equal(out, old));
+    FREE(p)
+  END
+END Refusals;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Refusals;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,104 @@
+(* Procedures that only hand a call on, and that no other test program calls. tests/called.sh finds them. *)
+MODULE Main;
+IMPORT Bytes, HMAC256 := Crypto.HMAC256, HMAC384 := Crypto.HMAC384, HMAC512 := Crypto.HMAC512, B := Crypto.SecretBox, Box := Crypto.PasswordBox,
+  W := Crypto.Core.Wipe, E := Crypto.Core.Equal, Ed := Crypto.Ed25519;
+
+TYPE Pieces = RECORD (Ed.Source) data: ARRAY 100 OF BYTE; count, pass, wrong: INTEGER END;
+
+PROCEDURE Try256;
+VAR k: HMAC256.Key; s: HMAC256.State; whole, tag: HMAC256.Tag; short: ARRAY 10 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(HMAC256.LoadKeyText(k, "a key of 24 bytes, enough") = HMAC256.Ok); ASSERT(HMAC256.SignText(k, "hello", whole) = HMAC256.Ok);
+  ASSERT(HMAC256.Verify(k, "hello"::bytes, whole)); ASSERT(~HMAC256.Verify(k, "hallo"::bytes, whole)); ASSERT(~HMAC256.Verify(k, "hello"::bytes, short));
+  ASSERT(HMAC256.Update(s, "hello"::bytes) = HMAC256.Closed); ASSERT(~HMAC256.FinishVerify(s, whole));
+  ASSERT((HMAC256.Open(s, k) = HMAC256.Ok) & (HMAC256.Update(s, "hel"::bytes) = HMAC256.Ok) & (HMAC256.Update(s, "lo"::bytes) = HMAC256.Ok));
+  ASSERT(HMAC256.FinishVerify(s, whole)); ASSERT(HMAC256.Update(s, "x"::bytes) = HMAC256.Closed);   (* a tag in pieces *)
+  FOR i := 0 TO LEN(whole) - 1 DO
+    tag := whole; tag[i] := 255 - tag[i]; ASSERT(~HMAC256.Verify(k, "hello"::bytes, tag));
+    ASSERT((HMAC256.Open(s, k) = HMAC256.Ok) & (HMAC256.Update(s, "hello"::bytes) = HMAC256.Ok)); ASSERT(~HMAC256.FinishVerify(s, tag))   (* a wrong tag *)
+  END;
+  FOR i := 0 TO 9 DO short[i] := whole[i] END;
+  ASSERT((HMAC256.Open(s, k) = HMAC256.Ok) & (HMAC256.Update(s, "hello"::bytes) = HMAC256.Ok)); ASSERT(~HMAC256.FinishVerify(s, short))
+END Try256;
+
+PROCEDURE Try384;
+VAR k: HMAC384.Key; s: HMAC384.State; whole, tag: HMAC384.Tag; short: ARRAY 10 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(HMAC384.LoadKeyText(k, "a key of 24 bytes, enough") = HMAC384.Ok); ASSERT(HMAC384.SignText(k, "hello", whole) = HMAC384.Ok);
+  ASSERT(HMAC384.Verify(k, "hello"::bytes, whole)); ASSERT(~HMAC384.Verify(k, "hallo"::bytes, whole)); ASSERT(~HMAC384.Verify(k, "hello"::bytes, short));
+  ASSERT(HMAC384.Update(s, "hello"::bytes) = HMAC384.Closed); ASSERT(~HMAC384.FinishVerify(s, whole));
+  ASSERT((HMAC384.Open(s, k) = HMAC384.Ok) & (HMAC384.Update(s, "hel"::bytes) = HMAC384.Ok) & (HMAC384.Update(s, "lo"::bytes) = HMAC384.Ok));
+  ASSERT(HMAC384.FinishVerify(s, whole)); ASSERT(HMAC384.Update(s, "x"::bytes) = HMAC384.Closed);   (* a tag in pieces *)
+  FOR i := 0 TO LEN(whole) - 1 DO
+    tag := whole; tag[i] := 255 - tag[i]; ASSERT(~HMAC384.Verify(k, "hello"::bytes, tag));
+    ASSERT((HMAC384.Open(s, k) = HMAC384.Ok) & (HMAC384.Update(s, "hello"::bytes) = HMAC384.Ok)); ASSERT(~HMAC384.FinishVerify(s, tag))   (* a wrong tag *)
+  END;
+  FOR i := 0 TO 9 DO short[i] := whole[i] END;
+  ASSERT((HMAC384.Open(s, k) = HMAC384.Ok) & (HMAC384.Update(s, "hello"::bytes) = HMAC384.Ok)); ASSERT(~HMAC384.FinishVerify(s, short))
+END Try384;
+
+PROCEDURE Try512;
+VAR k: HMAC512.Key; s: HMAC512.State; whole, tag: HMAC512.Tag; short: ARRAY 10 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(HMAC512.LoadKeyText(k, "a key of 24 bytes, enough") = HMAC512.Ok); ASSERT(HMAC512.SignText(k, "hello", whole) = HMAC512.Ok);
+  ASSERT(HMAC512.Verify(k, "hello"::bytes, whole)); ASSERT(~HMAC512.Verify(k, "hallo"::bytes, whole)); ASSERT(~HMAC512.Verify(k, "hello"::bytes, short));
+  ASSERT(HMAC512.Update(s, "hello"::bytes) = HMAC512.Closed); ASSERT(~HMAC512.FinishVerify(s, whole));
+  ASSERT((HMAC512.Open(s, k) = HMAC512.Ok) & (HMAC512.Update(s, "hel"::bytes) = HMAC512.Ok) & (HMAC512.Update(s, "lo"::bytes) = HMAC512.Ok));
+  ASSERT(HMAC512.FinishVerify(s, whole)); ASSERT(HMAC512.Update(s, "x"::bytes) = HMAC512.Closed);   (* a tag in pieces *)
+  FOR i := 0 TO LEN(whole) - 1 DO
+    tag := whole; tag[i] := 255 - tag[i]; ASSERT(~HMAC512.Verify(k, "hello"::bytes, tag));
+    ASSERT((HMAC512.Open(s, k) = HMAC512.Ok) & (HMAC512.Update(s, "hello"::bytes) = HMAC512.Ok)); ASSERT(~HMAC512.FinishVerify(s, tag))   (* a wrong tag *)
+  END;
+  FOR i := 0 TO 9 DO short[i] := whole[i] END;
+  ASSERT((HMAC512.Open(s, k) = HMAC512.Ok) & (HMAC512.Update(s, "hello"::bytes) = HMAC512.Ok)); ASSERT(~HMAC512.FinishVerify(s, short))
+END Try512;
+
+PROCEDURE Equals;
+VAR a, b: ARRAY 33 OF BYTE; i, bit, mask: INTEGER;
+BEGIN
+  FOR i := 0 TO 32 DO a[i] := (i*37 + 11) MOD 256 END; b := a; ASSERT(E.Same(a, b)); ASSERT(E.Same(""::bytes, ""::bytes));
+  FOR i := 0 TO 32 DO mask := 1; FOR bit := 0 TO 7 DO b[i] := ORD(BITS(a[i]) / BITS(mask)); ASSERT(~E.Same(a, b)); mask := 2*mask END; b[i] := a[i] END;   (* one bit is another one *)
+  ASSERT(~E.Same("ab"::bytes, "abc"::bytes)); ASSERT(~E.Same("abc"::bytes, "ab"::bytes)); ASSERT(~E.Same(a, ""::bytes))
+END Equals;
+
+PROCEDURE Texts;
+VAR k, other: B.Key; secret: ARRAY 32 OF BYTE; sealed: BYTES; text: STRING;
+BEGIN
+  secret[3] := 9; ASSERT(B.LoadKey(k, secret) = B.Ok); secret[3] := 8; ASSERT(B.LoadKey(other, secret) = B.Ok);
+  ASSERT(B.SealText(k, "Meet at noon.", sealed) = B.Ok); ASSERT((B.OpenText(k, sealed, text) = B.Ok) & (text = "Meet at noon."));   (* a text without associated data *)
+  ASSERT((B.OpenText(other, sealed, text) = B.NotAuthentic) & (text = "Meet at noon."));
+  ASSERT(B.SealTextWith(k, "Meet at one.", "to: ann", sealed) = B.Ok); ASSERT(B.OpenText(k, sealed, text) = B.NotAuthentic)
+END Texts;
+
+PROCEDURE Costs;
+VAR cost: Box.Cost;
+BEGIN Box.Defaults(cost); ASSERT((cost.memory = 65536) & (cost.passes = 3) & (cost.lanes = 4)) END Costs;   (* the cost of a box *)
+
+PROCEDURE Wipes;
+VAR data: ARRAY 77 OF BYTE; i: INTEGER;
+BEGIN FOR i := 0 TO 76 DO data[i] := 170 END; W.Array(data); FOR i := 0 TO 76 DO ASSERT(data[i] = 0) END END Wipes;   (* an array that is wiped *)
+
+PROCEDURE Read(VAR source: Ed.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR n, i: INTEGER;
+BEGIN
+  IF at = 0 THEN INC(source(Pieces).pass) END;
+  n := source(Pieces).count - at; IF n > 30 THEN n := 30 END; FOR i := 0 TO n - 1 DO block[i] := source(Pieces).data[at + i] END;
+  IF (n > 0) & (source(Pieces).pass = source(Pieces).wrong) THEN block[0] := 255 - block[0] END;
+  part.start := 0; part.count := n; INC(at, n)
+END Read;
+
+(* A message in pieces has the signature of the whole one. *)
+PROCEDURE Pieced;
+VAR key, none: Ed.PrivateKey; public: Ed.PublicKey; seed: ARRAY 32 OF BYTE; s: Pieces; whole, pieced, old: BYTES; i: INTEGER;
+BEGIN
+  seed[0] := 5; s.count := 100; FOR i := 0 TO 99 DO s.data[i] := i END;
+  ASSERT((Ed.ImportPrivate(seed, key) = Ed.Ok) & (Ed.PublicOf(key, public) = Ed.Ok) & (Ed.Sign(key, s.data, whole) = Ed.Ok));
+  ASSERT((Ed.SignSource(key, Read, s, pieced) = Ed.Ok) & (pieced = whole)); ASSERT(Ed.VerifySource(public, Read, s, whole) = Ed.Ok);   (* a message in pieces *)
+  old := pieced; s.pass := 0; s.wrong := 2; ASSERT((Ed.SignSource(key, Read, s, pieced) = Ed.Changed) & (pieced = old)); ASSERT(Ed.SignSource(none, Read, s, pieced) = Ed.InvalidKey);
+  s.pass := 0; s.wrong := 1; ASSERT(Ed.VerifySource(public, Read, s, whole) = Ed.NotAuthentic);
+  s.wrong := 0; ASSERT(Ed.VerifySource(public, Read, s, whole + whole) = Ed.NotAuthentic); old := BYTES("x"::bytes); ASSERT(Ed.VerifySource(public, Read, s, old) = Ed.NotAuthentic)
+END Pieced;
+
+PROCEDURE main(): INTEGER;
+BEGIN Try256; Try384; Try512; Equals; Texts; Costs; Wipes; Pieced; RETURN 0 END main;
+END Main.

@@ -2,14 +2,14 @@ MODULE Public.Lattice;
 (* ML-KEM-768 and X25519MLKEM768. *)
 IMPORT L := Look, Bytes, M := Bytes.Managed, K := Crypto.MLKEM768, C := Crypto.Core.MLKEM768, H := Crypto.X25519MLKEM768, D := Crypto.Core.X25519MLKEM768;
 
-VAR
+VAR stop: PROCEDURE;
   key, fresh, other: K.PrivateKey; public, made: K.PublicKey; secret, shared: K.Secret; seed: ARRAY K.SeedSize OF BYTE; expanded, damaged, room: ARRAY K.ExpandedSize OF BYTE;
   sent, wrong, new: ARRAY K.CiphertextSize OF BYTE; hk, hf: H.PrivateKey; hp, hn: H.PublicKey; hs, ht: H.Secret; reply, bent, answer: ARRAY H.CiphertextSize OF BYTE;
-  part: Bytes.Range; file, foreign, letter, strange, out: BYTES; status, taken: INTEGER;
+  part: Bytes.Range; file, foreign, letter, strange, out: BYTES; status: INTEGER;
 
 PROCEDURE Prepare*;
 VAR i: INTEGER;
-BEGIN
+BEGIN stop := L.stop;
   FOR i := 0 TO LEN(seed) - 1 DO seed[i] := L.data[i] END;
   ASSERT((C.ImportPrivate(seed, key) = K.Ok) & (C.PublicOf(key, public) = K.Ok) & (C.Encapsulate(public, secret, sent) = K.Ok) & (C.ExportExpanded(key, expanded) = K.Ok));
   ASSERT((D.Generate(hk) = H.Ok) & (D.PublicOf(hk, hp) = H.Ok) & (D.Encapsulate(hp, hs, reply) = H.Ok));
@@ -22,7 +22,7 @@ PROCEDURE Do*;
 BEGIN
   IF L.At("Crypto.MLKEM768.Generate") THEN status := K.Generate(fresh)
   ELSIF L.At("Crypto.MLKEM768.PublicOf") THEN status := K.PublicOf(key, made)
-  ELSIF L.Makes("Crypto.MLKEM768.Encapsulate") THEN status := K.Encapsulate(public, shared, out)
+  ELSIF L.At("Crypto.MLKEM768.Encapsulate") THEN status := K.Encapsulate(public, shared, out)
   ELSIF L.At("Crypto.MLKEM768.Decapsulate") THEN status := K.Decapsulate(key, file, shared)
   ELSIF L.At("Crypto.MLKEM768.Decapsulate, damaged") THEN status := K.Decapsulate(key, foreign, shared)
   ELSIF L.Plain("Crypto.MLKEM768.Wipe") THEN K.Wipe(fresh)
@@ -45,7 +45,7 @@ BEGIN
   ELSIF L.At("Crypto.Core.MLKEM768.ExportExpanded") THEN status := C.ExportExpanded(key, room)
   ELSIF L.At("Crypto.X25519MLKEM768.Generate") THEN status := H.Generate(hf)
   ELSIF L.At("Crypto.X25519MLKEM768.PublicOf") THEN status := H.PublicOf(hk, hn)
-  ELSIF L.Makes("Crypto.X25519MLKEM768.Encapsulate") THEN status := H.Encapsulate(hp, ht, out)
+  ELSIF L.At("Crypto.X25519MLKEM768.Encapsulate") THEN status := H.Encapsulate(hp, ht, out)
   ELSIF L.At("Crypto.X25519MLKEM768.Decapsulate") THEN status := H.Decapsulate(hk, letter, ht)
   ELSIF L.At("Crypto.X25519MLKEM768.Decapsulate, damaged") THEN status := H.Decapsulate(hk, strange, ht)
   ELSIF L.Plain("Crypto.X25519MLKEM768.Wipe") THEN H.Wipe(hf)
@@ -57,7 +57,7 @@ BEGIN
   ELSIF L.At("Crypto.Core.X25519MLKEM768.Decapsulate, damaged") THEN status := D.Decapsulate(hk, bent, ht)
   ELSIF L.Plain("Crypto.Core.X25519MLKEM768.Wipe") THEN D.Wipe(hf)
   END;
-  taken := L.Move(L.to, L.low, L.All);
+  stop; L.Said(status);
   IF LEN(out) > 0 THEN part.start := 0; part.count := LEN(out); ASSERT(M.CopyFrom(out, part, room, 0)); L.Public(room, part.count) END;
   (* The ciphertext that was given in is public, and the outer call copies it. For a damaged one the library makes another ciphertext of its own,
      which is secret: it is not named here, so it counts when it is left behind. *)

@@ -58,7 +58,7 @@ BEGIN
   ASSERT(SHA1.UpdateBytes(s, empty) = SHA1.Closed); ASSERT(SHA1.UpdateBytes(s, bytes) = SHA1.Closed);
   ASSERT(SHA1.Finish(s, a) = SHA1.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA1.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA1.MaxBytes - 1500); before := s;
+  SHA1.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213692451); before := s;
   ASSERT(SHA1.UpdateBytes(s, bytes) = SHA1.TooLarge); ASSERT(SHA1.UpdateText(s, text) = SHA1.TooLarge);
   ASSERT(SHA1.Finish(s, a) = SHA1.Ok); ASSERT(SHA1.Finish(before, b) = SHA1.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -95,7 +95,7 @@ BEGIN
   ASSERT(SHA224.UpdateBytes(s, empty) = SHA224.Closed); ASSERT(SHA224.UpdateBytes(s, bytes) = SHA224.Closed);
   ASSERT(SHA224.Finish(s, a) = SHA224.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA224.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA224.MaxBytes - 1500); before := s;
+  SHA224.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213692451); before := s;
   ASSERT(SHA224.UpdateBytes(s, bytes) = SHA224.TooLarge); ASSERT(SHA224.UpdateText(s, text) = SHA224.TooLarge);
   ASSERT(SHA224.Finish(s, a) = SHA224.Ok); ASSERT(SHA224.Finish(before, b) = SHA224.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -132,7 +132,7 @@ BEGIN
   ASSERT(SHA256.UpdateBytes(s, empty) = SHA256.Closed); ASSERT(SHA256.UpdateBytes(s, bytes) = SHA256.Closed);
   ASSERT(SHA256.Finish(s, a) = SHA256.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA256.MaxBytes - 1500); before := s;
+  SHA256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213692451); before := s;
   ASSERT(SHA256.UpdateBytes(s, bytes) = SHA256.TooLarge); ASSERT(SHA256.UpdateText(s, text) = SHA256.TooLarge);
   ASSERT(SHA256.Finish(s, a) = SHA256.Ok); ASSERT(SHA256.Finish(before, b) = SHA256.Ok);
   ASSERT(Bytes.Equal(a, b))   (* fault partial-text *)
@@ -169,7 +169,7 @@ BEGIN
   ASSERT(SHA384.UpdateBytes(s, empty) = SHA384.Closed); ASSERT(SHA384.UpdateBytes(s, bytes) = SHA384.Closed);
   ASSERT(SHA384.Finish(s, a) = SHA384.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA384.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA384.MaxBytes - 1500); before := s;
+  SHA384.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(SHA384.UpdateBytes(s, bytes) = SHA384.TooLarge); ASSERT(SHA384.UpdateText(s, text) = SHA384.TooLarge);
   ASSERT(SHA384.Finish(s, a) = SHA384.Ok); ASSERT(SHA384.Finish(before, b) = SHA384.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -206,7 +206,7 @@ BEGIN
   ASSERT(SHA512.UpdateBytes(s, empty) = SHA512.Closed); ASSERT(SHA512.UpdateBytes(s, bytes) = SHA512.Closed);
   ASSERT(SHA512.Finish(s, a) = SHA512.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA512.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA512.MaxBytes - 1500); before := s;
+  SHA512.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(SHA512.UpdateBytes(s, bytes) = SHA512.TooLarge); ASSERT(SHA512.UpdateText(s, text) = SHA512.TooLarge);
   ASSERT(SHA512.Finish(s, a) = SHA512.Ok); ASSERT(SHA512.Finish(before, b) = SHA512.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -243,7 +243,7 @@ BEGIN
   ASSERT(SHA512x256.UpdateBytes(s, empty) = SHA512x256.Closed); ASSERT(SHA512x256.UpdateBytes(s, bytes) = SHA512x256.Closed);
   ASSERT(SHA512x256.Finish(s, a) = SHA512x256.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA512x256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA512x256.MaxBytes - 1500); before := s;
+  SHA512x256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(SHA512x256.UpdateBytes(s, bytes) = SHA512x256.TooLarge); ASSERT(SHA512x256.UpdateText(s, text) = SHA512x256.TooLarge);
   ASSERT(SHA512x256.Finish(s, a) = SHA512x256.Ok); ASSERT(SHA512x256.Finish(before, b) = SHA512x256.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -280,7 +280,7 @@ BEGIN
   ASSERT(SHA3x256.UpdateBytes(s, empty) = SHA3x256.Closed); ASSERT(SHA3x256.UpdateBytes(s, bytes) = SHA3x256.Closed);
   ASSERT(SHA3x256.Finish(s, a) = SHA3x256.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA3x256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA3x256.MaxBytes - 1500); before := s;
+  SHA3x256.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(SHA3x256.UpdateBytes(s, bytes) = SHA3x256.TooLarge); ASSERT(SHA3x256.UpdateText(s, text) = SHA3x256.TooLarge);
   ASSERT(SHA3x256.Finish(s, a) = SHA3x256.Ok); ASSERT(SHA3x256.Finish(before, b) = SHA3x256.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -317,7 +317,7 @@ BEGIN
   ASSERT(SHA3x512.UpdateBytes(s, empty) = SHA3x512.Closed); ASSERT(SHA3x512.UpdateBytes(s, bytes) = SHA3x512.Closed);
   ASSERT(SHA3x512.Finish(s, a) = SHA3x512.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  SHA3x512.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), SHA3x512.MaxBytes - 1500); before := s;
+  SHA3x512.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(SHA3x512.UpdateBytes(s, bytes) = SHA3x512.TooLarge); ASSERT(SHA3x512.UpdateText(s, text) = SHA3x512.TooLarge);
   ASSERT(SHA3x512.Finish(s, a) = SHA3x512.Ok); ASSERT(SHA3x512.Finish(before, b) = SHA3x512.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -354,7 +354,7 @@ BEGIN
   ASSERT(BLAKE2b.UpdateBytes(s, empty) = BLAKE2b.Closed); ASSERT(BLAKE2b.UpdateBytes(s, bytes) = BLAKE2b.Closed);
   ASSERT(BLAKE2b.Finish(s, a) = BLAKE2b.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  BLAKE2b.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), BLAKE2b.MaxBytes - 1500); before := s;
+  BLAKE2b.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(BLAKE2b.UpdateBytes(s, bytes) = BLAKE2b.TooLarge); ASSERT(BLAKE2b.UpdateText(s, text) = BLAKE2b.TooLarge);
   ASSERT(BLAKE2b.Finish(s, a) = BLAKE2b.Ok); ASSERT(BLAKE2b.Finish(before, b) = BLAKE2b.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -391,7 +391,7 @@ BEGIN
   ASSERT(BLAKE2s.UpdateBytes(s, empty) = BLAKE2s.Closed); ASSERT(BLAKE2s.UpdateBytes(s, bytes) = BLAKE2s.Closed);
   ASSERT(BLAKE2s.Finish(s, a) = BLAKE2s.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  BLAKE2s.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), BLAKE2s.MaxBytes - 1500); before := s;
+  BLAKE2s.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(BLAKE2s.UpdateBytes(s, bytes) = BLAKE2s.TooLarge); ASSERT(BLAKE2s.UpdateText(s, text) = BLAKE2s.TooLarge);
   ASSERT(BLAKE2s.Finish(s, a) = BLAKE2s.Ok); ASSERT(BLAKE2s.Finish(before, b) = BLAKE2s.Ok);
   ASSERT(Bytes.Equal(a, b))
@@ -428,7 +428,7 @@ BEGIN
   ASSERT(BLAKE3.UpdateBytes(s, empty) = BLAKE3.Closed); ASSERT(BLAKE3.UpdateBytes(s, bytes) = BLAKE3.Closed);
   ASSERT(BLAKE3.Finish(s, a) = BLAKE3.Closed);
   (* Refused after the first block fitted: the state must not keep that block. *)
-  BLAKE3.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), BLAKE3.MaxBytes - 1500); before := s;
+  BLAKE3.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
   ASSERT(BLAKE3.UpdateBytes(s, bytes) = BLAKE3.TooLarge); ASSERT(BLAKE3.UpdateText(s, text) = BLAKE3.TooLarge);
   ASSERT(BLAKE3.Finish(s, a) = BLAKE3.Ok); ASSERT(BLAKE3.Finish(before, b) = BLAKE3.Ok);
   ASSERT(Bytes.Equal(a, b));   (* fault partial-bytes *)
@@ -439,12 +439,14 @@ END TryBLAKE3;
 PROCEDURE Descriptions;
 VAR i, j: INTEGER;
 BEGIN
-  ASSERT(Crypto.Describe(Crypto.Ok) = "The operation succeeded.");
-  FOR i := -1 TO 12 DO
-    ASSERT(LEN(Crypto.Describe(i)) > 0);
+  (* The wording is not promised. Each status has a sentence of its own, and it is not the one for a number that is no status. *)
+  ASSERT(LEN(Crypto.Describe(-1)) > 0);
+  FOR i := Crypto.Ok TO Crypto.Changed DO
+    ASSERT((LEN(Crypto.Describe(i)) > 0) & (Crypto.Describe(i) # Crypto.Describe(-1)));   (* fault describe-text *)
     FOR j := 0 TO i - 1 DO ASSERT(Crypto.Describe(i) # Crypto.Describe(j)) END
   END;
-  ASSERT(Crypto.Describe(-1) = Crypto.Describe(13))
+  ASSERT(Crypto.Describe(-1) = Crypto.Describe(Crypto.Changed + 1));
+  ASSERT(Crypto.Describe(Crypto.Changed) = "The message changed while it was being signed.")   (* fault describe-last *)
 END Descriptions;
 
 (* Move every character width across the edge of the internal block. *)

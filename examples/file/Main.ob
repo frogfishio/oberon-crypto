@@ -1,22 +1,38 @@
 MODULE Main;
 IMPORT Crypto, Crypto.SealedFile, IO, IO.Console;
 
-PROCEDURE main(): INTEGER;
-VAR key: SealedFile.Key; s: SealedFile.State; file, piece: BYTES; status: INTEGER;
+(* Only after Ok is there something to write out. It may be empty: a chunk comes out when 64 KiB are full. *)
+PROCEDURE Add(VAR s: SealedFile.State; data: BYTES; VAR output: BYTES): INTEGER;
+VAR piece: BYTES; status: INTEGER;
 BEGIN
-  (* piece may be empty: a chunk comes out when 64 KiB are full. *)
+  status := SealedFile.Add(s, data, piece);
+  IF status = SealedFile.Ok THEN output := output + piece END;
+  RETURN status
+END Add;
+
+PROCEDURE Finish(VAR s: SealedFile.State; VAR output: BYTES): INTEGER;
+VAR piece: BYTES; status: INTEGER;
+BEGIN
+  status := SealedFile.Finish(s, piece);
+  IF status = SealedFile.Ok THEN output := output + piece END;
+  RETURN status
+END Finish;
+
+PROCEDURE main(): INTEGER;
+VAR key: SealedFile.Key; s: SealedFile.State; file, text: BYTES; status: INTEGER;
+BEGIN
   status := SealedFile.NewKey(key);
   IF status = SealedFile.Ok THEN status := SealedFile.StartSealing(s, key, file) END;
-  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, BYTES("first line"::bytes), piece); file := file + piece END;
-  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, BYTES("second line"::bytes), piece); file := file + piece END;
-  IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece); file := file + piece END;
+  IF status = SealedFile.Ok THEN status := Add(s, BYTES("first line"::bytes), file) END;
+  IF status = SealedFile.Ok THEN status := Add(s, BYTES("second line"::bytes), file) END;
+  IF status = SealedFile.Ok THEN status := Finish(s, file) END;
 
   (* Read it back the same way. Only the Ok of Finish says that the file is whole. *)
   IF status = SealedFile.Ok THEN status := SealedFile.StartOpening(s, key) END;
-  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, file, piece) END;
-  IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece) END;
+  IF status = SealedFile.Ok THEN status := Add(s, file, text) END;
+  IF status = SealedFile.Ok THEN status := Finish(s, text) END;
   SealedFile.WipeKey(key);
-  IF status = SealedFile.Ok THEN ASSERT(piece = BYTES("first linesecond line"::bytes)) END;
+  ASSERT((status # SealedFile.Ok) OR (text = BYTES("first linesecond line"::bytes)));
   ASSERT(Console.PrintLine("The file, sealed and opened again: " + Crypto.Describe(status)) = IO.Ok);
   RETURN status
 END main;

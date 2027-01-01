@@ -55,7 +55,7 @@ BEGIN
   RETURN text
 END Describe;
 
-(** Compare secrets such as tags and tokens. The time depends on the lengths and never on the content. Use this in place of = or
+(** Compare secrets such as tags and tokens. Every byte is looked at, wherever the first difference is. Use this in place of = or
    Bytes.Equal whenever one side is secret. Arrays of different length are not equal. *)
 PROCEDURE Equal*(a, b: ARRAY OF BYTE): BOOLEAN;
 BEGIN RETURN E.Same(a, b) END Equal;

@@ -1,0 +1,42 @@
+# Each procedure in src that asks another module for random bytes, directly or through others: file and procedure | the calls of a program that reach it |
+# the procedures of src/Main.ob here that refuse it the bytes, and look at the status and the result. tests/draws.sh compares the first column with src.
+# SealTextWith stands for SealText too, and so on. A procedure that asks in two places stands here twice: for two curves, or for the two halves of the hybrid key exchange.
+Crypto/Core/ECDH.ob GenerateWork | ECDH.Generate | PrivateKeys, Drawn
+Crypto/Core/ECDH.ob GenerateWork | ECDH.Generate | PrivateKeys, Drawn
+Crypto/Core/ECDSA.ob GenerateWork | ECDSA.Generate | PrivateKeys, Drawn
+Crypto/Core/Ed25519.ob GenerateWork | Ed25519.Generate | PrivateKeys, Drawn
+Crypto/Core/MLKEM768.ob GenerateWork | MLKEM768.Generate | Encapsulation, Drawn
+Crypto/Core/MLKEM768.ob EncapsulateWork | MLKEM768.Encapsulate, X25519MLKEM768.Encapsulate (second draw) | Encapsulation
+Crypto/Core/Random.ob FillWork | Random.Fill, and all below but Random.Below | TryFill
+Crypto/Core/Random.ob BelowWork | Random.Below | Numbers
+Crypto/Core/SealedFile.ob StartSealingWork | SealedFile.StartSealing | Boxes
+Crypto/Core/SecretBox.ob NewKeyWork | SecretBox.NewKey, SealedFile.NewKey | Boxes, Sealing
+Crypto/Core/SecretBox.ob SealRangeWork | Core.SecretBox.SealRange, Core.SecretBox.Seal | Boxes
+Crypto/Core/X25519.ob GenerateWork | X25519.Generate, X25519MLKEM768.Encapsulate (first draw) | PrivateKeys, Encapsulation, Drawn
+Crypto/Core/X25519MLKEM768.ob GenerateWork | X25519MLKEM768.Generate | Encapsulation, Drawn
+Crypto/Core/X25519MLKEM768.ob EncapsulateWork | X25519MLKEM768.Encapsulate (both draws) | Encapsulation, Drawn
+Crypto/Core/X25519MLKEM768.ob EncapsulateWork | X25519MLKEM768.Encapsulate (both draws) | Encapsulation, Drawn
+Crypto/ECDH.ob Generate | ECDH.Generate | PrivateKeys, Drawn
+Crypto/ECDSA.ob Generate | ECDSA.Generate | PrivateKeys, Drawn
+Crypto/Ed25519.ob Generate | Ed25519.Generate | PrivateKeys, Drawn
+Crypto/Internal/Boxes.ob Begin | SecretBox.SealTextWith, SealBytesWith, PasswordBox.SealTextWith, SealBytesWith, SealKeyWith (second draw) | Boxes, Passwords, Sealing
+Crypto/Internal/CurveKeys.ob Draw | ECDH.Generate, ECDSA.Generate | PrivateKeys, Drawn
+Crypto/Internal/Entropy.ob Fetch | all | TryFill
+Crypto/MLKEM768.ob Encapsulate | MLKEM768.Encapsulate | Encapsulation
+Crypto/MLKEM768.ob Generate | MLKEM768.Generate | Encapsulation, Drawn
+Crypto/Password.ob HashPasswordWithWork | Password.HashPasswordWith, HashPassword | Stored
+Crypto/PasswordBox.ob Prepare | PasswordBox.SealTextWith, SealBytesWith, SealKeyWith (first draw) | Passwords, Sealing
+Crypto/PasswordBox.ob SealBytesWork | PasswordBox.SealBytesWith | Passwords, Sealing
+Crypto/PasswordBox.ob SealKeyWork | PasswordBox.SealKeyWith | Sealing
+Crypto/PasswordBox.ob SealTextWork | PasswordBox.SealTextWith | Passwords, Sealing
+Crypto/Random.ob Fill | Random.Fill | TryFill
+Crypto/Random.ob Below | Random.Below | Numbers
+Crypto/Random.ob BytesWork | Random.Bytes | TryBytes
+Crypto/SealedFile.ob NewKey | SealedFile.NewKey | Sealing
+Crypto/SealedFile.ob StartSealingWork | SealedFile.StartSealing | Boxes
+Crypto/SecretBox.ob NewKey | SecretBox.NewKey | Boxes
+Crypto/SecretBox.ob SealBytesWithWork | SecretBox.SealBytesWith | Boxes, Sealing
+Crypto/SecretBox.ob SealTextWithWork | SecretBox.SealTextWith | Boxes, Sealing
+Crypto/X25519.ob Generate | X25519.Generate | PrivateKeys, Drawn
+Crypto/X25519MLKEM768.ob Encapsulate | X25519MLKEM768.Encapsulate | Encapsulation, Drawn
+Crypto/X25519MLKEM768.ob Generate | X25519MLKEM768.Generate | Encapsulation, Drawn

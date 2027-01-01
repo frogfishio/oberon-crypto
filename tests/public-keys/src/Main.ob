@@ -2,6 +2,14 @@ MODULE Main;
 (* Key files that OpenSSL writes, and spoiled ones of every kind. *)
 IMPORT Bytes, K := Crypto.Core.Keys, Ed := Crypto.Core.Ed25519, X := Crypto.Core.X25519, KEM := Crypto.Core.MLKEM768, EC := Crypto.Core.ECDSA, R := Crypto.Core.RSA, Reader, T := Vectors, Cases;
 
+(* Move the first count bytes of file to its very end, where reading too far would trap, and leave only zeros in front of them. *)
+PROCEDURE Move(VAR file: ARRAY OF BYTE; VAR part: Bytes.Range);
+VAR i: INTEGER;
+BEGIN
+  part.start := LEN(file) - part.count; FOR i := part.count - 1 TO 0 BY -1 DO file[part.start + i] := file[i] END;
+  FOR i := 0 TO part.start - 1 DO file[i] := 0 END
+END Move;
+
 PROCEDURE Good;
 VAR kind: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; file: ARRAY 3200 OF BYTE; part: Bytes.Range; at, form, rows: INTEGER;
 BEGIN
@@ -9,8 +17,9 @@ BEGIN
   WHILE T.Next(Cases.public, at, kind, part.count) DO
     T.Take(Cases.public, at, op);
     FOR form := 1 TO 2 DO
-      ASSERT(T.Next(Cases.public, at, file, part.count));
-      ASSERT(K.KindOf(file, part) = 256*kind[0] + kind[1]); ASSERT(Reader.Read(op[0], file, part) = K.Ok); INC(rows)
+      ASSERT(T.Next(Cases.public, at, file, part.count)); part.start := 0;
+      ASSERT(K.KindOf(file, part) = 256*kind[0] + kind[1]); ASSERT(Reader.Read(op[0], file, part) = K.Ok); INC(rows);
+      Move(file, part); ASSERT(K.KindOf(file, part) = 256*kind[0] + kind[1]); ASSERT(Reader.Read(op[0], file, part) = K.Ok)   (* a file behind others *)
     END
   END;
   ASSERT(rows = 14)
@@ -50,16 +59,13 @@ BEGIN
 END Both;
 
 PROCEDURE Rules;
-VAR op, code: ARRAY 1 OF BYTE; file: ARRAY 3200 OF BYTE; part: Bytes.Range; at, count, i, accepted: INTEGER;
+VAR op, code: ARRAY 1 OF BYTE; file: ARRAY 3200 OF BYTE; part: Bytes.Range; at, i, accepted: INTEGER;
 BEGIN
   at := 0; accepted := 0;
   WHILE T.Next(Cases.rules, at, op, i) DO
     T.Take(Cases.rules, at, code); ASSERT(T.Next(Cases.rules, at, file, part.count)); part.start := 0;
     ASSERT(Reader.Read(op[0], file, part) = code[0]); IF code[0] = 0 THEN INC(accepted) END;
-    (* The same at the very end of an array, where reading too far would trap. *)
-    count := part.count; part.start := LEN(file) - count;
-    FOR i := count - 1 TO 0 BY -1 DO file[part.start + i] := file[i] END;
-    ASSERT(Reader.Read(op[0], file, part) = code[0])
+    Move(file, part); ASSERT(Reader.Read(op[0], file, part) = code[0])   (* the same at the very end of an array *)
   END;
   ASSERT(accepted > 40)
 END Rules;
@@ -101,9 +107,73 @@ BEGIN
   ASSERT((KEM.ExportPrivate(kem, is) = KEM.Ok) & T.Same(is, was))
 END Blank;
 
+(* A PEM file with one line end spoiled is refused, whether its lines end with a line feed or with carriage return and line feed. *)
+PROCEDURE LineEnds;
+VAR kind: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; file, two: ARRAY 3200 OF BYTE; part: Bytes.Range; at, i, j, count, files: INTEGER; wrong: ARRAY 6 OF BYTE;
+
+  PROCEDURE Spoil(VAR file: ARRAY OF BYTE);
+  VAR i, j, old, last, ends: INTEGER;
+  BEGIN
+    ends := 0; last := part.count; WHILE (file[last - 1] = 10) OR (file[last - 1] = 13) DO DEC(last) END;   (* white space may follow the last line *)
+    ASSERT(Reader.Read(op[0], file, part) = K.Ok);
+    FOR i := 0 TO last - 1 DO
+      IF (file[i] = 10) OR (file[i] = 13) THEN
+        old := file[i]; INC(ends);
+        FOR j := 0 TO 5 DO IF wrong[j] # old THEN file[i] := wrong[j]; ASSERT(Reader.Read(op[0], file, part) = K.Syntax) END END;   (* a spoiled line end *)
+        file[i] := old
+      END
+    END;
+    ASSERT(ends >= 2)
+  END Spoil;
+
+BEGIN
+  wrong[1] := 9; wrong[2] := 10; wrong[3] := 13; wrong[4] := 32; wrong[5] := 65; at := 0; files := 0;
+  WHILE T.Next(Cases.public, at, kind, part.count) DO
+    T.Take(Cases.public, at, op); ASSERT(T.Next(Cases.public, at, file, part.count)); ASSERT(T.Next(Cases.public, at, file, part.count)); part.start := 0;
+    IF op[0] < 3 THEN
+      count := part.count; Spoil(file); j := 0;
+      FOR i := 0 TO count - 1 DO IF file[i] = 10 THEN two[j] := 13; INC(j) END; two[j] := file[i]; INC(j) END;
+      part.count := j; Spoil(two); INC(files)
+    END
+  END;
+  ASSERT(files = 2)
+END LineEnds;
+
+(* Another version or another name makes a private file one of another kind. Any other change of its frame makes it no proper file. *)
+PROCEDURE Frames;
+VAR seed: ARRAY 32 OF BYTE; file: ARRAY 48 OF BYTE; part: Bytes.Range; a: Ed.PrivateKey; i, expected: INTEGER;
+BEGIN
+  seed[0] := 1; ASSERT((Ed.ImportPrivate(seed, a) = K.Ok) & (K.WriteEd25519Private(a, file) = K.Ok)); part.start := 0; part.count := 48;
+  FOR i := 0 TO 15 DO
+    IF (i = 4) OR (i = 9) OR (i = 10) OR (i = 11) THEN expected := K.Unsupported ELSE expected := K.Syntax END;
+    file[i] := file[i] + 1; ASSERT(K.ReadEd25519Private(file, part, a) = expected); file[i] := file[i] - 1   (* one byte of the frame *)
+  END;
+  ASSERT(K.ReadEd25519Private(file, part, a) = K.Ok)
+END Frames;
+
+(* DER has one form for a length. The same length with a zero in front, 83 00 xx xx for 82 xx xx, is another spelling of the same key. *)
+PROCEDURE LongerLength;
+VAR kind: ARRAY 2 OF BYTE; op: ARRAY 1 OF BYTE; file, more: ARRAY 3200 OF BYTE; part, longer: Bytes.Range; at, i, files: INTEGER; other: ARRAY 131 OF BYTE; head: ARRAY 13 OF BYTE; key: Ed.PublicKey;
+BEGIN
+  at := 0; files := 0;
+  WHILE T.Next(Cases.public, at, kind, part.count) DO
+    T.Take(Cases.public, at, op); ASSERT(T.Next(Cases.public, at, file, part.count)); part.start := 0;
+    IF file[1] = 82H THEN
+      ASSERT(Reader.Read(op[0], file, part) = K.Ok); INC(files);
+      more[0] := file[0]; more[1] := 83H; more[2] := 0; FOR i := 2 TO part.count - 1 DO more[i + 1] := file[i] END;
+      longer.start := 0; longer.count := part.count + 1; ASSERT(Reader.Read(op[0], more, longer) = K.Syntax)   (* a zero in front of a length *)
+    END;
+    ASSERT(T.Next(Cases.public, at, file, part.count))
+  END;
+  ASSERT(files >= 1);
+  (* 128 is the least length that needs a second byte. No key here has it, so this is a proper file of Ed448, which is not read. *)
+  at := 0; T.Take("308180300506032b6571037700"::bytes, at, head); FOR i := 0 TO 12 DO other[i] := head[i] END; part.start := 0; part.count := 131;
+  ASSERT(K.ReadEd25519(other, part, key) = K.Unsupported)   (* the least long length *)
+END LongerLength;
+
 PROCEDURE main(): INTEGER;
 BEGIN
-  Good; Both; Rules; Refusals; Blank;
+  Good; Both; Rules; Refusals; Blank; LineEnds; Frames; LongerLength;
   RETURN 0
 END main;
 END Main.

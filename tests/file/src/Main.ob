@@ -119,6 +119,50 @@ BEGIN
   Make(20); ASSERT(B.NewKey(k) = B.Ok); none := key; key := k; Bad; key := none; ASSERT(OpenAll() = F.Ok)
 END Refusals;
 
+(* The chunk with this number, sealed by the plain cipher: number in 11 bytes, the highest first, then 1 for the last chunk. *)
+PROCEDURE Plain(h: F.Header; number: INTEGER; last: BOOLEAN; VAR data: Chunk; count: INTEGER);
+VAR s: X.State; k: X.Key; nonce: X.Nonce; tag: X.Tag; secret: ARRAY 32 OF BYTE; part: Bytes.Range; i: INTEGER;
+BEGIN
+  ASSERT(K.SHA256(key.bytes, h, "payload"::bytes, secret) = K.Ok); ASSERT(X.LoadKey(k, secret) = X.Ok);
+  FOR i := 0 TO 11 DO nonce[i] := 0 END; FOR i := 10 TO 3 BY -1 DO nonce[i] := number MOD 256; number := number DIV 256 END; IF last THEN nonce[11] := 1 END;
+  part.start := 0; part.count := count; ASSERT(X.Open(s, k, nonce) = X.Ok); ASSERT(X.Encrypt(s, data, part, tag) = X.Ok);
+  FOR i := 0 TO 15 DO data[count + i] := tag[i] END
+END Plain;
+
+PROCEDURE Block(number: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO F.ChunkSize - 1 DO chunk[i] := (i + number) MOD 256 END END Block;
+
+(* A file of 257 full chunks and a short one, sealed and opened in one go. A number that starts again at 256 would give two chunks one nonce,
+   and with that both texts away. Chunk 256 is compared with one that the plain cipher made. *)
+PROCEDURE Many;
+VAR sealing, opening: F.State; h: F.Header; n, i: INTEGER;
+BEGIN
+  ASSERT(F.StartSealing(sealing, key, h) = F.Ok); ASSERT(F.StartOpening(opening, key, h) = F.Ok);
+  FOR n := 0 TO 256 DO
+    Block(n); ASSERT(F.SealChunk(sealing, chunk, F.ChunkSize, FALSE) = F.Ok);
+    IF n >= 255 THEN other := chunk; Block(n); Plain(h, n, FALSE, chunk, F.ChunkSize); ASSERT(Bytes.Equal(chunk, other)) END;   (* the number of a chunk after 16 MiB *)
+    ASSERT(F.OpenChunk(opening, chunk, LEN(chunk), FALSE) = F.Ok); FOR i := 0 TO 999 DO ASSERT(chunk[i] = (i + n) MOD 256) END
+  END;
+  Block(5); ASSERT(F.SealChunk(sealing, chunk, 100, TRUE) = F.Ok); ASSERT(F.OpenChunk(opening, chunk, 116, TRUE) = F.Ok)
+END Many;
+
+(* The same at numbers that no test can reach chunk by chunk. The number stands behind the phase, the first field of a state: one chunk shows it. *)
+PROCEDURE Numbered(number: INTEGER);
+VAR s: F.State; h: F.Header; place: SYSTEM.ADDRESS; now: INTEGER;
+BEGIN
+  ASSERT(F.StartSealing(s, key, h) = F.Ok); place := SYSTEM.OFFSET(SYSTEM.ADR(s), 8);
+  Block(1); ASSERT(F.SealChunk(s, chunk, F.ChunkSize, FALSE) = F.Ok); SYSTEM.GETLE(place, now); ASSERT(now = 1); SYSTEM.PUTLE(place, number);
+  Block(2); ASSERT(F.SealChunk(s, chunk, F.ChunkSize, FALSE) = F.Ok); other := chunk;
+  Block(2); Plain(h, number, FALSE, chunk, F.ChunkSize); ASSERT(Bytes.Equal(chunk, other));   (* every byte of the number *)
+  Block(3); ASSERT(F.SealChunk(s, chunk, 50, TRUE) = F.Ok); other := chunk;
+  Block(3); Plain(h, number + 1, TRUE, chunk, 50); ASSERT(Bytes.Equal(chunk, other));
+  (* And opened: with its own number, and not with the one 256 before or behind it. *)
+  Block(2); Plain(h, number, FALSE, chunk, F.ChunkSize); other := chunk;
+  ASSERT(F.StartOpening(s, key, h) = F.Ok); SYSTEM.PUTLE(place, number); ASSERT(F.OpenChunk(s, chunk, LEN(chunk), FALSE) = F.Ok); SYSTEM.GETLE(place, now); ASSERT(now = number + 1);
+  chunk := other; ASSERT(F.StartOpening(s, key, h) = F.Ok); SYSTEM.PUTLE(place, number + 256); ASSERT(F.OpenChunk(s, chunk, LEN(chunk), FALSE) = F.NotAuthentic)
+END Numbered;
+
 PROCEDURE main(): INTEGER;
 BEGIN
   Try(0, "623e354f93b391fd346aec71ce5cc073821db243ea384302fc8d3ced56004ca6"::bytes);
@@ -130,7 +174,8 @@ BEGIN
   Try(65537, "3299502b66e3df99be875f6dfd9d732828ff4c71d858c3d2e753995d750622b7"::bytes);
   Try(131072, "511338ec5fd27ac779ff3c3bfb76bbb47fc3cac556cc4276d87b4deb53f3c398"::bytes);
   Try(131849, "d45879658708024741e16fb7fabda91436c4a1d0241dac21710b470dff05fbfa"::bytes);
-  Damage; Refusals;
+  Damage; Refusals; Many;
+  Numbered(1); Numbered(255); Numbered(256); Numbered(65535); Numbered(65536); Numbered(16777215); Numbered(4294967296); Numbered(72057594037927935); Numbered(4611686018427387904);
   RETURN 0
 END main;
 END Main.

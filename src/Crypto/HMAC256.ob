@@ -288,7 +288,8 @@ BEGIN
   RETURN same
 END IsHexWork;
 
-(** TRUE if text is this tag in hexadecimal, in either case. The time does not depend on the tag, as far as the README tells under "How it is checked". *)
+(** TRUE if text is this tag in hexadecimal, in either case. Every byte of the tag is looked at, wherever the first difference is.
+   Whether the compiled code takes the same time for all of them is not confirmed: docs/CHECKS.md. *)
 PROCEDURE IsHex*(tag: Tag; text: STRING): BOOLEAN;
 VAR same: BOOLEAN; work: PROCEDURE(tag: Tag; text: STRING): BOOLEAN;
 BEGIN

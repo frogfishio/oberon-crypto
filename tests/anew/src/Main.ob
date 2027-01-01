@@ -1,0 +1,298 @@
+(* A state or a key is made anew in a variable that already holds something. Each is made twice, in a new variable and in one that is full of 170 in
+   every byte, and both must give the same: whatever the variable held is dropped, also a count, a waiting byte or the rest of a longer key. *)
+MODULE Main;
+IMPORT SYSTEM, Bytes, FE := Crypto.SealedFile, F := Crypto.Core.SealedFile, B := Crypto.Core.SecretBox,
+  G := Crypto.ExplicitNonce.AESGCM, C := Crypto.ExplicitNonce.ChaCha20Poly1305, X := Crypto.ExplicitNonce.XChaCha20Poly1305,
+  M256 := Crypto.Core.HMAC256, M384 := Crypto.Core.HMAC384, M512 := Crypto.Core.HMAC512, SHAKE128 := Crypto.Core.SHAKE128, SHAKE256 := Crypto.Core.SHAKE256,
+  BLAKE2b := Crypto.Core.BLAKE2b, BLAKE2s := Crypto.Core.BLAKE2s, BLAKE3 := Crypto.Core.BLAKE3, SHA1 := Crypto.Core.Legacy.SHA1,
+  SHA224 := Crypto.Core.SHA224, SHA256 := Crypto.Core.SHA256, SHA384 := Crypto.Core.SHA384, SHA512 := Crypto.Core.SHA512,
+  SHA512x256 := Crypto.Core.SHA512x256, SHA3x256 := Crypto.Core.SHA3x256, SHA3x512 := Crypto.Core.SHA3x512,
+  ED := Crypto.Core.Ed25519, XD := Crypto.Core.X25519, DS := Crypto.Core.ECDSA, DH := Crypto.Core.ECDH, ML := Crypto.Core.MLKEM768;
+
+TYPE Text = ARRAY 40 OF BYTE;
+VAR text: Text; secret: ARRAY 32 OF BYTE; small: ARRAY 16 OF BYTE; part: Bytes.Range;
+
+PROCEDURE Fill(at: SYSTEM.ADDRESS; size: INTEGER);
+BEGIN SYSTEM.FILL(at, 170, size) END Fill;
+
+PROCEDURE Equal(a, b: ARRAY OF BYTE);
+BEGIN ASSERT(Bytes.Equal(a, b)) END Equal;   (* a used variable gives what a new one gives *)
+
+(* Two variables, byte by byte. *)
+PROCEDURE Alike(a, b: SYSTEM.ADDRESS; size: INTEGER);
+VAR i: INTEGER; x, y: BYTE;
+BEGIN FOR i := 0 TO size - 1 DO SYSTEM.GET(SYSTEM.OFFSET(a, i), x); SYSTEM.GET(SYSTEM.OFFSET(b, i), y); ASSERT(x = y) END END Alike;   (* a used key *)
+
+PROCEDURE TestSHA1;
+VAR s, used: SHA1.State; a, b: SHA1.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA1.State)); SHA1.Open(s); SHA1.Open(used);
+  ASSERT((SHA1.Update(s, text) = SHA1.Ok) & (SHA1.Update(used, text) = SHA1.Ok) & (SHA1.Finish(s, a) = SHA1.Ok) & (SHA1.Finish(used, b) = SHA1.Ok)); Equal(a, b)
+END TestSHA1;
+
+PROCEDURE TestSHA224;
+VAR s, used: SHA224.State; a, b: SHA224.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA224.State)); SHA224.Open(s); SHA224.Open(used);
+  ASSERT((SHA224.Update(s, text) = SHA224.Ok) & (SHA224.Update(used, text) = SHA224.Ok) & (SHA224.Finish(s, a) = SHA224.Ok) & (SHA224.Finish(used, b) = SHA224.Ok)); Equal(a, b)
+END TestSHA224;
+
+PROCEDURE TestSHA256;
+VAR s, used: SHA256.State; a, b: SHA256.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA256.State)); SHA256.Open(s); SHA256.Open(used);
+  ASSERT((SHA256.Update(s, text) = SHA256.Ok) & (SHA256.Update(used, text) = SHA256.Ok) & (SHA256.Finish(s, a) = SHA256.Ok) & (SHA256.Finish(used, b) = SHA256.Ok)); Equal(a, b)
+END TestSHA256;
+
+PROCEDURE TestSHA384;
+VAR s, used: SHA384.State; a, b: SHA384.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA384.State)); SHA384.Open(s); SHA384.Open(used);
+  ASSERT((SHA384.Update(s, text) = SHA384.Ok) & (SHA384.Update(used, text) = SHA384.Ok) & (SHA384.Finish(s, a) = SHA384.Ok) & (SHA384.Finish(used, b) = SHA384.Ok)); Equal(a, b)
+END TestSHA384;
+
+PROCEDURE TestSHA512;
+VAR s, used: SHA512.State; a, b: SHA512.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA512.State)); SHA512.Open(s); SHA512.Open(used);
+  ASSERT((SHA512.Update(s, text) = SHA512.Ok) & (SHA512.Update(used, text) = SHA512.Ok) & (SHA512.Finish(s, a) = SHA512.Ok) & (SHA512.Finish(used, b) = SHA512.Ok)); Equal(a, b)
+END TestSHA512;
+
+PROCEDURE TestSHA512x256;
+VAR s, used: SHA512x256.State; a, b: SHA512x256.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA512x256.State)); SHA512x256.Open(s); SHA512x256.Open(used);
+  ASSERT((SHA512x256.Update(s, text) = SHA512x256.Ok) & (SHA512x256.Update(used, text) = SHA512x256.Ok) & (SHA512x256.Finish(s, a) = SHA512x256.Ok) & (SHA512x256.Finish(used, b) = SHA512x256.Ok)); Equal(a, b)
+END TestSHA512x256;
+
+PROCEDURE TestSHA3x256;
+VAR s, used: SHA3x256.State; a, b: SHA3x256.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA3x256.State)); SHA3x256.Open(s); SHA3x256.Open(used);
+  ASSERT((SHA3x256.Update(s, text) = SHA3x256.Ok) & (SHA3x256.Update(used, text) = SHA3x256.Ok) & (SHA3x256.Finish(s, a) = SHA3x256.Ok) & (SHA3x256.Finish(used, b) = SHA3x256.Ok)); Equal(a, b)
+END TestSHA3x256;
+
+PROCEDURE TestSHA3x512;
+VAR s, used: SHA3x512.State; a, b: SHA3x512.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHA3x512.State)); SHA3x512.Open(s); SHA3x512.Open(used);
+  ASSERT((SHA3x512.Update(s, text) = SHA3x512.Ok) & (SHA3x512.Update(used, text) = SHA3x512.Ok) & (SHA3x512.Finish(s, a) = SHA3x512.Ok) & (SHA3x512.Finish(used, b) = SHA3x512.Ok)); Equal(a, b)
+END TestSHA3x512;
+
+PROCEDURE TestBLAKE2b;
+VAR s, used: BLAKE2b.State; a, b: BLAKE2b.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE2b.State)); BLAKE2b.Open(s); BLAKE2b.Open(used);
+  ASSERT((BLAKE2b.Update(s, text) = BLAKE2b.Ok) & (BLAKE2b.Update(used, text) = BLAKE2b.Ok) & (BLAKE2b.Finish(s, a) = BLAKE2b.Ok) & (BLAKE2b.Finish(used, b) = BLAKE2b.Ok)); Equal(a, b)
+END TestBLAKE2b;
+
+PROCEDURE TestBLAKE2s;
+VAR s, used: BLAKE2s.State; a, b: BLAKE2s.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE2s.State)); BLAKE2s.Open(s); BLAKE2s.Open(used);
+  ASSERT((BLAKE2s.Update(s, text) = BLAKE2s.Ok) & (BLAKE2s.Update(used, text) = BLAKE2s.Ok) & (BLAKE2s.Finish(s, a) = BLAKE2s.Ok) & (BLAKE2s.Finish(used, b) = BLAKE2s.Ok)); Equal(a, b)
+END TestBLAKE2s;
+
+PROCEDURE TestBLAKE3;
+VAR s, used: BLAKE3.State; a, b: BLAKE3.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE3.State)); BLAKE3.Open(s); BLAKE3.Open(used);
+  ASSERT((BLAKE3.Update(s, text) = BLAKE3.Ok) & (BLAKE3.Update(used, text) = BLAKE3.Ok) & (BLAKE3.Finish(s, a) = BLAKE3.Ok) & (BLAKE3.Finish(used, b) = BLAKE3.Ok)); Equal(a, b)
+END TestBLAKE3;
+
+PROCEDURE TestSHAKE128;
+VAR s, used: SHAKE128.State; a, b: ARRAY 200 OF BYTE;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHAKE128.State)); SHAKE128.Open(s); SHAKE128.Open(used);
+  ASSERT((SHAKE128.Update(s, text) = SHAKE128.Ok) & (SHAKE128.Update(used, text) = SHAKE128.Ok) & (SHAKE128.Finish(s, a) = SHAKE128.Ok) & (SHAKE128.Finish(used, b) = SHAKE128.Ok)); Equal(a, b)
+END TestSHAKE128;
+
+PROCEDURE TestSHAKE256;
+VAR s, used: SHAKE256.State; a, b: ARRAY 200 OF BYTE;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(SHAKE256.State)); SHAKE256.Open(s); SHAKE256.Open(used);
+  ASSERT((SHAKE256.Update(s, text) = SHAKE256.Ok) & (SHAKE256.Update(used, text) = SHAKE256.Ok) & (SHAKE256.Finish(s, a) = SHAKE256.Ok) & (SHAKE256.Finish(used, b) = SHAKE256.Ok)); Equal(a, b)
+END TestSHAKE256;
+
+(* A shorter digest, and a key shorter than a block: the rest of the block is zeros, not what stood there. *)
+PROCEDURE KeyedBLAKE2b;
+VAR s, used: BLAKE2b.State; a, b: ARRAY 20 OF BYTE;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE2b.State)); ASSERT((BLAKE2b.OpenSize(s, 20) = BLAKE2b.Ok) & (BLAKE2b.OpenSize(used, 20) = BLAKE2b.Ok));
+  ASSERT((BLAKE2b.Update(s, text) = BLAKE2b.Ok) & (BLAKE2b.Update(used, text) = BLAKE2b.Ok) & (BLAKE2b.FinishTo(s, a) = BLAKE2b.Ok) & (BLAKE2b.FinishTo(used, b) = BLAKE2b.Ok)); Equal(a, b);
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE2b.State)); ASSERT((BLAKE2b.OpenKeyed(s, small, 20) = BLAKE2b.Ok) & (BLAKE2b.OpenKeyed(used, small, 20) = BLAKE2b.Ok));
+  ASSERT((BLAKE2b.Update(s, text) = BLAKE2b.Ok) & (BLAKE2b.Update(used, text) = BLAKE2b.Ok) & (BLAKE2b.FinishTo(s, a) = BLAKE2b.Ok) & (BLAKE2b.FinishTo(used, b) = BLAKE2b.Ok)); Equal(a, b)
+END KeyedBLAKE2b;
+
+(* A shorter digest, and a key shorter than a block: the rest of the block is zeros, not what stood there. *)
+PROCEDURE KeyedBLAKE2s;
+VAR s, used: BLAKE2s.State; a, b: ARRAY 20 OF BYTE;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE2s.State)); ASSERT((BLAKE2s.OpenSize(s, 20) = BLAKE2s.Ok) & (BLAKE2s.OpenSize(used, 20) = BLAKE2s.Ok));
+  ASSERT((BLAKE2s.Update(s, text) = BLAKE2s.Ok) & (BLAKE2s.Update(used, text) = BLAKE2s.Ok) & (BLAKE2s.FinishTo(s, a) = BLAKE2s.Ok) & (BLAKE2s.FinishTo(used, b) = BLAKE2s.Ok)); Equal(a, b);
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE2s.State)); ASSERT((BLAKE2s.OpenKeyed(s, small, 20) = BLAKE2s.Ok) & (BLAKE2s.OpenKeyed(used, small, 20) = BLAKE2s.Ok));
+  ASSERT((BLAKE2s.Update(s, text) = BLAKE2s.Ok) & (BLAKE2s.Update(used, text) = BLAKE2s.Ok) & (BLAKE2s.FinishTo(s, a) = BLAKE2s.Ok) & (BLAKE2s.FinishTo(used, b) = BLAKE2s.Ok)); Equal(a, b)
+END KeyedBLAKE2s;
+
+PROCEDURE KeyedBLAKE3;
+VAR s, used: BLAKE3.State; a, b: BLAKE3.Digest;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE3.State)); ASSERT((BLAKE3.OpenKeyed(s, secret) = BLAKE3.Ok) & (BLAKE3.OpenKeyed(used, secret) = BLAKE3.Ok));
+  ASSERT((BLAKE3.Update(s, text) = BLAKE3.Ok) & (BLAKE3.Update(used, text) = BLAKE3.Ok) & (BLAKE3.Finish(s, a) = BLAKE3.Ok) & (BLAKE3.Finish(used, b) = BLAKE3.Ok));
+  Equal(a, b);
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(BLAKE3.State)); BLAKE3.OpenDerive(s, text); BLAKE3.OpenDerive(used, text);
+  ASSERT((BLAKE3.Update(s, secret) = BLAKE3.Ok) & (BLAKE3.Update(used, secret) = BLAKE3.Ok) & (BLAKE3.Finish(s, a) = BLAKE3.Ok) & (BLAKE3.Finish(used, b) = BLAKE3.Ok));
+  Equal(a, b)
+END KeyedBLAKE3;
+
+PROCEDURE TestM256;
+VAR k, other: M256.Key; s, used: M256.State; a, b: M256.Tag;
+BEGIN
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(M256.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(M256.State));
+  ASSERT((M256.LoadKey(k, secret) = M256.Ok) & (M256.LoadKey(other, secret) = M256.Ok) & (M256.Open(s, k) = M256.Ok) & (M256.Open(used, other) = M256.Ok));
+  ASSERT((M256.Update(s, text) = M256.Ok) & (M256.Update(used, text) = M256.Ok) & (M256.Finish(s, a) = M256.Ok) & (M256.Finish(used, b) = M256.Ok)); Equal(a, b)
+END TestM256;
+
+PROCEDURE TestM384;
+VAR k, other: M384.Key; s, used: M384.State; a, b: M384.Tag;
+BEGIN
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(M384.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(M384.State));
+  ASSERT((M384.LoadKey(k, secret) = M384.Ok) & (M384.LoadKey(other, secret) = M384.Ok) & (M384.Open(s, k) = M384.Ok) & (M384.Open(used, other) = M384.Ok));
+  ASSERT((M384.Update(s, text) = M384.Ok) & (M384.Update(used, text) = M384.Ok) & (M384.Finish(s, a) = M384.Ok) & (M384.Finish(used, b) = M384.Ok)); Equal(a, b)
+END TestM384;
+
+PROCEDURE TestM512;
+VAR k, other: M512.Key; s, used: M512.State; a, b: M512.Tag;
+BEGIN
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(M512.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(M512.State));
+  ASSERT((M512.LoadKey(k, secret) = M512.Ok) & (M512.LoadKey(other, secret) = M512.Ok) & (M512.Open(s, k) = M512.Ok) & (M512.Open(used, other) = M512.Ok));
+  ASSERT((M512.Update(s, text) = M512.Ok) & (M512.Update(used, text) = M512.Ok) & (M512.Finish(s, a) = M512.Ok) & (M512.Finish(used, b) = M512.Ok)); Equal(a, b)
+END TestM512;
+
+PROCEDURE TestG;
+VAR k, other: G.Key; s, used: G.State; a, b: G.Tag; nonce: G.Nonce; x, y: Text; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(nonce) - 1 DO nonce[i] := i + 1 END; x := text; y := text;
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(G.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(G.State));
+  ASSERT((G.LoadKey(k, secret) = G.Ok) & (G.LoadKey(other, secret) = G.Ok) & (G.Open(s, k, nonce) = G.Ok) & (G.Open(used, other, nonce) = G.Ok));
+  ASSERT((G.Associate(s, small) = G.Ok) & (G.Associate(used, small) = G.Ok) & (G.Encrypt(s, x, part, a) = G.Ok) & (G.Encrypt(used, y, part, b) = G.Ok));
+  Equal(a, b); Equal(x, y);
+  (* The same in ordinary use: a message is begun, and another one after it in the same state. *)
+  y := text; ASSERT((G.Open(used, k, nonce) = G.Ok) & (G.Associate(used, secret) = G.Ok) & (G.AssociateRange(used, text, part) = G.Ok));
+  ASSERT((G.Open(used, k, nonce) = G.Ok) & (G.Associate(used, small) = G.Ok) & (G.Encrypt(used, y, part, b) = G.Ok)); Equal(a, b)
+END TestG;
+
+PROCEDURE TestC;
+VAR k, other: C.Key; s, used: C.State; a, b: C.Tag; nonce: C.Nonce; x, y: Text; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(nonce) - 1 DO nonce[i] := i + 1 END; x := text; y := text;
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(C.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(C.State));
+  ASSERT((C.LoadKey(k, secret) = C.Ok) & (C.LoadKey(other, secret) = C.Ok) & (C.Open(s, k, nonce) = C.Ok) & (C.Open(used, other, nonce) = C.Ok));
+  ASSERT((C.Associate(s, small) = C.Ok) & (C.Associate(used, small) = C.Ok) & (C.Encrypt(s, x, part, a) = C.Ok) & (C.Encrypt(used, y, part, b) = C.Ok));
+  Equal(a, b); Equal(x, y);
+  (* The same in ordinary use: a message is begun, and another one after it in the same state. *)
+  y := text; ASSERT((C.Open(used, k, nonce) = C.Ok) & (C.Associate(used, secret) = C.Ok) & (C.AssociateRange(used, text, part) = C.Ok));
+  ASSERT((C.Open(used, k, nonce) = C.Ok) & (C.Associate(used, small) = C.Ok) & (C.Encrypt(used, y, part, b) = C.Ok)); Equal(a, b)
+END TestC;
+
+PROCEDURE TestX;
+VAR k, other: X.Key; s, used: X.State; a, b: X.Tag; nonce: X.Nonce; x, y: Text; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(nonce) - 1 DO nonce[i] := i + 1 END; x := text; y := text;
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(X.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(X.State));
+  ASSERT((X.LoadKey(k, secret) = X.Ok) & (X.LoadKey(other, secret) = X.Ok) & (X.Open(s, k, nonce) = X.Ok) & (X.Open(used, other, nonce) = X.Ok));
+  ASSERT((X.Associate(s, small) = X.Ok) & (X.Associate(used, small) = X.Ok) & (X.Encrypt(s, x, part, a) = X.Ok) & (X.Encrypt(used, y, part, b) = X.Ok));
+  Equal(a, b); Equal(x, y);
+  (* The same in ordinary use: a message is begun, and another one after it in the same state. *)
+  y := text; ASSERT((X.Open(used, k, nonce) = X.Ok) & (X.Associate(used, secret) = X.Ok) & (X.AssociateRange(used, text, part) = X.Ok));
+  ASSERT((X.Open(used, k, nonce) = X.Ok) & (X.Associate(used, small) = X.Ok) & (X.Encrypt(used, y, part, b) = X.Ok)); Equal(a, b)
+END TestX;
+
+(* A nonce of another length, and a short key after a long one. *)
+PROCEDURE OtherG;
+VAR k, other: G.Key; s, used: G.State; a, b: G.Tag; x, y: Text;
+BEGIN
+  x := text; y := text; Fill(SYSTEM.ADR(used), SYSTEM.SIZE(G.State)); ASSERT((G.LoadKey(other, secret) = G.Ok) & (G.LoadKey(other, small) = G.Ok) & (G.LoadKey(k, small) = G.Ok));
+  ASSERT((G.OpenAnyNonce(s, k, text) = G.Ok) & (G.OpenAnyNonce(used, other, text) = G.Ok) & (G.Encrypt(s, x, part, a) = G.Ok) & (G.Encrypt(used, y, part, b) = G.Ok));
+  Equal(a, b); Equal(x, y)
+END OtherG;
+
+(* The key of a file, and a state in which another file is opened. *)
+PROCEDURE File;
+VAR k, other: F.Key; s, used: F.State; h: F.Header; x: ARRAY F.ChunkSize + F.TagSize OF BYTE; i: INTEGER;
+BEGIN
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(F.Key)); Fill(SYSTEM.ADR(used), SYSTEM.SIZE(F.State));
+  ASSERT((F.LoadKey(k, secret) = F.Ok) & (F.LoadKey(other, secret) = F.Ok) & (F.StartSealing(used, other, h) = F.Ok));
+  FOR i := 0 TO 39 DO x[i] := text[i] END; ASSERT(F.SealChunk(used, x, 40, TRUE) = F.Ok);
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(F.State)); ASSERT((F.StartOpening(used, k, h) = F.Ok) & (F.OpenChunk(used, x, 40 + F.TagSize, TRUE) = F.Ok));
+  FOR i := 0 TO 39 DO ASSERT(x[i] = text[i]) END
+END File;
+
+PROCEDURE Boxed;
+VAR k, other: B.Key; x: ARRAY 40 + B.Overhead OF BYTE; y: Text;
+BEGIN
+  Fill(SYSTEM.ADR(other), SYSTEM.SIZE(B.Key)); ASSERT((B.LoadKey(k, secret) = B.Ok) & (B.LoadKey(other, secret) = B.Ok));
+  ASSERT((B.Seal(other, text, small, x) = B.Ok) & (B.Open(k, x, small, y) = B.Ok)); Equal(y, text)
+END Boxed;
+
+(* Files with Crypto.SealedFile, which holds back a part of a chunk. *)
+PROCEDURE FileEasy;
+VAR k: FE.Key; s, used: FE.State; data, first, second, head: BYTES;
+BEGIN
+  data := BYTES("some text"::bytes); ASSERT(FE.LoadKey(k, secret) = FE.Ok);
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(FE.State)); ASSERT((FE.StartSealing(used, k, head) = FE.Ok) & (FE.Add(used, data, first) = FE.Ok) & (FE.Finish(used, second) = FE.Ok));
+  head := head + first + second;
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(FE.State)); ASSERT((FE.StartOpening(used, k) = FE.Ok) & (FE.Add(used, head, first) = FE.Ok) & (FE.Finish(used, second) = FE.Ok));
+  ASSERT(first + second = data);
+  (* A file is given up in the middle, and the next begun in the same state. *)
+  ASSERT((FE.StartOpening(s, k) = FE.Ok) & (FE.Add(s, data, first) = FE.Ok) & (FE.StartOpening(s, k) = FE.Ok) & (FE.Add(s, head, first) = FE.Ok) & (FE.Finish(s, second) = FE.Ok));
+  ASSERT(first + second = data);
+  ASSERT((FE.StartSealing(s, k, head) = FE.Ok) & (FE.Add(s, data, first) = FE.Ok) & (FE.StartSealing(s, k, head) = FE.Ok) & (FE.Finish(s, second) = FE.Ok));
+  ASSERT((FE.StartOpening(s, k) = FE.Ok) & (FE.Add(s, head + second, first) = FE.Ok) & (FE.Finish(s, second) = FE.Ok) & (LEN(first) + LEN(second) = 0))
+END FileEasy;
+
+PROCEDURE TestED;
+VAR k, used: ED.PrivateKey;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(ED.PrivateKey));
+  ASSERT((ED.ImportPrivate(secret, k) = ED.Ok) & (ED.ImportPrivate(secret, used) = ED.Ok)); Alike(SYSTEM.ADR(k), SYSTEM.ADR(used), SYSTEM.SIZE(ED.PrivateKey))
+END TestED;
+
+PROCEDURE TestXD;
+VAR k, used: XD.PrivateKey;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(XD.PrivateKey));
+  ASSERT((XD.ImportPrivate(secret, k) = XD.Ok) & (XD.ImportPrivate(secret, used) = XD.Ok)); Alike(SYSTEM.ADR(k), SYSTEM.ADR(used), SYSTEM.SIZE(XD.PrivateKey))
+END TestXD;
+
+PROCEDURE TestDS;
+VAR k, used: DS.PrivateKey;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(DS.PrivateKey));
+  ASSERT((DS.ImportPrivate(secret, k) = DS.Ok) & (DS.ImportPrivate(secret, used) = DS.Ok)); Alike(SYSTEM.ADR(k), SYSTEM.ADR(used), SYSTEM.SIZE(DS.PrivateKey))
+END TestDS;
+
+PROCEDURE TestDH;
+VAR k, used: DH.PrivateKey;
+BEGIN
+  Fill(SYSTEM.ADR(used), SYSTEM.SIZE(DH.PrivateKey));
+  ASSERT((DH.ImportPrivate(secret, k) = DH.Ok) & (DH.ImportPrivate(secret, used) = DH.Ok)); Alike(SYSTEM.ADR(k), SYSTEM.ADR(used), SYSTEM.SIZE(DH.PrivateKey))
+END TestDH;
+
+PROCEDURE TestML;
+VAR k, used: ML.PrivateKey; seed: ARRAY 64 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 63 DO seed[i] := i END; Fill(SYSTEM.ADR(used), SYSTEM.SIZE(ML.PrivateKey));
+  ASSERT((ML.ImportPrivate(seed, k) = ML.Ok) & (ML.ImportPrivate(seed, used) = ML.Ok)); Alike(SYSTEM.ADR(k), SYSTEM.ADR(used), SYSTEM.SIZE(ML.PrivateKey))
+END TestML;
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 39 DO text[i] := 5*i + 1 END; FOR i := 0 TO 31 DO secret[i] := i + 1 END; FOR i := 0 TO 15 DO small[i] := 200 - i END; part.start := 0; part.count := 40;
+  TestSHA1; TestSHA224; TestSHA256; TestSHA384; TestSHA512; TestSHA512x256; TestSHA3x256; TestSHA3x512; TestBLAKE2b; TestBLAKE2s; TestBLAKE3; TestSHAKE128; TestSHAKE256;
+  KeyedBLAKE2b; KeyedBLAKE2s; KeyedBLAKE3; TestM256; TestM384; TestM512; TestG; TestC; TestX; OtherG; File; Boxed; FileEasy;
+  TestED; TestXD; TestDS; TestDH; TestML;
+  RETURN 0
+END main;
+END Main.

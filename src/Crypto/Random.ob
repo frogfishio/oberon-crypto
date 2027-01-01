@@ -45,7 +45,7 @@ BEGIN
 END BytesWork;
 
 (** A value of count random bytes, 0 through MaxBytes. InvalidRange for a negative count, TooLarge for more, Unavailable when the system
-   gives none. On failure value is empty. A BYTES value cannot be wiped, but no other copy stays on the stack. Keep a key in an array and
+   gives none. On failure value is empty. A BYTES value cannot be wiped, but the library zeros the stack that it used. Keep a key in an array and
    use Fill. *)
 PROCEDURE Bytes*(count: INTEGER; VAR value: BYTES): INTEGER;
 VAR status: INTEGER; work: PROCEDURE(count: INTEGER; VAR value: BYTES): INTEGER;

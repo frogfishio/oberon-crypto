@@ -88,9 +88,29 @@ BEGIN
   ASSERT(X.Agree(a, q, s) = X.Ok); ASSERT(X.Agree(b, p, t) = X.Ok); ASSERT(T.Same(s, t))
 END Generated;
 
+(* Secrets with a single byte that is not 0. b is 1/a modulo the order of the base point, so a undoes b: first on the point 9, then on the points
+   whose number has only its last byte. Of these some are not in the group of the order, and then a does not lead back. *)
+PROCEDURE Few;
+VAR first, second, u: ARRAY 32 OF BYTE; a, b: X.PrivateKey; p, q: X.PublicKey; s: X.Secret; c, found: INTEGER;
+
+  PROCEDURE Back(): BOOLEAN;
+  BEGIN
+    ASSERT((X.ImportPublic(u, p) = X.Ok) & (X.Agree(b, p, s) = X.Ok) & (X.ImportPublic(s, q) = X.Ok));
+    RETURN (X.Agree(a, q, s) = X.Ok) & T.Same(s, u)
+  END Back;
+
+BEGIN
+  T.Take("2800000000000000000000000000000000000000000000000000000000000040"::bytes, found, first); found := 0;
+  T.Take("30538e95b4d91533ea0f6d695087dd6c3938384a990900670af7f0e1bf3ec443"::bytes, found, second);
+  ASSERT((X.ImportPrivate(first, a) = X.Ok) & (X.ImportPrivate(second, b) = X.Ok));
+  u[0] := 9; ASSERT(Back());   (* fault secret-first-byte *)
+  u[0] := 0; found := 0; FOR c := 1 TO 127 DO u[31] := c; IF Back() THEN INC(found) END END;
+  ASSERT(found > 0)   (* fault secret-last-byte *)
+END Few;
+
 PROCEDURE main(): INTEGER;
 BEGIN
-  Table(Cases.published, 3); Table(Cases.more, 204); Rounds; Refusals; Generated;
+  Table(Cases.published, 3); Table(Cases.more, 204); Rounds; Refusals; Generated; Few;
   RETURN 0
 END main;
 END Main.

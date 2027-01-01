@@ -2,10 +2,10 @@ MODULE AEAD.ChaCha20Poly1305;
 IMPORT L := Look, Bytes, A := Crypto.ExplicitNonce.ChaCha20Poly1305;
 
 (* right belongs to sealed under k and nonce. *)
-VAR k: A.Key; s: A.State; nonce: A.Nonce; right, tag: A.Tag; data, sealed: ARRAY 170 OF BYTE; all, few: Bytes.Range; status, taken: INTEGER;
+VAR stop: PROCEDURE; k: A.Key; s: A.State; nonce: A.Nonce; right, tag: A.Tag; data, sealed: ARRAY 170 OF BYTE; all, few: Bytes.Range; status: INTEGER;
 
 PROCEDURE Prepare*;
-BEGIN
+BEGIN stop := L.stop;
   all.start := 0; all.count := LEN(data); few.start := 7; few.count := 32;
   ASSERT((A.LoadKey(k, L.key) = A.Ok) & (A.Open(s, k, nonce) = A.Ok) & (A.Encrypt(s, sealed, all, right) = A.Ok)); data := sealed;
   ASSERT(A.Open(s, k, nonce) = A.Ok)
@@ -24,6 +24,6 @@ BEGIN
   ELSIF L.At("Crypto.ExplicitNonce.ChaCha20Poly1305.Decrypt") THEN status := A.Decrypt(s, data, all, right)
   ELSIF L.At("Crypto.ExplicitNonce.ChaCha20Poly1305.Decrypt, refused") THEN status := A.Decrypt(s, data, all, tag)
   END;
-  taken := L.Move(L.to, L.low, L.All)
+  stop; L.Said(status)
 END Do;
 END AEAD.ChaCha20Poly1305.

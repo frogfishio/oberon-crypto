@@ -52,7 +52,7 @@ BEGIN
   ASSERT(H.Finish(s, o) = H.Closed); ASSERT(H.Update(s, T.data) = H.Closed);
   H.Open(s); H.Wipe(s); ASSERT(H.Finish(s, o) = H.Closed);
   part.start := 1; part.count := LEN(T.data); ASSERT(H.HashRange(T.data, part, o) = H.InvalidRange);
-  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1); ASSERT(H.Update(s, T.data) = H.TooLarge);
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854775806); ASSERT(H.Update(s, T.data) = H.TooLarge);
   FOR i := 0 TO 39 DO ASSERT(o[i] = 85) END;
   H.Open(s); ASSERT(H.Finish(s, o) = H.Ok); ASSERT(H.Finish(s, o) = H.Closed)
 END Refusals;

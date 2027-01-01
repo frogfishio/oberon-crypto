@@ -1,0 +1,59 @@
+# Where the modules that tests/alike.sh compares may differ: module, "<" the line of the first of its kind, ">" its own.
+Internal/MAC384 < IMPORT SYSTEM, Bytes, C := Crypto.Core, H := Crypto.Core.SHA256, E := Crypto.Internal.Narrow;
+Internal/MAC384 > IMPORT SYSTEM, Bytes, C := Crypto.Core, H := Crypto.Core.SHA256, E := Crypto.Internal.Wide;
+Internal/MAC384 < Block = 64; (* LIMITS.md#hmac *)
+Internal/MAC384 > Block = 128; (* LIMITS.md#hmac *)
+Internal/MAC512 < IMPORT SYSTEM, Bytes, C := Crypto.Core, H := Crypto.Core.SHA256, E := Crypto.Internal.Narrow;
+Internal/MAC512 > IMPORT SYSTEM, Bytes, C := Crypto.Core, H := Crypto.Core.SHA256, E := Crypto.Internal.Wide;
+Internal/MAC512 < Block = 64; (* LIMITS.md#hmac *)
+Internal/MAC512 > Block = 128; (* LIMITS.md#hmac *)
+SHA224 < (** SHA-256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+SHA224 > (** SHA-224 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+Core/SHA224 < (** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA224 > (** SHA-224 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA224 < Size* = 32; (* LIMITS.md#sha-2 *)
+Core/SHA224 > Size* = 28; (* LIMITS.md#sha-2 *)
+SHA384 < (** SHA-256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+SHA384 > (** SHA-384 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+Core/SHA384 < (** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA384 > (** SHA-384 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA384 < IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Narrow, Scrub := Crypto.Internal.Scrub;
+Core/SHA384 > IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Wide, Scrub := Crypto.Internal.Scrub;
+Core/SHA384 < Size* = 32; (* LIMITS.md#sha-2 *)
+Core/SHA384 > Size* = 48; (* LIMITS.md#sha-2 *)
+SHA512 < (** SHA-256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+SHA512 > (** SHA-512 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+Core/SHA512 < (** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA512 > (** SHA-512 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA512 < IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Narrow, Scrub := Crypto.Internal.Scrub;
+Core/SHA512 > IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Wide, Scrub := Crypto.Internal.Scrub;
+Core/SHA512 < Size* = 32; (* LIMITS.md#sha-2 *)
+Core/SHA512 > Size* = 64; (* LIMITS.md#sha-2 *)
+SHA512x256 < (** SHA-256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+SHA512x256 > (** SHA-512/256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+Core/SHA512x256 < (** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA512x256 > (** SHA-512/256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA512x256 < IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Narrow, Scrub := Crypto.Internal.Scrub;
+Core/SHA512x256 > IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Wide, Scrub := Crypto.Internal.Scrub;
+SHA3x256 < (** SHA-256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+SHA3x256 > (** SHA3-256 of FIPS 202. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+Core/SHA3x256 < (** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA3x256 > (** SHA3-256 of FIPS 202. The heap-free core of Crypto.SHA256. *)
+Core/SHA3x256 < IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Narrow, Scrub := Crypto.Internal.Scrub;
+Core/SHA3x256 > IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Keccak, Scrub := Crypto.Internal.Scrub;
+Core/SHA3x256 < Size* = 32; (* LIMITS.md#sha-2 *)
+Core/SHA3x256 > Size* = 32; (* LIMITS.md#sha-3 *)
+Core/SHA3x256 < BEGIN RETURN E.Finish(s.engine, digest) END Finish;
+Core/SHA3x256 > BEGIN RETURN E.Finish(s.engine, 6, digest) END Finish;
+SHA3x512 < (** SHA-256 of FIPS 180-4. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+SHA3x512 > (** SHA3-512 of FIPS 202. Crypto.Core.SHA256 is the same without STRING and BYTES. *)
+Core/SHA3x512 < (** SHA-256 of FIPS 180-4. The heap-free core of Crypto.SHA256. *)
+Core/SHA3x512 > (** SHA3-512 of FIPS 202. The heap-free core of Crypto.SHA256. *)
+Core/SHA3x512 < IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Narrow, Scrub := Crypto.Internal.Scrub;
+Core/SHA3x512 > IMPORT Bytes, C := Crypto.Core, E := Crypto.Internal.Keccak, Scrub := Crypto.Internal.Scrub;
+Core/SHA3x512 < Size* = 32; (* LIMITS.md#sha-2 *)
+Core/SHA3x512 > Size* = 64; (* LIMITS.md#sha-3 *)
+Core/SHA3x512 < BEGIN RETURN E.Finish(s.engine, digest) END Finish;
+Core/SHA3x512 > BEGIN RETURN E.Finish(s.engine, 6, digest) END Finish;
+Core/SHAKE256 < BEGIN E.Open(s.engine, 16) END Open;
+Core/SHAKE256 > BEGIN E.Open(s.engine, 32) END Open;

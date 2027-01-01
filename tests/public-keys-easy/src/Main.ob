@@ -1,6 +1,6 @@
 MODULE Main;
 (* The STRING and BYTES calls for key files. *)
-IMPORT K := Crypto.Keys, Ed := Crypto.Ed25519, X := Crypto.X25519, EC := Crypto.ECDSA, R := Crypto.RSA, T := Vectors, Cases;
+IMPORT Bytes, K := Crypto.Keys, CoreKeys := Crypto.Core.Keys, CoreEd := Crypto.Core.Ed25519, Ed := Crypto.Ed25519, X := Crypto.X25519, EC := Crypto.ECDSA, R := Crypto.RSA, T := Vectors, Cases;
 
 (* The next word of a table as BYTES and, for a PEM file, as STRING. *)
 PROCEDURE Take(table: ARRAY OF BYTE; VAR at: INTEGER; VAR text: STRING): BYTES;
@@ -43,7 +43,7 @@ BEGIN
 END Public;
 
 PROCEDURE Private(p: Ed.PublicKey; x: X.PublicKey);
-VAR at: INTEGER; seed, der, pem, one, two: BYTES; text, none, written: STRING; a, a2, empty: Ed.PrivateKey; b, b2, void: X.PrivateKey; q: Ed.PublicKey; y: X.PublicKey;
+VAR at: INTEGER; seed, der, pem, one, two: BYTES; text, none, written: STRING; a, a2, empty: Ed.PrivateKey; b, b2, void: X.PrivateKey; q: Ed.PublicKey; y: X.PublicKey; ec: EC.PublicKey; rsa: R.PublicKey;
     file: ARRAY 119 OF BYTE; short: ARRAY 48 OF BYTE; big: ARRAY 2000 OF BYTE; i: INTEGER;
 BEGIN
   at := 0; seed := Take(Cases.private, at, none);
@@ -66,13 +66,54 @@ BEGIN
   FOR i := 1 TO 2048 - 119 DO text := text + " " END;
   ASSERT(K.ReadX25519PrivateText(text, b) = K.Ok); ASSERT(K.ReadX25519PrivateText(text + " ", b) = K.TooLarge); ASSERT(K.ReadX25519PrivateText(text + "€", b) = K.TooLarge);
   ASSERT(K.ReadX25519PrivateText(text + text, b) = K.TooLarge); ASSERT(K.ReadEd25519PrivateText(text + text, a) = K.TooLarge); ASSERT(K.ReadEd25519Text(text + text, q) = K.TooLarge);
-  ASSERT(K.ReadEd25519Bytes(pem + BYTES(big), q) = K.TooLarge); ASSERT(K.ReadEd25519Text("€€", q) = K.Syntax); ASSERT(K.KindOfText(text + text) = K.Unknown)
+  ASSERT(K.ReadEd25519Bytes(pem + BYTES(big), q) = K.TooLarge); ASSERT(K.ReadEd25519Text("€€", q) = K.Syntax); ASSERT(K.KindOfText(text + text) = K.Unknown);
+  ASSERT((K.ReadX25519Bytes(pem + BYTES(big), y) = K.TooLarge) & (K.ReadECDSABytes(pem + BYTES(big), ec) = K.TooLarge) & (K.ReadRSABytes(pem + BYTES(big), rsa) = K.TooLarge));   (* fault keys-large *)
+  ASSERT((K.ReadX25519Text(text + text, y) = K.TooLarge) & (K.ReadECDSAText(text + text, ec) = K.TooLarge) & (K.ReadRSAText(text + text, rsa) = K.TooLarge))
 END Private;
+
+(* A key that was never set is refused, and what the text and the bytes held stays. *)
+PROCEDURE Unset;
+VAR p: Ed.PublicKey; x: X.PublicKey; a: Ed.PrivateKey; b: X.PrivateKey; text: STRING; data, old: BYTES; file: ARRAY 119 OF BYTE; i: INTEGER;
+BEGIN
+  text := "before"; old := BYTES("before"::bytes); data := old; FOR i := 0 TO 118 DO file[i] := 85 END;
+  ASSERT((K.WriteEd25519Text(p, text) = K.InvalidKey) & (text = "before")); ASSERT((K.WriteX25519Text(x, text) = K.InvalidKey) & (text = "before"));   (* the old text *)
+  ASSERT((K.WriteEd25519PrivateText(a, text) = K.InvalidKey) & (text = "before")); ASSERT((K.WriteX25519PrivateText(b, text) = K.InvalidKey) & (text = "before"));
+  ASSERT((K.WriteEd25519Bytes(p, data) = K.InvalidKey) & (data = old)); ASSERT((K.WriteX25519Bytes(x, data) = K.InvalidKey) & (data = old));
+  ASSERT(K.WriteEd25519Private(a, file) = K.InvalidKey); ASSERT(K.WriteX25519Private(b, file) = K.InvalidKey); FOR i := 0 TO 118 DO ASSERT(file[i] = 85) END
+END Unset;
+
+(* Proper but for one rule. *)
+PROCEDURE Rules(p: Ed.PublicKey);
+VAR text, line, none: STRING; data: BYTES; file: ARRAY 137 OF BYTE; q: Ed.PublicKey; rsa: R.PublicKey; at, i: INTEGER;
+BEGIN
+  ASSERT(K.WriteEd25519Text(p, text) = K.Ok); FOR i := 0 TO LEN(text) - 1 DO IF ORD(text[i]) # 10 THEN line := line + STR(text[i]) END END;
+  ASSERT((LEN(line) = LEN(text) - 3) & (K.ReadEd25519Text(line, q) = K.Syntax));   (* fault pem-one-line *)
+  at := 0; data := Take("301b300d06092a864886f70d0101010500030a00300702000203010001"::bytes, at, none);
+  ASSERT(K.ReadRSABytes(data, rsa) = K.Syntax);   (* fault number-empty *)
+  (* The length byte 80H, which only BER knows, before 128 bytes: the name of an algorithm, 126 bytes long. *)
+  FOR i := 0 TO 136 DO file[i] := 1 END; file[0] := 48; file[1] := 129; file[2] := 134; file[3] := 48; file[4] := 128; file[5] := 6; file[6] := 126;
+  file[133] := 3; file[134] := 2; file[135] := 0; file[136] := 0;
+  ASSERT(K.ReadEd25519Bytes(BYTES(file), q) = K.Syntax)   (* fault length-of-ber *)
+END Rules;
+
+(* The length of a private file of another kind in its three forms: a proper one is Unsupported, one that is longer than it need be is Syntax. *)
+PROCEDURE Longer;
+VAR file: ARRAY 260 OF BYTE; key: CoreEd.PrivateKey; part: Bytes.Range;
+BEGIN
+  file[0] := 48; part.start := 0;
+  file[1] := 129; file[2] := 128; part.count := 131; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Unsupported);   (* fault long-form *)
+  file[2] := 255; part.count := 258; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Unsupported);
+  file[2] := 127; part.count := 130; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Syntax);
+  file[1] := 130; file[2] := 1; part.count := 260; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Unsupported);
+  file[1] := 131; file[2] := 128; part.count := 131; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Syntax);
+  file[1] := 128; part.count := 130; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Syntax);   (* fault long-form-80 *)
+  file[1] := 127; part.count := 129; ASSERT(CoreKeys.ReadEd25519Private(file, part, key) = K.Unsupported)
+END Longer;
 
 PROCEDURE main(): INTEGER;
 VAR p: Ed.PublicKey; x: X.PublicKey;
 BEGIN
-  Public(p, x); Private(p, x);
+  Public(p, x); Private(p, x); Unset; Rules(p); Longer;
   RETURN 0
 END main;
 END Main.

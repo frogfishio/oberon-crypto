@@ -1,10 +1,10 @@
 MODULE Crypto.Internal.FieldLimbs;
 
 (* Private to this package. Numbers as limbs of 32 bits, the lowest first, each held in one
-   INTEGER as 0 through 2^32 - 1. The number of limbs n is public. The time and the memory
+   INTEGER as 0 through 2^32 - 1. The number of limbs n is public. The steps and the memory
    accesses of every procedure here depend on n only, never on the numbers:
    no IF, WHILE, &, OR or index looks at a limb, and the arithmetic cannot trap because
-   it is the modular arithmetic of SYSTEM. docs/PUBLIC-KEY.md tells how to check the machine code. *)
+   it is the modular arithmetic of SYSTEM. Whether the machine code keeps to it is not confirmed: docs/PUBLIC-KEY.md. *)
 IMPORT SYSTEM;
 
 CONST Mask* = 4294967295;

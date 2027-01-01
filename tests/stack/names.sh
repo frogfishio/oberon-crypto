@@ -35,8 +35,8 @@ compare() {
 
 scratch=$2
 LC_ALL=C; export LC_ALL
-"$1" names > "$scratch/said"
-sed 's/ leaves: .*//; s/,.*//' "$scratch/said" | sort -u > "$scratch/seen"
+"$1" 2 1 27 say | grep -v "^public|" > "$scratch/said"
+cut -d'|' -f2 "$scratch/said" | sed 's/,.*//' | grep -v '^nothing$' | sort -u > "$scratch/seen"
 compare src "$scratch/real" || { cat "$scratch/real.wrong"; exit 1; }
 
 cp -R src "$scratch/src"

@@ -1,0 +1,208 @@
+MODULE Main;
+(* Every exported constant against a number that stands here. The other tests may take a size or a limit from the library: that it is the right one is
+   said here alone. The numbers come from the standards and from LIMITS.md. tests/limits.sh sees to it that none is missing. *)
+IMPORT Crypto, Argon2id := Crypto.Argon2id, BLAKE2b := Crypto.BLAKE2b, BLAKE2s := Crypto.BLAKE2s, BLAKE3 := Crypto.BLAKE3, Core := Crypto.Core,
+  CoreBLAKE2b := Crypto.Core.BLAKE2b, CoreBLAKE2s := Crypto.Core.BLAKE2s, CoreBLAKE3 := Crypto.Core.BLAKE3, CoreECDH := Crypto.Core.ECDH,
+  CoreECDSA := Crypto.Core.ECDSA, CoreEd25519 := Crypto.Core.Ed25519, CoreHMAC256 := Crypto.Core.HMAC256, CoreHMAC384 := Crypto.Core.HMAC384,
+  CoreHMAC512 := Crypto.Core.HMAC512, CoreKeys := Crypto.Core.Keys, CoreLegacySHA1 := Crypto.Core.Legacy.SHA1, CoreMLKEM768 := Crypto.Core.MLKEM768,
+  CorePBKDF2 := Crypto.Core.PBKDF2, CoreRSA := Crypto.Core.RSA, CoreRandom := Crypto.Core.Random, CoreSHA224 := Crypto.Core.SHA224,
+  CoreSHA256 := Crypto.Core.SHA256, CoreSHA384 := Crypto.Core.SHA384, CoreSHA3x256 := Crypto.Core.SHA3x256, CoreSHA3x512 := Crypto.Core.SHA3x512,
+  CoreSHA512 := Crypto.Core.SHA512, CoreSHA512x256 := Crypto.Core.SHA512x256, CoreSHAKE128 := Crypto.Core.SHAKE128, CoreSHAKE256 := Crypto.Core.SHAKE256,
+  CoreSealedFile := Crypto.Core.SealedFile, CoreSecretBox := Crypto.Core.SecretBox, CoreX25519 := Crypto.Core.X25519,
+  CoreX25519MLKEM768 := Crypto.Core.X25519MLKEM768, ECDH := Crypto.ECDH, ECDSA := Crypto.ECDSA, Ed25519 := Crypto.Ed25519,
+  ExplicitAESGCM := Crypto.ExplicitNonce.AESGCM, ExplicitChaCha20Poly1305 := Crypto.ExplicitNonce.ChaCha20Poly1305,
+  ExplicitXChaCha20Poly1305 := Crypto.ExplicitNonce.XChaCha20Poly1305, HKDF := Crypto.HKDF, HMAC256 := Crypto.HMAC256, HMAC384 := Crypto.HMAC384,
+  HMAC512 := Crypto.HMAC512, InternalAES := Crypto.Internal.AES, InternalBLAKE2b := Crypto.Internal.BLAKE2b, InternalBoxes := Crypto.Internal.Boxes,
+  InternalChaChaPoly := Crypto.Internal.ChaChaPoly, InternalCurve25519 := Crypto.Internal.Curve25519,
+  InternalCurveEdwards := Crypto.Internal.CurveEdwards, InternalCurveKeys := Crypto.Internal.CurveKeys, InternalCurveNonce := Crypto.Internal.CurveNonce,
+  InternalDER := Crypto.Internal.DER, InternalFieldLimbs := Crypto.Internal.FieldLimbs, InternalFieldModulus := Crypto.Internal.FieldModulus,
+  InternalFieldPrime := Crypto.Internal.FieldPrime, InternalGCM := Crypto.Internal.GCM, InternalKeccak := Crypto.Internal.Keccak,
+  InternalLatticePoly := Crypto.Internal.LatticePoly, InternalMAC256 := Crypto.Internal.MAC256, InternalMAC384 := Crypto.Internal.MAC384,
+  InternalMAC512 := Crypto.Internal.MAC512, InternalNarrow := Crypto.Internal.Narrow, InternalPages := Crypto.Internal.Pages,
+  InternalWide := Crypto.Internal.Wide, Keys := Crypto.Keys, LegacySHA1 := Crypto.Legacy.SHA1, MLKEM768 := Crypto.MLKEM768, PBKDF2 := Crypto.PBKDF2,
+  Password := Crypto.Password, PasswordBox := Crypto.PasswordBox, RSA := Crypto.RSA, Random := Crypto.Random, SHA224 := Crypto.SHA224,
+  SHA256 := Crypto.SHA256, SHA384 := Crypto.SHA384, SHA3x256 := Crypto.SHA3x256, SHA3x512 := Crypto.SHA3x512, SHA512 := Crypto.SHA512,
+  SHA512x256 := Crypto.SHA512x256, SHAKE128 := Crypto.SHAKE128, SHAKE256 := Crypto.SHAKE256, Scrypt := Crypto.Scrypt, SealedFile := Crypto.SealedFile,
+  SecretBox := Crypto.SecretBox, X25519 := Crypto.X25519, X25519MLKEM768 := Crypto.X25519MLKEM768;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  ASSERT(Argon2id.InvalidKey = 5); ASSERT(Argon2id.InvalidRange = 1); ASSERT(Argon2id.MaxLanes = 64); ASSERT(Argon2id.MaxMemory = 262144);
+  ASSERT(Argon2id.MaxWork = 1048576); ASSERT(Argon2id.MinOutput = 4); ASSERT(Argon2id.MinSalt = 8); ASSERT(Argon2id.NoMemory = 11); ASSERT(Argon2id.Ok = 0);
+  ASSERT(Argon2id.TooLarge = 3);
+  ASSERT(BLAKE2b.Closed = 2); ASSERT(BLAKE2b.InvalidKey = 5); ASSERT(BLAKE2b.InvalidRange = 1); ASSERT(BLAKE2b.MaxBytes = 9223372036854775807);
+  ASSERT(BLAKE2b.MaxKey = 64); ASSERT(BLAKE2b.Ok = 0); ASSERT(BLAKE2b.Size = 64); ASSERT(BLAKE2b.TooLarge = 3);
+  ASSERT(BLAKE2s.Closed = 2); ASSERT(BLAKE2s.InvalidKey = 5); ASSERT(BLAKE2s.InvalidRange = 1); ASSERT(BLAKE2s.MaxBytes = 9223372036854775807);
+  ASSERT(BLAKE2s.MaxKey = 32); ASSERT(BLAKE2s.Ok = 0); ASSERT(BLAKE2s.Size = 32); ASSERT(BLAKE2s.TooLarge = 3);
+  ASSERT(BLAKE3.Closed = 2); ASSERT(BLAKE3.InvalidKey = 5); ASSERT(BLAKE3.InvalidRange = 1); ASSERT(BLAKE3.MaxBytes = 9223372036854775807); ASSERT(BLAKE3.Ok = 0);
+  ASSERT(BLAKE3.Size = 32); ASSERT(BLAKE3.TooLarge = 3);
+  ASSERT(Crypto.Changed = 12); ASSERT(Crypto.Closed = 2);
+  ASSERT(CoreBLAKE2b.Closed = 2); ASSERT(CoreBLAKE2b.InvalidKey = 5); ASSERT(CoreBLAKE2b.InvalidRange = 1); ASSERT(CoreBLAKE2b.MaxBytes = 9223372036854775807);
+  ASSERT(CoreBLAKE2b.MaxKey = 64); ASSERT(CoreBLAKE2b.Ok = 0); ASSERT(CoreBLAKE2b.Size = 64); ASSERT(CoreBLAKE2b.TooLarge = 3);
+  ASSERT(CoreBLAKE2s.Closed = 2); ASSERT(CoreBLAKE2s.InvalidKey = 5); ASSERT(CoreBLAKE2s.InvalidRange = 1); ASSERT(CoreBLAKE2s.MaxBytes = 9223372036854775807);
+  ASSERT(CoreBLAKE2s.MaxKey = 32); ASSERT(CoreBLAKE2s.Ok = 0); ASSERT(CoreBLAKE2s.Size = 32); ASSERT(CoreBLAKE2s.TooLarge = 3);
+  ASSERT(CoreBLAKE3.Closed = 2); ASSERT(CoreBLAKE3.InvalidKey = 5); ASSERT(CoreBLAKE3.InvalidRange = 1); ASSERT(CoreBLAKE3.MaxBytes = 9223372036854775807);
+  ASSERT(CoreBLAKE3.Ok = 0); ASSERT(CoreBLAKE3.Size = 32); ASSERT(CoreBLAKE3.TooLarge = 3);
+  ASSERT(Core.Changed = 12); ASSERT(Core.Closed = 2);
+  ASSERT(CoreECDH.InvalidKey = 5); ASSERT(CoreECDH.InvalidRange = 1); ASSERT(CoreECDH.MaxPublic = 97); ASSERT(CoreECDH.Ok = 0); ASSERT(CoreECDH.P256 = 256);
+  ASSERT(CoreECDH.P384 = 384); ASSERT(CoreECDH.Unavailable = 4);
+  ASSERT(CoreECDSA.DER = 1); ASSERT(CoreECDSA.Fixed = 2); ASSERT(CoreECDSA.InvalidKey = 5); ASSERT(CoreECDSA.InvalidRange = 1); ASSERT(CoreECDSA.MaxFixed = 96);
+  ASSERT(CoreECDSA.MaxPublic = 97); ASSERT(CoreECDSA.MaxSignature = 104); ASSERT(CoreECDSA.NoSpace = 7); ASSERT(CoreECDSA.NotAuthentic = 6); ASSERT(CoreECDSA.Ok = 0);
+  ASSERT(CoreECDSA.P256 = 256); ASSERT(CoreECDSA.P384 = 384); ASSERT(CoreECDSA.Unavailable = 4); ASSERT(CoreECDSA.Unsupported = 10);
+  ASSERT(CoreEd25519.Changed = 12); ASSERT(CoreEd25519.InvalidKey = 5); ASSERT(CoreEd25519.InvalidRange = 1); ASSERT(CoreEd25519.NotAuthentic = 6);
+  ASSERT(CoreEd25519.Ok = 0); ASSERT(CoreEd25519.SignatureSize = 64); ASSERT(CoreEd25519.Size = 32); ASSERT(CoreEd25519.Unavailable = 4);
+  ASSERT(CoreHMAC256.Closed = 2); ASSERT(CoreHMAC256.InvalidKey = 5); ASSERT(CoreHMAC256.InvalidRange = 1); ASSERT(CoreHMAC256.MinKey = 16);
+  ASSERT(CoreHMAC256.Ok = 0); ASSERT(CoreHMAC256.Size = 32); ASSERT(CoreHMAC256.TooLarge = 3);
+  ASSERT(CoreHMAC384.Closed = 2); ASSERT(CoreHMAC384.InvalidKey = 5); ASSERT(CoreHMAC384.InvalidRange = 1); ASSERT(CoreHMAC384.MinKey = 16);
+  ASSERT(CoreHMAC384.Ok = 0); ASSERT(CoreHMAC384.Size = 48); ASSERT(CoreHMAC384.TooLarge = 3);
+  ASSERT(CoreHMAC512.Closed = 2); ASSERT(CoreHMAC512.InvalidKey = 5); ASSERT(CoreHMAC512.InvalidRange = 1); ASSERT(CoreHMAC512.MinKey = 16);
+  ASSERT(CoreHMAC512.Ok = 0); ASSERT(CoreHMAC512.Size = 64); ASSERT(CoreHMAC512.TooLarge = 3);
+  ASSERT(Core.InvalidKey = 5); ASSERT(Core.InvalidRange = 1);
+  ASSERT(CoreKeys.Ed25519 = 1); ASSERT(CoreKeys.Ed25519PrivateDER = 48); ASSERT(CoreKeys.Ed25519PrivatePEM = 119); ASSERT(CoreKeys.Ed25519PublicDER = 44);
+  ASSERT(CoreKeys.Ed25519PublicPEM = 113); ASSERT(CoreKeys.InvalidKey = 5); ASSERT(CoreKeys.InvalidRange = 1); ASSERT(CoreKeys.MaxBytes = 2048);
+  ASSERT(CoreKeys.Ok = 0); ASSERT(CoreKeys.P256 = 256); ASSERT(CoreKeys.P384 = 384); ASSERT(CoreKeys.RSA = 3); ASSERT(CoreKeys.Syntax = 9);
+  ASSERT(CoreKeys.TooLarge = 3); ASSERT(CoreKeys.Unknown = 0); ASSERT(CoreKeys.Unsupported = 10); ASSERT(CoreKeys.X25519 = 2); ASSERT(CoreKeys.X25519PrivateDER = 48);
+  ASSERT(CoreKeys.X25519PrivatePEM = 119); ASSERT(CoreKeys.X25519PublicDER = 44); ASSERT(CoreKeys.X25519PublicPEM = 113);
+  ASSERT(CoreLegacySHA1.Closed = 2); ASSERT(CoreLegacySHA1.InvalidRange = 1); ASSERT(CoreLegacySHA1.MaxBytes = 2305843009213693951); ASSERT(CoreLegacySHA1.Ok = 0);
+  ASSERT(CoreLegacySHA1.Size = 20); ASSERT(CoreLegacySHA1.TooLarge = 3);
+  ASSERT(CoreMLKEM768.CiphertextSize = 1088); ASSERT(CoreMLKEM768.ExpandedSize = 2400); ASSERT(CoreMLKEM768.InvalidKey = 5); ASSERT(CoreMLKEM768.InvalidRange = 1);
+  ASSERT(CoreMLKEM768.Ok = 0); ASSERT(CoreMLKEM768.PublicSize = 1184); ASSERT(CoreMLKEM768.SecretSize = 32); ASSERT(CoreMLKEM768.SeedSize = 64);
+  ASSERT(CoreMLKEM768.Unavailable = 4); ASSERT(CoreMLKEM768.Unsupported = 10);
+  ASSERT(Core.NoMemory = 11); ASSERT(Core.NoSpace = 7); ASSERT(Core.NotAuthentic = 6); ASSERT(Core.NotText = 8); ASSERT(Core.Ok = 0);
+  ASSERT(CorePBKDF2.InvalidKey = 5); ASSERT(CorePBKDF2.InvalidRange = 1); ASSERT(CorePBKDF2.MaxIterations = 100000000); ASSERT(CorePBKDF2.Ok = 0);
+  ASSERT(CorePBKDF2.TooLarge = 3);
+  ASSERT(CoreRSA.InvalidKey = 5); ASSERT(CoreRSA.InvalidRange = 1); ASSERT(CoreRSA.MaxBits = 8192); ASSERT(CoreRSA.MaxSignature = 1024);
+  ASSERT(CoreRSA.MinBits = 2048); ASSERT(CoreRSA.MinExponent = 65537); ASSERT(CoreRSA.NotAuthentic = 6); ASSERT(CoreRSA.Ok = 0); ASSERT(CoreRSA.PS256 = 4);
+  ASSERT(CoreRSA.PS384 = 5); ASSERT(CoreRSA.PS512 = 6); ASSERT(CoreRSA.RS256 = 1); ASSERT(CoreRSA.RS384 = 2); ASSERT(CoreRSA.RS512 = 3);
+  ASSERT(CoreRandom.InvalidRange = 1); ASSERT(CoreRandom.Ok = 0); ASSERT(CoreRandom.Unavailable = 4);
+  ASSERT(CoreSHA224.Closed = 2); ASSERT(CoreSHA224.InvalidRange = 1); ASSERT(CoreSHA224.MaxBytes = 2305843009213693951); ASSERT(CoreSHA224.Ok = 0);
+  ASSERT(CoreSHA224.Size = 28); ASSERT(CoreSHA224.TooLarge = 3);
+  ASSERT(CoreSHA256.Closed = 2); ASSERT(CoreSHA256.InvalidRange = 1); ASSERT(CoreSHA256.MaxBytes = 2305843009213693951); ASSERT(CoreSHA256.Ok = 0);
+  ASSERT(CoreSHA256.Size = 32); ASSERT(CoreSHA256.TooLarge = 3);
+  ASSERT(CoreSHA384.Closed = 2); ASSERT(CoreSHA384.InvalidRange = 1); ASSERT(CoreSHA384.MaxBytes = 9223372036854775807); ASSERT(CoreSHA384.Ok = 0);
+  ASSERT(CoreSHA384.Size = 48); ASSERT(CoreSHA384.TooLarge = 3);
+  ASSERT(CoreSHA3x256.Closed = 2); ASSERT(CoreSHA3x256.InvalidRange = 1); ASSERT(CoreSHA3x256.MaxBytes = 9223372036854775807); ASSERT(CoreSHA3x256.Ok = 0);
+  ASSERT(CoreSHA3x256.Size = 32); ASSERT(CoreSHA3x256.TooLarge = 3);
+  ASSERT(CoreSHA3x512.Closed = 2); ASSERT(CoreSHA3x512.InvalidRange = 1); ASSERT(CoreSHA3x512.MaxBytes = 9223372036854775807); ASSERT(CoreSHA3x512.Ok = 0);
+  ASSERT(CoreSHA3x512.Size = 64); ASSERT(CoreSHA3x512.TooLarge = 3);
+  ASSERT(CoreSHA512.Closed = 2); ASSERT(CoreSHA512.InvalidRange = 1); ASSERT(CoreSHA512.MaxBytes = 9223372036854775807); ASSERT(CoreSHA512.Ok = 0);
+  ASSERT(CoreSHA512.Size = 64); ASSERT(CoreSHA512.TooLarge = 3);
+  ASSERT(CoreSHA512x256.Closed = 2); ASSERT(CoreSHA512x256.InvalidRange = 1); ASSERT(CoreSHA512x256.MaxBytes = 9223372036854775807); ASSERT(CoreSHA512x256.Ok = 0);
+  ASSERT(CoreSHA512x256.Size = 32); ASSERT(CoreSHA512x256.TooLarge = 3);
+  ASSERT(CoreSHAKE128.Closed = 2); ASSERT(CoreSHAKE128.InvalidRange = 1); ASSERT(CoreSHAKE128.MaxBytes = 9223372036854775807); ASSERT(CoreSHAKE128.Ok = 0);
+  ASSERT(CoreSHAKE128.TooLarge = 3);
+  ASSERT(CoreSHAKE256.Closed = 2); ASSERT(CoreSHAKE256.InvalidRange = 1); ASSERT(CoreSHAKE256.MaxBytes = 9223372036854775807); ASSERT(CoreSHAKE256.Ok = 0);
+  ASSERT(CoreSHAKE256.TooLarge = 3);
+  ASSERT(CoreSealedFile.ChunkSize = 65536); ASSERT(CoreSealedFile.Closed = 2); ASSERT(CoreSealedFile.HeaderSize = 16); ASSERT(CoreSealedFile.InvalidKey = 5);
+  ASSERT(CoreSealedFile.InvalidRange = 1); ASSERT(CoreSealedFile.KeySize = 32); ASSERT(CoreSealedFile.NoSpace = 7); ASSERT(CoreSealedFile.NotAuthentic = 6);
+  ASSERT(CoreSealedFile.Ok = 0); ASSERT(CoreSealedFile.TagSize = 16); ASSERT(CoreSealedFile.Unavailable = 4);
+  ASSERT(CoreSecretBox.InvalidKey = 5); ASSERT(CoreSecretBox.InvalidRange = 1); ASSERT(CoreSecretBox.KeySize = 32); ASSERT(CoreSecretBox.MaxText = 274877906880);
+  ASSERT(CoreSecretBox.NoSpace = 7); ASSERT(CoreSecretBox.NonceSize = 24); ASSERT(CoreSecretBox.NotAuthentic = 6); ASSERT(CoreSecretBox.Ok = 0);
+  ASSERT(CoreSecretBox.Overhead = 40); ASSERT(CoreSecretBox.TagSize = 16); ASSERT(CoreSecretBox.TooLarge = 3); ASSERT(CoreSecretBox.Unavailable = 4);
+  ASSERT(Core.Syntax = 9); ASSERT(Core.TooLarge = 3); ASSERT(Core.Unavailable = 4); ASSERT(Core.Unsupported = 10);
+  ASSERT(CoreX25519.InvalidKey = 5); ASSERT(CoreX25519.InvalidRange = 1); ASSERT(CoreX25519.Ok = 0); ASSERT(CoreX25519.Size = 32); ASSERT(CoreX25519.Unavailable = 4);
+  ASSERT(CoreX25519MLKEM768.CiphertextSize = 1120); ASSERT(CoreX25519MLKEM768.InvalidKey = 5); ASSERT(CoreX25519MLKEM768.InvalidRange = 1);
+  ASSERT(CoreX25519MLKEM768.Ok = 0); ASSERT(CoreX25519MLKEM768.PublicSize = 1216); ASSERT(CoreX25519MLKEM768.SecretSize = 64);
+  ASSERT(CoreX25519MLKEM768.Unavailable = 4);
+  ASSERT(ECDH.InvalidKey = 5); ASSERT(ECDH.InvalidRange = 1); ASSERT(ECDH.Ok = 0); ASSERT(ECDH.P256 = 256); ASSERT(ECDH.P384 = 384); ASSERT(ECDH.Unavailable = 4);
+  ASSERT(ECDSA.DER = 1); ASSERT(ECDSA.Fixed = 2); ASSERT(ECDSA.InvalidKey = 5); ASSERT(ECDSA.InvalidRange = 1); ASSERT(ECDSA.NotAuthentic = 6); ASSERT(ECDSA.Ok = 0);
+  ASSERT(ECDSA.P256 = 256); ASSERT(ECDSA.P384 = 384); ASSERT(ECDSA.Unavailable = 4); ASSERT(ECDSA.Unsupported = 10);
+  ASSERT(Ed25519.Changed = 12); ASSERT(Ed25519.InvalidKey = 5); ASSERT(Ed25519.InvalidRange = 1); ASSERT(Ed25519.NotAuthentic = 6); ASSERT(Ed25519.Ok = 0);
+  ASSERT(Ed25519.SignatureSize = 64); ASSERT(Ed25519.Size = 32); ASSERT(Ed25519.Unavailable = 4);
+  ASSERT(ExplicitAESGCM.Closed = 2); ASSERT(ExplicitAESGCM.InvalidKey = 5); ASSERT(ExplicitAESGCM.InvalidRange = 1); ASSERT(ExplicitAESGCM.KeySize = 32);
+  ASSERT(ExplicitAESGCM.MaxAssociated = 1152921504606846975); ASSERT(ExplicitAESGCM.MaxText = 68719476704); ASSERT(ExplicitAESGCM.NonceSize = 12);
+  ASSERT(ExplicitAESGCM.NotAuthentic = 6); ASSERT(ExplicitAESGCM.Ok = 0); ASSERT(ExplicitAESGCM.TagSize = 16); ASSERT(ExplicitAESGCM.TooLarge = 3);
+  ASSERT(ExplicitChaCha20Poly1305.Closed = 2); ASSERT(ExplicitChaCha20Poly1305.InvalidKey = 5); ASSERT(ExplicitChaCha20Poly1305.InvalidRange = 1);
+  ASSERT(ExplicitChaCha20Poly1305.KeySize = 32); ASSERT(ExplicitChaCha20Poly1305.MaxAssociated = 9223372036854775807);
+  ASSERT(ExplicitChaCha20Poly1305.MaxText = 274877906880); ASSERT(ExplicitChaCha20Poly1305.NonceSize = 12); ASSERT(ExplicitChaCha20Poly1305.NotAuthentic = 6);
+  ASSERT(ExplicitChaCha20Poly1305.Ok = 0); ASSERT(ExplicitChaCha20Poly1305.TagSize = 16); ASSERT(ExplicitChaCha20Poly1305.TooLarge = 3);
+  ASSERT(ExplicitXChaCha20Poly1305.Closed = 2); ASSERT(ExplicitXChaCha20Poly1305.InvalidKey = 5); ASSERT(ExplicitXChaCha20Poly1305.InvalidRange = 1);
+  ASSERT(ExplicitXChaCha20Poly1305.KeySize = 32); ASSERT(ExplicitXChaCha20Poly1305.MaxAssociated = 9223372036854775807);
+  ASSERT(ExplicitXChaCha20Poly1305.MaxText = 274877906880); ASSERT(ExplicitXChaCha20Poly1305.NonceSize = 24); ASSERT(ExplicitXChaCha20Poly1305.NotAuthentic = 6);
+  ASSERT(ExplicitXChaCha20Poly1305.Ok = 0); ASSERT(ExplicitXChaCha20Poly1305.TagSize = 16); ASSERT(ExplicitXChaCha20Poly1305.TooLarge = 3);
+  ASSERT(HKDF.InvalidKey = 5); ASSERT(HKDF.InvalidRange = 1); ASSERT(HKDF.Ok = 0); ASSERT(HKDF.TooLarge = 3);
+  ASSERT(HMAC256.Closed = 2); ASSERT(HMAC256.InvalidKey = 5); ASSERT(HMAC256.InvalidRange = 1); ASSERT(HMAC256.MinKey = 16); ASSERT(HMAC256.Ok = 0);
+  ASSERT(HMAC256.Size = 32); ASSERT(HMAC256.TooLarge = 3);
+  ASSERT(HMAC384.Closed = 2); ASSERT(HMAC384.InvalidKey = 5); ASSERT(HMAC384.InvalidRange = 1); ASSERT(HMAC384.MinKey = 16); ASSERT(HMAC384.Ok = 0);
+  ASSERT(HMAC384.Size = 48); ASSERT(HMAC384.TooLarge = 3);
+  ASSERT(HMAC512.Closed = 2); ASSERT(HMAC512.InvalidKey = 5); ASSERT(HMAC512.InvalidRange = 1); ASSERT(HMAC512.MinKey = 16); ASSERT(HMAC512.Ok = 0);
+  ASSERT(HMAC512.Size = 64); ASSERT(HMAC512.TooLarge = 3);
+  ASSERT(InternalAES.Batch = 64);
+  ASSERT(InternalBLAKE2b.Closed = 2); ASSERT(InternalBLAKE2b.InvalidKey = 5); ASSERT(InternalBLAKE2b.InvalidRange = 1);
+  ASSERT(InternalBLAKE2b.MaxBytes = 9223372036854775807); ASSERT(InternalBLAKE2b.MaxKey = 64); ASSERT(InternalBLAKE2b.Ok = 0); ASSERT(InternalBLAKE2b.Size = 64);
+  ASSERT(InternalBLAKE2b.TooLarge = 3);
+  ASSERT(InternalBoxes.NonceSize = 24); ASSERT(InternalBoxes.Overhead = 40); ASSERT(InternalBoxes.TagSize = 16);
+  ASSERT(InternalChaChaPoly.KeySize = 32); ASSERT(InternalChaChaPoly.MaxAssociated = 9223372036854775807); ASSERT(InternalChaChaPoly.MaxText = 274877906880);
+  ASSERT(InternalChaChaPoly.TagSize = 16);
+  ASSERT(InternalCurve25519.Size = 32);
+  ASSERT(InternalCurveEdwards.Size = 32);
+  ASSERT(InternalCurveKeys.MaxPublic = 97); ASSERT(InternalCurveKeys.MaxScalar = 48); ASSERT(InternalCurveKeys.P256 = 256); ASSERT(InternalCurveKeys.P384 = 384);
+  ASSERT(InternalCurveNonce.Size = 32);
+  ASSERT(InternalDER.Integer = 2); ASSERT(InternalDER.Sequence = 48);
+  ASSERT(InternalFieldLimbs.Mask = 4294967295);
+  ASSERT(InternalFieldModulus.MaxBytes = 1024);
+  ASSERT(InternalFieldPrime.MaxLimbs = 12);
+  ASSERT(InternalGCM.KeySize = 32); ASSERT(InternalGCM.MaxAssociated = 1152921504606846975); ASSERT(InternalGCM.MaxText = 68719476704);
+  ASSERT(InternalGCM.TagSize = 16);
+  ASSERT(InternalKeccak.MaxBytes = 9223372036854775807);
+  ASSERT(InternalLatticePoly.N = 256); ASSERT(InternalLatticePoly.Q = 3329);
+  ASSERT(InternalMAC256.Closed = 2); ASSERT(InternalMAC256.InvalidKey = 5); ASSERT(InternalMAC256.InvalidRange = 1); ASSERT(InternalMAC256.MinKey = 16);
+  ASSERT(InternalMAC256.Ok = 0); ASSERT(InternalMAC256.Size = 32); ASSERT(InternalMAC256.TooLarge = 3);
+  ASSERT(InternalMAC384.Closed = 2); ASSERT(InternalMAC384.InvalidKey = 5); ASSERT(InternalMAC384.InvalidRange = 1); ASSERT(InternalMAC384.MinKey = 16);
+  ASSERT(InternalMAC384.Ok = 0); ASSERT(InternalMAC384.Size = 48); ASSERT(InternalMAC384.TooLarge = 3);
+  ASSERT(InternalMAC512.Closed = 2); ASSERT(InternalMAC512.InvalidKey = 5); ASSERT(InternalMAC512.InvalidRange = 1); ASSERT(InternalMAC512.MinKey = 16);
+  ASSERT(InternalMAC512.Ok = 0); ASSERT(InternalMAC512.Size = 64); ASSERT(InternalMAC512.TooLarge = 3);
+  ASSERT(InternalNarrow.MaxBytes = 2305843009213693951);
+  ASSERT(InternalPages.MaxKiB = 262144); ASSERT(InternalPages.Words = 8192);
+  ASSERT(InternalWide.MaxBytes = 9223372036854775807);
+  ASSERT(Crypto.InvalidKey = 5); ASSERT(Crypto.InvalidRange = 1);
+  ASSERT(Keys.Ed25519 = 1); ASSERT(Keys.Ed25519PrivateDER = 48); ASSERT(Keys.Ed25519PrivatePEM = 119); ASSERT(Keys.InvalidKey = 5); ASSERT(Keys.InvalidRange = 1);
+  ASSERT(Keys.MaxBytes = 2048); ASSERT(Keys.Ok = 0); ASSERT(Keys.P256 = 256); ASSERT(Keys.P384 = 384); ASSERT(Keys.RSA = 3); ASSERT(Keys.Syntax = 9);
+  ASSERT(Keys.TooLarge = 3); ASSERT(Keys.Unknown = 0); ASSERT(Keys.Unsupported = 10); ASSERT(Keys.X25519 = 2); ASSERT(Keys.X25519PrivateDER = 48);
+  ASSERT(Keys.X25519PrivatePEM = 119);
+  ASSERT(LegacySHA1.Closed = 2); ASSERT(LegacySHA1.InvalidRange = 1); ASSERT(LegacySHA1.MaxBytes = 2305843009213693951); ASSERT(LegacySHA1.Ok = 0);
+  ASSERT(LegacySHA1.Size = 20); ASSERT(LegacySHA1.TooLarge = 3);
+  ASSERT(MLKEM768.CiphertextSize = 1088); ASSERT(MLKEM768.ExpandedSize = 2400); ASSERT(MLKEM768.InvalidKey = 5); ASSERT(MLKEM768.InvalidRange = 1);
+  ASSERT(MLKEM768.Ok = 0); ASSERT(MLKEM768.PublicSize = 1184); ASSERT(MLKEM768.SecretSize = 32); ASSERT(MLKEM768.SeedSize = 64); ASSERT(MLKEM768.Unavailable = 4);
+  ASSERT(MLKEM768.Unsupported = 10);
+  ASSERT(Crypto.NoMemory = 11); ASSERT(Crypto.NoSpace = 7); ASSERT(Crypto.NotAuthentic = 6); ASSERT(Crypto.NotText = 8); ASSERT(Crypto.Ok = 0);
+  ASSERT(PBKDF2.InvalidKey = 5); ASSERT(PBKDF2.InvalidRange = 1); ASSERT(PBKDF2.MaxIterations = 100000000); ASSERT(PBKDF2.Ok = 0); ASSERT(PBKDF2.TooLarge = 3);
+  ASSERT(Password.InvalidKey = 5); ASSERT(Password.InvalidRange = 1); ASSERT(Password.NoMemory = 11); ASSERT(Password.NotAuthentic = 6); ASSERT(Password.Ok = 0);
+  ASSERT(Password.Syntax = 9); ASSERT(Password.TooLarge = 3); ASSERT(Password.Unavailable = 4); ASSERT(Password.Unsupported = 10);
+  ASSERT(PasswordBox.InvalidKey = 5); ASSERT(PasswordBox.InvalidRange = 1); ASSERT(PasswordBox.KeyBytes = 130); ASSERT(PasswordBox.NoMemory = 11);
+  ASSERT(PasswordBox.NotAuthentic = 6); ASSERT(PasswordBox.NotText = 8); ASSERT(PasswordBox.Ok = 0); ASSERT(PasswordBox.Overhead = 98);
+  ASSERT(PasswordBox.Syntax = 9); ASSERT(PasswordBox.TooLarge = 3); ASSERT(PasswordBox.Unavailable = 4); ASSERT(PasswordBox.Unsupported = 10);
+  ASSERT(RSA.InvalidKey = 5); ASSERT(RSA.InvalidRange = 1); ASSERT(RSA.MaxBits = 8192); ASSERT(RSA.MinBits = 2048); ASSERT(RSA.NotAuthentic = 6); ASSERT(RSA.Ok = 0);
+  ASSERT(RSA.PS256 = 4); ASSERT(RSA.PS384 = 5); ASSERT(RSA.PS512 = 6); ASSERT(RSA.RS256 = 1); ASSERT(RSA.RS384 = 2); ASSERT(RSA.RS512 = 3);
+  ASSERT(Random.InvalidRange = 1); ASSERT(Random.MaxBytes = 16777216); ASSERT(Random.Ok = 0); ASSERT(Random.TooLarge = 3); ASSERT(Random.Unavailable = 4);
+  ASSERT(SHA224.Closed = 2); ASSERT(SHA224.InvalidRange = 1); ASSERT(SHA224.MaxBytes = 2305843009213693951); ASSERT(SHA224.Ok = 0); ASSERT(SHA224.Size = 28);
+  ASSERT(SHA224.TooLarge = 3);
+  ASSERT(SHA256.Closed = 2); ASSERT(SHA256.InvalidRange = 1); ASSERT(SHA256.MaxBytes = 2305843009213693951); ASSERT(SHA256.Ok = 0); ASSERT(SHA256.Size = 32);
+  ASSERT(SHA256.TooLarge = 3);
+  ASSERT(SHA384.Closed = 2); ASSERT(SHA384.InvalidRange = 1); ASSERT(SHA384.MaxBytes = 9223372036854775807); ASSERT(SHA384.Ok = 0); ASSERT(SHA384.Size = 48);
+  ASSERT(SHA384.TooLarge = 3);
+  ASSERT(SHA3x256.Closed = 2); ASSERT(SHA3x256.InvalidRange = 1); ASSERT(SHA3x256.MaxBytes = 9223372036854775807); ASSERT(SHA3x256.Ok = 0);
+  ASSERT(SHA3x256.Size = 32); ASSERT(SHA3x256.TooLarge = 3);
+  ASSERT(SHA3x512.Closed = 2); ASSERT(SHA3x512.InvalidRange = 1); ASSERT(SHA3x512.MaxBytes = 9223372036854775807); ASSERT(SHA3x512.Ok = 0);
+  ASSERT(SHA3x512.Size = 64); ASSERT(SHA3x512.TooLarge = 3);
+  ASSERT(SHA512.Closed = 2); ASSERT(SHA512.InvalidRange = 1); ASSERT(SHA512.MaxBytes = 9223372036854775807); ASSERT(SHA512.Ok = 0); ASSERT(SHA512.Size = 64);
+  ASSERT(SHA512.TooLarge = 3);
+  ASSERT(SHA512x256.Closed = 2); ASSERT(SHA512x256.InvalidRange = 1); ASSERT(SHA512x256.MaxBytes = 9223372036854775807); ASSERT(SHA512x256.Ok = 0);
+  ASSERT(SHA512x256.Size = 32); ASSERT(SHA512x256.TooLarge = 3);
+  ASSERT(SHAKE128.Closed = 2); ASSERT(SHAKE128.InvalidRange = 1); ASSERT(SHAKE128.MaxBytes = 9223372036854775807); ASSERT(SHAKE128.Ok = 0);
+  ASSERT(SHAKE128.TooLarge = 3);
+  ASSERT(SHAKE256.Closed = 2); ASSERT(SHAKE256.InvalidRange = 1); ASSERT(SHAKE256.MaxBytes = 9223372036854775807); ASSERT(SHAKE256.Ok = 0);
+  ASSERT(SHAKE256.TooLarge = 3);
+  ASSERT(Scrypt.InvalidKey = 5); ASSERT(Scrypt.InvalidRange = 1); ASSERT(Scrypt.MaxBlock = 32); ASSERT(Scrypt.MaxMemory = 262144); ASSERT(Scrypt.MaxWork = 1048576);
+  ASSERT(Scrypt.NoMemory = 11); ASSERT(Scrypt.Ok = 0); ASSERT(Scrypt.TooLarge = 3);
+  ASSERT(SealedFile.Closed = 2); ASSERT(SealedFile.InvalidKey = 5); ASSERT(SealedFile.InvalidRange = 1); ASSERT(SealedFile.KeySize = 32);
+  ASSERT(SealedFile.NotAuthentic = 6); ASSERT(SealedFile.Ok = 0); ASSERT(SealedFile.Unavailable = 4);
+  ASSERT(SecretBox.InvalidKey = 5); ASSERT(SecretBox.InvalidRange = 1); ASSERT(SecretBox.KeySize = 32); ASSERT(SecretBox.NotAuthentic = 6);
+  ASSERT(SecretBox.NotText = 8); ASSERT(SecretBox.Ok = 0); ASSERT(SecretBox.Overhead = 40); ASSERT(SecretBox.TooLarge = 3); ASSERT(SecretBox.Unavailable = 4);
+  ASSERT(Crypto.Syntax = 9); ASSERT(Crypto.TooLarge = 3); ASSERT(Crypto.Unavailable = 4); ASSERT(Crypto.Unsupported = 10);
+  ASSERT(X25519.InvalidKey = 5); ASSERT(X25519.InvalidRange = 1); ASSERT(X25519.Ok = 0); ASSERT(X25519.Size = 32); ASSERT(X25519.Unavailable = 4);
+  ASSERT(X25519MLKEM768.CiphertextSize = 1120); ASSERT(X25519MLKEM768.InvalidKey = 5); ASSERT(X25519MLKEM768.InvalidRange = 1); ASSERT(X25519MLKEM768.Ok = 0);
+  ASSERT(X25519MLKEM768.PublicSize = 1216); ASSERT(X25519MLKEM768.SecretSize = 64); ASSERT(X25519MLKEM768.Unavailable = 4);
+  RETURN 0
+END main;
+END Main.

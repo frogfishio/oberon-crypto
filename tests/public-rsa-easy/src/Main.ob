@@ -34,6 +34,8 @@ BEGIN
   ASSERT(R.ImportPublic(empty, exponent, key) = R.InvalidKey); ASSERT(R.ImportPublic(modulus, empty, key) = R.InvalidKey);
   ASSERT(R.ImportPublic(modulus + modulus + modulus + modulus + exponent, empty, key) = R.InvalidKey); ASSERT(R.ImportPublic(modulus, modulus, key) = R.InvalidKey);
   ASSERT(R.BitsOf(key) = 2048); ASSERT(R.BitsOf(none) = 0);
+  (* The longest modulus. Only the import is looked at. *)
+  ASSERT(R.ImportPublic(modulus + modulus + modulus + modulus, exponent, key) = R.Ok); ASSERT(R.BitsOf(key) = R.MaxBits);   (* fault rsa-longest *)
   RETURN 0
 END main;
 END Main.

@@ -17,7 +17,7 @@ PROCEDURE Published;
 VAR digest: H.Digest; s: H.State; data: ARRAY 1000 OF BYTE; i: INTEGER;
 BEGIN
   H.Open(s); ASSERT(H.Finish(s, digest) = H.Ok);
-  ASSERT(T.Same(digest, "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9"::bytes));
+  ASSERT(T.Same(digest, "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9"::bytes));   (* fault blake2s-order *)
   H.Hash(""::bytes, digest);
   ASSERT(T.Same(digest, "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9"::bytes));
   H.Hash("abc"::bytes, digest);
@@ -133,11 +133,11 @@ END Refusals;
 PROCEDURE Limit;
 VAR s, before: H.State; a, b: H.Digest;
 BEGIN
-  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1); before := s;
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854775806); before := s;
   Refuse(s, 0, 2, H.TooLarge); Refuse(s, 0, LEN(T.data), H.TooLarge); Refuse(s, 0, 0, H.Ok);
   ASSERT(H.Finish(s, a) = H.Ok); ASSERT(H.Finish(before, b) = H.Ok);
   ASSERT(Bytes.Equal(a, b));
-  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1);
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854775806);
   Refuse(s, 0, 1, H.Ok); Refuse(s, 0, 1, H.TooLarge); Refuse(s, 0, 0, H.Ok)
 END Limit;
 

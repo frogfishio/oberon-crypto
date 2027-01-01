@@ -110,7 +110,13 @@ BEGIN
   ASSERT((K.SHA256Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA256Range(start, front, start, bad, salt, b) = K.InvalidRange)); (* a bad part *)
   ASSERT((K.SHA384Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA512Range(start, front, start, bad, salt, b) = K.InvalidRange));
   ASSERT(B.DeriveKeyRange(salt, start, bad, b) = B.InvalidRange); bad.start := 0; bad.count := 0;
-  ASSERT((B.DeriveKeyRange(salt, start, bad, b) = B.InvalidKey) & (K.SHA256Range(start, bad, start, back, salt, b) = K.InvalidKey)); ASSERT(T.Same(a, b))
+  ASSERT((B.DeriveKeyRange(salt, start, bad, b) = B.InvalidKey) & (K.SHA256Range(start, bad, start, back, salt, b) = K.InvalidKey)); ASSERT(T.Same(a, b));
+  (* Nothing, from before the first byte: this is a bad part and not an empty one. *)
+  bad.start := -1;
+  ASSERT((K.SHA256Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA256Range(start, front, start, bad, salt, b) = K.InvalidRange));
+  ASSERT((K.SHA384Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA384Range(start, front, start, bad, salt, b) = K.InvalidRange));
+  ASSERT((K.SHA512Range(start, bad, start, back, salt, b) = K.InvalidRange) & (K.SHA512Range(start, front, start, bad, salt, b) = K.InvalidRange));   (* fault nothing-outside *)
+  ASSERT(T.Same(a, b))
 END Parts;
 
 PROCEDURE Check*;

@@ -133,11 +133,11 @@ END Refusals;
 PROCEDURE Limit;
 VAR s, before: H.State; a, b: H.Digest;
 BEGIN
-  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1); before := s;
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213693950); before := s;
   Refuse(s, 0, 2, H.TooLarge); Refuse(s, 0, LEN(T.data), H.TooLarge); Refuse(s, 0, 0, H.Ok);
   ASSERT(H.Finish(s, a) = H.Ok); ASSERT(H.Finish(before, b) = H.Ok);
   ASSERT(Bytes.Equal(a, b));
-  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), H.MaxBytes - 1);
+  H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213693950);
   Refuse(s, 0, 1, H.Ok); Refuse(s, 0, 1, H.TooLarge); Refuse(s, 0, 0, H.Ok);
   (* The bit count in the padding of a message of about MaxBytes bytes. *)
   H.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213693888);

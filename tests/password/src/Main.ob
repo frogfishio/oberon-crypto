@@ -1,6 +1,6 @@
 (* Expected values: OpenSSL, through tests/tools/oracle. *)
 MODULE Main;
-IMPORT Bytes, Crypto.Password, A := Crypto.Argon2id, S := Crypto.Scrypt, D := Crypto.SHA256;
+IMPORT Bytes, Crypto.Password, A := Crypto.Argon2id, S := Crypto.Scrypt, D := Crypto.SHA256, Hash := Crypto.BLAKE2b, Inner := Crypto.Internal.Argon2;
 
 VAR long: STRING;
 
@@ -108,6 +108,8 @@ BEGIN
   Old("été", "b4485f9f4222657e58f3fb7a709b7d544ced4f1e"::bytes, 8, 2, 3, "a9b911eebbd96a5530c4bd62b138df17885c8c1a0dbad62daddc6ca3a70967c7"::bytes, o200);
   Old(long, "salt"::bytes, 16, 1, 1, "ce7a38fb461953fb23ad9ac25970962e90aa5d819315a88a11745e2db3ed9e8b"::bytes, o32);
   Try(long, "30313233343536373839"::bytes, 64, 1, 1, "a1954dc038f099ba4c08eaa705e543bf66695863218f54a4224c68e0c7cee50a"::bytes, o32);
+  (* As much memory as is allowed. Only so many blocks show the last bits of the numbers that choose them. *)
+  Try("password", "736f6d6573616c74"::bytes, 262144, 1, 1, "9ed33c3a1a8ece623b995e776849fae058bc2d5afb8a64ce8bf7374be295c2bc"::bytes, o32);
   cost.memory := 64; cost.passes := 2; cost.lanes := 2;
   ASSERT(A.Derive("password", "somesalt"::bytes, cost, a) = A.Ok); ASSERT(A.DeriveArray("password"::bytes, "somesalt"::bytes, cost, b) = A.Ok);
   ASSERT(Bytes.Equal(a, b)); ASSERT(Same(a, "f277942872b2e332626226ec9d9c36672c284367fa556c07fc69cf09bf4e33fdcd9748f520312727"::bytes))
@@ -118,7 +120,7 @@ VAR cost: A.Cost; output: ARRAY 32 OF BYTE; i: INTEGER;
 BEGIN
   FOR i := 0 TO 31 DO output[i] := 85 END;
   cost.memory := memory; cost.passes := passes; cost.lanes := lanes; ASSERT(A.Check(cost) = expected);
-  IF expected # A.Ok THEN ASSERT(A.Derive("password", "somesalt"::bytes, cost, output) = expected) END;
+  IF expected # A.Ok THEN ASSERT(A.Derive("password", "somesalt"::bytes, cost, output) = expected); ASSERT(A.DeriveArray("password"::bytes, "somesalt"::bytes, cost, output) = expected) END;
   FOR i := 0 TO 31 DO ASSERT(output[i] = 85) END
 END Refuse;
 
@@ -126,7 +128,11 @@ PROCEDURE RefuseOld(n, block, lanes, expected: INTEGER);
 VAR cost: S.Cost; output: ARRAY 32 OF BYTE;
 BEGIN
   cost.n := n; cost.block := block; cost.lanes := lanes; ASSERT(S.Check(cost) = expected);
-  IF expected # S.Ok THEN ASSERT(S.Derive("password", "salt"::bytes, cost, output) = expected) END; ASSERT(output[0] = 0)
+  IF expected # S.Ok THEN
+    ASSERT(S.Derive("password", "salt"::bytes, cost, output) = expected);
+    ASSERT(S.DeriveArray("password"::bytes, "salt"::bytes, cost, output) = expected)   (* fault scrypt-array-cost *)
+  END;
+  ASSERT(output[0] = 0)
 END RefuseOld;
 
 PROCEDURE Refusals;
@@ -139,6 +145,8 @@ BEGIN
   Refuse(8, 0, 1, A.InvalidRange); Refuse(8, 1, 0, A.InvalidRange); Refuse(-Max, 1, 1, A.InvalidRange); Refuse(8, -1, 1, A.InvalidRange);
   Refuse(262144, 4, 1, A.Ok); Refuse(262144, 5, 1, A.TooLarge); Refuse(262145, 1, 1, A.TooLarge); Refuse(Max, Max, Max, A.TooLarge);
   Refuse(1024, 1024, 64, A.Ok); Refuse(1024, 1025, 1, A.TooLarge); Refuse(8, Max, 1, A.TooLarge); Refuse(1024, 1, 65, A.TooLarge);
+  (* 17 divides one more than MaxWork. *)
+  cost.memory := 17; cost.lanes := 1; cost.passes := 61680; ASSERT(A.Check(cost) = A.Ok); INC(cost.passes); ASSERT(A.Check(cost) = A.TooLarge);   (* fault argon-work-17 *)
   cost.memory := 8; cost.passes := 1;
   ASSERT(A.Derive("", "somesalt"::bytes, cost, output) = A.InvalidKey); ASSERT(A.DeriveArray(""::bytes, "somesalt"::bytes, cost, output) = A.InvalidKey);
   ASSERT(A.Derive("password", "7 bytes"::bytes, cost, output) = A.InvalidRange); ASSERT(A.Derive("password", "somesalt"::bytes, cost, few) = A.InvalidRange);
@@ -146,6 +154,7 @@ BEGIN
   RefuseOld(2, 1, 1, S.Ok); RefuseOld(1, 1, 1, S.InvalidRange); RefuseOld(0, 1, 1, S.InvalidRange); RefuseOld(-4, 1, 1, S.InvalidRange);
   RefuseOld(-Max - 1, 1, 1, S.InvalidRange); RefuseOld(24, 1, 1, S.InvalidRange); RefuseOld(16, 0, 1, S.InvalidRange); RefuseOld(16, 1, 0, S.InvalidRange);
   RefuseOld(16, 33, 1, S.TooLarge); RefuseOld(16, Max, Max, S.TooLarge); RefuseOld(262144, 8, 1, S.Ok); RefuseOld(524288, 8, 1, S.TooLarge);
+  RefuseOld(2, 1, 4194304, S.Ok); RefuseOld(2, 1, 4194305, S.TooLarge);
   RefuseOld(262144, 8, 4, S.Ok); RefuseOld(262144, 8, 5, S.TooLarge); RefuseOld(4611686018427387904, 1, 1, S.TooLarge);
   old.n := 2; old.block := 1; old.lanes := 1; ASSERT(S.Derive("", "salt"::bytes, old, output) = S.InvalidKey);
   ASSERT(S.DeriveArray(""::bytes, "salt"::bytes, old, output) = S.InvalidKey); ASSERT(output[0] = 0);
@@ -203,6 +212,34 @@ BEGIN
   ASSERT(Password.NeedsRehashWith("hello", cost)); ASSERT(Password.NeedsRehashWith("$argon2id$v=19$m=16,t=1,p=1$AAAAAAAAAAAAAAAAAAAA$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", cost)) (* a short salt *)
 END Costs;
 
+(* A text that is broken only at its end, with the cost that is asked for. *)
+PROCEDURE Broken;
+VAR cost: Password.Cost;
+BEGIN
+  cost.memory := 32; cost.passes := 1; cost.lanes := 1;
+  ASSERT(Password.NeedsRehashWith("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E=", cost));   (* fault broken-end *)
+  ASSERT(Password.NeedsRehash("$argon2id$v=19$m=65536,t=3,p=4$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E="))
+END Broken;
+
+(* A salt of 2^24 bytes, so that all four bytes of its length count. The first hash of RFC 9106 is put together here. *)
+PROCEDURE Wide;
+TYPE Salt = RECORD b: ARRAY 16777216 OF BYTE END;
+VAR digest: D.Digest; salt: POINTER TO Salt; s: Hash.State; first: Hash.Digest; seed: ARRAY 72 OF BYTE; numbers: ARRAY 28 OF BYTE; four: ARRAY 4 OF BYTE; eight: ARRAY 8 OF BYTE; output, want: ARRAY 32 OF BYTE; cost: A.Cost; i: INTEGER;
+BEGIN
+  NEW(salt); ASSERT(salt # NIL); salt.b[0] := 7; salt.b[LEN(salt.b) - 1] := 9; cost.memory := 8; cost.passes := 1; cost.lanes := 1;
+  ASSERT(A.Derive("p", salt.b, cost, output) = A.Ok);
+  (* lanes, size of the output, memory, passes, version, kind, size of the password *)
+  numbers[0] := 1; numbers[4] := 32; numbers[8] := 8; numbers[12] := 1; numbers[16] := 19; numbers[20] := 2; numbers[24] := 1; four[3] := 1;
+  Hash.Open(s); ASSERT((Hash.Update(s, numbers) = Hash.Ok) & (Hash.UpdateText(s, "p") = Hash.Ok) & (Hash.Update(s, four) = Hash.Ok));
+  ASSERT((Hash.Update(s, salt.b) = Hash.Ok) & (Hash.Update(s, eight) = Hash.Ok) & (Hash.Finish(s, first) = Hash.Ok));
+  FOR i := 0 TO 63 DO seed[i] := first[i] END;
+  ASSERT(Inner.Run(seed, 8, 1, 1, want)); ASSERT(Bytes.Equal(output, want));   (* fault salt-wide *)
+  (* And a result of as many bytes: openssl kdf ARGON2ID. *)
+  ASSERT(A.Derive("p", "somesalt"::bytes, cost, salt.b) = A.Ok); D.Hash(salt.b, digest);
+  ASSERT(Same(digest, "47431eefc2494f1022680da3a2e412267911383c03ff02e48c4d6ba9752a5fa6"::bytes));   (* fault output-wide *)
+  FREE(salt)
+END Wide;
+
 PROCEDURE Passwords;
 VAR cost: Password.Cost; first, second, text: STRING;
 BEGIN
@@ -212,6 +249,7 @@ BEGIN
   ASSERT(Password.CheckPassword("", "$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E") = Password.InvalidKey);
   Stored("", Password.Syntax);
   Stored("$", Password.Syntax);
+  Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vA$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);   (* one character of base64 too many, which holds no byte *)
   Stored("open sesame", Password.Syntax);
   Stored("argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
   Stored(" $argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
@@ -220,6 +258,7 @@ BEGIN
   Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E=", Password.Syntax);
   Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1", Password.Syntax);
   Stored("$argon2id$v=19$m=32,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
+  ASSERT(Password.CheckPassword("open sesame", "$argon2id$v=19$m=32,t=1,p=1$MDEyMzQ1Njc4OWFi$JWHTuHKzjS6yNKRcNlQiIKhcaXaN0+DXIDRfo28LK78") = Password.Ok);   (* a salt of 12 bytes, which leaves no bits over; fault salt-of-twelve *)
   Stored("$argon2id$v=19$m=032,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
   Stored("$argon2id$v=19$m=+32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
   Stored("$argon2id$v=19$m=-32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Syntax);
@@ -246,6 +285,18 @@ BEGIN
   Stored("$argon2id$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.Unsupported);
   Stored("$scrypt$ln=15,r=8,p=1$YWJj$YWJj", Password.Unsupported);
   Stored("$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA", Password.Unsupported);
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=32,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$") = Password.Unsupported);   (* fault hash-of-nothing *)
+  (* A hash of another size: a number that is written wrong is found first, and a cost that is impossible last. *)
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=032,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA") = Password.Syntax);   (* fault number-memory *)
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=32,t=01,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA") = Password.Syntax);   (* fault number-passes *)
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=32,t=1,p=01$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA") = Password.Syntax);
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=0,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA") = Password.Unsupported);   (* fault zero-memory *)
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=32,t=0,p=1$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA") = Password.Unsupported);   (* fault zero-passes *)
+  ASSERT(Password.CheckPassword("x", "$argon2id$v=19$m=32,t=1,p=0$ZGVmZ2hpamtsbW5vcHFycw$AAAAAAAAAAAAAAAAAAAAAA") = Password.Unsupported);   (* fault zero-lanes *)
+  (* 256 characters are looked at, and one more is no proper text, whatever its method is. *)
+  text := "$argon2i$"; WHILE LEN(text) < 256 DO text := text + "a" END;
+  ASSERT(Password.CheckPassword("x", text) = Password.Unsupported);   (* fault text-256 *)
+  ASSERT(Password.CheckPassword("x", text + "a") = Password.Syntax);   (* fault text-257 *)
   Stored("$argon2id$v=19$m=262145,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
   Stored("$argon2id$v=19$m=4294967295,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
   Stored("$argon2id$v=19$m=99999999999999999999999999,t=1,p=1$ZGVmZ2hpamtsbW5vcHFycw$36o2xDyy0TbTqIISSj2BP/3+CG/1xyjGXd9QJfvaj1E", Password.TooLarge);
@@ -266,7 +317,7 @@ BEGIN
   text := "before"; ASSERT(Password.HashPassword("", text) = Password.InvalidKey);
   cost.memory := 7; ASSERT(Password.HashPasswordWith("p", cost, text) = Password.InvalidRange);
   cost.memory := 262145; ASSERT(Password.HashPasswordWith("p", cost, text) = Password.TooLarge); ASSERT(text = "before");
-  Costs;
+  Costs; Broken; Wide;
   ASSERT(Password.HashPassword("open sesame", text) = Password.Ok); ASSERT(LEN(text) = 97); ASSERT(~Password.NeedsRehash(text));
   Stored(text, Password.Ok); ASSERT(Password.CheckPassword("open sesame!", text) = Password.NotAuthentic)
 END Passwords;

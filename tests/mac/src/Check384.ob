@@ -111,12 +111,12 @@ BEGIN
   ASSERT(~H.Verify(none, T.data, tag));
   ASSERT(H.Update(s, T.data) = H.Closed); ASSERT(H.Finish(s, tag) = H.Closed); ASSERT(~H.FinishVerify(s, tag));
   part.start := 0; part.count := 0; ASSERT(H.LoadShortKey(k, T.data, part) = H.InvalidKey);
-  part.count := H.MinKey - 1; ASSERT(H.LoadKeyRange(k, T.data, part) = H.InvalidKey);
+  part.count := 15; ASSERT(H.LoadKeyRange(k, T.data, part) = H.InvalidKey);
   ASSERT(H.LoadKey(k, "15 bytes long.."::bytes) = H.InvalidKey);
   part.start := LEN(T.data); part.count := 1; ASSERT(H.LoadKeyRange(k, T.data, part) = H.InvalidRange);
   part.count := 30; ASSERT(H.LoadShortKey(k, T.data, part) = H.InvalidRange);
   ASSERT(H.Sign(k, T.data, tag) = H.InvalidKey);
-  part.start := 0; part.count := H.MinKey; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
+  part.start := 0; part.count := 16; ASSERT(H.LoadKeyRange(k, T.data, part) = H.Ok);
   part.start := -1; ASSERT(H.SignRange(k, T.data, part, tag) = H.InvalidRange);
   ASSERT(~H.VerifyRange(k, T.data, part, tag)); ASSERT(Bytes.Equal(tag, same));
   (* A finished or wiped state and a wiped key hold nothing. *)
@@ -129,7 +129,7 @@ BEGIN
 END Refusals;
 
 PROCEDURE Derivations;
-VAR secret: ARRAY 22 OF BYTE; salt: ARRAY 13 OF BYTE; info: ARRAY 10 OF BYTE; i: INTEGER;
+VAR unset, whole: H.Key; numbered: ARRAY 8 OF BYTE; many: ARRAY 257*H.Size OF BYTE; secret: ARRAY 22 OF BYTE; salt: ARRAY 13 OF BYTE; info: ARRAY 10 OF BYTE; i: INTEGER;
     a: ARRAY 42 OF BYTE; b: ARRAY 48 OF BYTE; c: ARRAY 12240 OF BYTE; d: ARRAY 12241 OF BYTE; e: ARRAY 1 OF BYTE; f: ARRAY 101 OF BYTE;
     s: D.State; prk: H.Tag; part: Bytes.Range;
 BEGIN
@@ -176,7 +176,15 @@ BEGIN
   part.start := -1; part.count := 1; ASSERT(P.SHA384Range(secret, T.data, part, 1, b) = P.InvalidRange);
   part.start := 0; part.count := -1; ASSERT(P.SHA384Range(secret, T.data, part, 1, b) = P.InvalidRange);
   ASSERT(P.SHA384(""::bytes, salt, 1, b) = P.InvalidKey); ASSERT(P.SHA384(secret, salt, 0, b) = P.InvalidRange);
-  ASSERT(P.SHA384(secret, salt, P.MaxIterations + 1, b) = P.TooLarge);
+  ASSERT(P.SHA384(secret, salt, 100000001, b) = P.TooLarge);
+  (* Exactly MaxIterations is allowed. An unset key ends the call before the work. *)
+  ASSERT(P.SHA384WithKey(unset, salt, 100000000, b) = P.InvalidKey); ASSERT(P.SHA384WithKey(unset, salt, 100000001, b) = P.TooLarge);   (* fault most-iterations *)
+  (* The last block of 257: with one iteration it is HMAC over the salt and the number 0, 0, 1, 1. *)
+  FOR i := 0 TO 3 DO numbered[i] := 7 END; numbered[6] := 1; numbered[7] := 1; part.start := 0; part.count := 4; ASSERT(H.LoadKey(whole, T.data) = H.Ok);
+  ASSERT(P.SHA384WithKeyRange(whole, numbered, part, 1, many) = P.Ok); ASSERT(H.Sign(whole, numbered, prk) = H.Ok);
+  FOR i := 0 TO H.Size - 1 DO ASSERT(many[256*H.Size + i] = prk[i]) END;   (* fault block-257 *)
+  (* An empty password and a wrong count: the key comes first. *)
+  ASSERT((P.SHA384(""::bytes, salt, 0, b) = P.InvalidKey) & (P.SHA384Range(""::bytes, salt, part, 0, b) = P.InvalidKey));
   FOR i := 0 TO 48 - 1 DO ASSERT(b[i] = 9) END
 END Derivations;
 

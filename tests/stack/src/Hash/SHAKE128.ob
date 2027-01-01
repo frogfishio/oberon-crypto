@@ -1,10 +1,10 @@
 MODULE Hash.SHAKE128;
 IMPORT L := Look, Bytes, H := Crypto.SHAKE128, C := Crypto.Core.SHAKE128;
 
-VAR s: H.State; out: ARRAY 100 OF BYTE; part: Bytes.Range; status, taken: INTEGER; shown: STRING;
+VAR stop: PROCEDURE; s: H.State; out: ARRAY 100 OF BYTE; part: Bytes.Range; status: INTEGER; shown: STRING;
 
 PROCEDURE Prepare*;
-BEGIN part.start := 0; part.count := 170; H.Open(s); ASSERT(H.UpdateRange(s, L.data, part) = H.Ok) END Prepare;
+BEGIN stop := L.stop; part.start := 0; part.count := 170; H.Open(s); ASSERT(H.UpdateRange(s, L.data, part) = H.Ok) END Prepare;
 
 PROCEDURE Do*;
 BEGIN
@@ -29,6 +29,6 @@ BEGIN
   ELSIF L.At("Crypto.SHAKE128.Wipe, after a message") THEN status := H.Update(s, L.data); status := H.UpdateText(s, L.text); status := H.UpdateBytes(s, L.bytes); status := H.Finish(s, out); H.Wipe(s)
   ELSIF L.At("Crypto.Core.SHAKE128.Wipe, after a message") THEN status := C.Update(s, L.data); status := C.Finish(s, out); C.Wipe(s)
   END;
-  taken := L.Move(L.to, L.low, L.All)
+  stop; L.Said(status)
 END Do;
 END Hash.SHAKE128.

@@ -1,0 +1,21 @@
+stack-depth 19 debug,release Crypto.Argon2id.DeriveArray
+stack-gap 29 debug Scrub.Stack
+stack-full 29 debug Scrub.Stack
+stack-full-deep 29 debug Scrub.Deep
+stack-exit 16 debug,release Crypto.ExplicitNonce.AESGCM.Decrypt, refused
+stack-merged 23 release Crypto.Core.ECDSA.SignDigest
+stack-register 24 release Crypto.Core.MLKEM768.ImportPrivate
+stack-out 22 debug,release Crypto.Core.ECDH.Agree
+stack-heap 29 debug,release Scrub.Deep
+stack-aes 16 debug,release Crypto.ExplicitNonce.AESGCM.Decrypt
+stack-mac 13 debug,release Crypto.Core.HMAC256.SignRange
+stack-chacha 17 debug,release Crypto.ExplicitNonce.ChaCha20Poly1305.Encrypt
+stack-byte 20 debug,release Crypto.SecretBox.SealTextWith
+stack-form 20 release Crypto.Core.SecretBox.SaveKey
+stack-margin 13 debug,release Crypto.Core.HMAC256.SignRange
+stack-text-refused 20 debug,release Crypto.SecretBox.OpenTextWith, refused
+stack-finish-refused 20 debug,release Crypto.SealedFile.Finish, opening, refused
+stack-file-chunk 20 debug,release Crypto.SealedFile.Add, opening, a whole chunk
+stack-add-refused 20 debug,release Crypto.SealedFile.Add, opening, refused
+stack-password-refused 26 debug,release Crypto.PasswordBox.OpenTextWith, refused
+stack-range-refused 20 debug,release Crypto.Core.SecretBox.OpenRange, refused

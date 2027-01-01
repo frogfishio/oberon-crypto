@@ -1,0 +1,33 @@
+(* A key of all zeros is an array that nobody filled, and it is refused. A key with one single bit set, wherever it stands, is a key: one that is
+   refused is a key that a user cannot use, and it would show nowhere but there. *)
+MODULE Main;
+IMPORT B := Crypto.Core.SecretBox, F := Crypto.Core.SealedFile, G := Crypto.ExplicitNonce.AESGCM, C := Crypto.ExplicitNonce.ChaCha20Poly1305,
+  X := Crypto.ExplicitNonce.XChaCha20Poly1305, H2 := Crypto.Core.BLAKE2b, HS := Crypto.Core.BLAKE2s, H3 := Crypto.Core.BLAKE3,
+  Ed := Crypto.Core.Ed25519, XD := Crypto.Core.X25519, DS := Crypto.Core.ECDSA, DH := Crypto.Core.ECDH, ML := Crypto.Core.MLKEM768;
+
+VAR small: ARRAY 16 OF BYTE; key: ARRAY 32 OF BYTE; middle: ARRAY 48 OF BYTE; seed: ARRAY 64 OF BYTE;
+
+(* Everything that takes 32 bytes. *)
+PROCEDURE Same(want: INTEGER);
+VAR b: B.Key; f: F.Key; g: G.Key; c: C.Key; x: X.Key; s2: H2.State; ss: HS.State; s3: H3.State; ed: Ed.PrivateKey; xd: XD.PrivateKey;
+BEGIN
+  ASSERT(B.LoadKey(b, key) = want); ASSERT(F.LoadKey(f, key) = want); ASSERT(G.LoadKey(g, key) = want); ASSERT(C.LoadKey(c, key) = want);
+  ASSERT(X.LoadKey(x, key) = want); ASSERT(H2.OpenKeyed(s2, key, 32) = want); ASSERT(HS.OpenKeyed(ss, key, 32) = want); ASSERT(H3.OpenKeyed(s3, key) = want);
+  ASSERT(Ed.ImportPrivate(key, ed) = want); ASSERT(XD.ImportPrivate(key, xd) = want)
+END Same;
+
+PROCEDURE main(): INTEGER;
+VAR g: G.Key; s: DS.PrivateKey; h: DH.PrivateKey; m: ML.PrivateKey; i: INTEGER;
+BEGIN
+  Same(B.InvalidKey); ASSERT(G.LoadKey(g, small) = G.InvalidKey); ASSERT(DS.ImportPrivate(key, s) = DS.InvalidKey);
+  ASSERT(DH.ImportPrivate(key, h) = DH.InvalidKey); ASSERT(DH.ImportPrivate(middle, h) = DH.InvalidKey); ASSERT(ML.ImportPrivate(seed, m) = ML.InvalidKey);
+  FOR i := 0 TO 15 DO small[i] := 1; ASSERT(G.LoadKey(g, small) = G.Ok); small[i] := 0 END;   (* one byte of 16 *)
+  FOR i := 0 TO 31 DO
+    key[i] := 128; Same(B.Ok); key[i] := 1; Same(B.Ok);   (* one byte of 32 *)
+    ASSERT(DS.ImportPrivate(key, s) = DS.Ok); ASSERT(DH.ImportPrivate(key, h) = DH.Ok); key[i] := 0
+  END;
+  FOR i := 0 TO 47 DO middle[i] := 1; ASSERT(DH.ImportPrivate(middle, h) = DH.Ok); middle[i] := 0 END;
+  FOR i := 0 TO 63 DO seed[i] := 1; ASSERT(ML.ImportPrivate(seed, m) = ML.Ok); seed[i] := 0 END;
+  RETURN 0
+END main;
+END Main.

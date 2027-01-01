@@ -3,13 +3,13 @@ MODULE Keys;
 IMPORT L := Look, Bytes, K := Crypto.HKDF, D := Crypto.PBKDF2, C := Crypto.Core.PBKDF2, A := Crypto.Argon2id, S := Crypto.Scrypt, W := Crypto.Password,
   M2 := Crypto.Core.HMAC256, M3 := Crypto.Core.HMAC384, M5 := Crypto.Core.HMAC512;
 
-VAR k2: M2.Key; k3: M3.Key; k5: M5.Key; t2: M2.Tag; t3: M3.Tag; t5: M5.Tag; out: ARRAY 100 OF BYTE; huge: ARRAY 16321 OF BYTE; salt: ARRAY 16 OF BYTE;
-  part, bad: Bytes.Range; cost: A.Cost; old: S.Cost; stored, text: STRING; status, taken: INTEGER; stale: BOOLEAN;
+VAR stop: PROCEDURE; k2: M2.Key; k3: M3.Key; k5: M5.Key; t2: M2.Tag; t3: M3.Tag; t5: M5.Tag; out: ARRAY 100 OF BYTE; huge: ARRAY 16321 OF BYTE; salt: ARRAY 16 OF BYTE;
+  part, bad: Bytes.Range; cost: A.Cost; old: S.Cost; stored, text: STRING; status: INTEGER; stale: BOOLEAN;
 
 (* salt is not secret and always the same. *)
 PROCEDURE Prepare*;
 VAR i: INTEGER;
-BEGIN
+BEGIN stop := L.stop;
   part.start := 1; part.count := 9; bad.start := 15; bad.count := 6; cost.memory := 16; cost.passes := 1; cost.lanes := 1; old.n := 8; old.block := 1; old.lanes := 1;
   ASSERT((M2.LoadKey(k2, L.data) = M2.Ok) & (M3.LoadKey(k3, L.data) = M3.Ok) & (M5.LoadKey(k5, L.data) = M5.Ok));
   FOR i := 0 TO LEN(t2) - 1 DO t2[i] := L.data[i] END; FOR i := 0 TO LEN(t3) - 1 DO t3[i] := L.data[i] END; FOR i := 0 TO LEN(t5) - 1 DO t5[i] := L.data[i] END;
@@ -77,13 +77,13 @@ BEGIN
   ELSIF L.At("Crypto.Argon2id.DeriveArray") THEN status := A.DeriveArray(L.key, salt, cost, out)
   ELSIF L.At("Crypto.Scrypt.Derive") THEN status := S.Derive(L.word, salt, old, out)
   ELSIF L.At("Crypto.Scrypt.DeriveArray") THEN status := S.DeriveArray(L.key, salt, old, out)
-  ELSIF L.Makes("Crypto.Password.HashPasswordWith") THEN status := W.HashPasswordWith(L.word, cost, text)
-  ELSIF L.Makes("Crypto.Password.HashPassword") THEN status := W.HashPassword(L.word, text)
+  ELSIF L.At("Crypto.Password.HashPasswordWith") THEN status := W.HashPasswordWith(L.word, cost, text)
+  ELSIF L.At("Crypto.Password.HashPassword") THEN status := W.HashPassword(L.word, text)
   ELSIF L.At("Crypto.Password.CheckPassword") THEN status := W.CheckPassword(L.word, stored)
   ELSIF L.At("Crypto.Password.CheckPassword, wrong") THEN status := W.CheckPassword("abcdefghijklmnopqrstuvwx", stored)
   ELSIF L.At("Crypto.Password.NeedsRehash") THEN stale := W.NeedsRehash(stored)
   ELSIF L.At("Crypto.Password.NeedsRehashWith") THEN stale := W.NeedsRehashWith(stored, cost)
   END;
-  taken := L.Move(L.to, L.low, L.All)
+  stop; L.Said(status)
 END Do;
 END Keys.

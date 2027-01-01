@@ -2,11 +2,11 @@ MODULE Rest;
 (* The few procedures beside keys, boxes and hashes. *)
 IMPORT L := Look, E := Crypto.Core.Equal, W := Crypto.Core.Wipe, R := Crypto.Random, Q := Crypto.Core.Random, M := Bytes.Managed, Crypto;
 
-VAR secret: ARRAY 32 OF BYTE; copy: ARRAY 200 OF BYTE; given, twin: BYTES; status, taken, value: INTEGER; same: BOOLEAN;
+VAR stop: PROCEDURE; secret: ARRAY 32 OF BYTE; copy: ARRAY 200 OF BYTE; given, twin: BYTES; status, value: INTEGER; same: BOOLEAN;
 
 PROCEDURE Prepare*;
 VAR i: INTEGER;
-BEGIN FOR i := 0 TO LEN(copy) - 1 DO copy[i] := L.data[i] END; ASSERT(M.Freeze(copy, LEN(copy), twin) = M.Ok) END Prepare;
+BEGIN stop := L.stop; FOR i := 0 TO LEN(copy) - 1 DO copy[i] := L.data[i] END; ASSERT(M.Freeze(copy, LEN(copy), twin) = M.Ok) END Prepare;
 
 PROCEDURE Do*;
 BEGIN
@@ -19,8 +19,8 @@ BEGIN
   ELSIF L.At("Crypto.Core.Random.Below") THEN status := Q.Below(1000, value)
   ELSIF L.At("Crypto.Random.Fill") THEN status := R.Fill(secret)
   ELSIF L.At("Crypto.Random.Below") THEN status := R.Below(1000, value)
-  ELSIF L.Makes("Crypto.Random.Bytes") THEN status := R.Bytes(300, given)
+  ELSIF L.At("Crypto.Random.Bytes") THEN status := R.Bytes(300, given)
   END;
-  taken := L.Move(L.to, L.low, L.All)
+  stop; L.Said(status)
 END Do;
 END Rest.

@@ -1,0 +1,363 @@
+(* Every procedure that wipes, on a variable full of 170 in every byte: afterwards every byte is zero, also of a field that no other test looks at.
+   tests/wiped.sh sees to it that none is missing. *)
+MODULE Main;
+IMPORT SYSTEM,
+  Crypto,
+  BLAKE2b := Crypto.BLAKE2b,
+  BLAKE2s := Crypto.BLAKE2s,
+  BLAKE3 := Crypto.BLAKE3,
+  CoreBLAKE2b := Crypto.Core.BLAKE2b,
+  CoreBLAKE2s := Crypto.Core.BLAKE2s,
+  CoreBLAKE3 := Crypto.Core.BLAKE3,
+  CoreECDH := Crypto.Core.ECDH,
+  CoreECDSA := Crypto.Core.ECDSA,
+  CoreEd25519 := Crypto.Core.Ed25519,
+  CoreHMAC256 := Crypto.Core.HMAC256,
+  CoreHMAC384 := Crypto.Core.HMAC384,
+  CoreHMAC512 := Crypto.Core.HMAC512,
+  CoreMLKEM768 := Crypto.Core.MLKEM768,
+  CoreSHA224 := Crypto.Core.SHA224,
+  CoreSHA256 := Crypto.Core.SHA256,
+  CoreSHA384 := Crypto.Core.SHA384,
+  CoreSHA3x256 := Crypto.Core.SHA3x256,
+  CoreSHA3x512 := Crypto.Core.SHA3x512,
+  CoreSHA512 := Crypto.Core.SHA512,
+  CoreSHA512x256 := Crypto.Core.SHA512x256,
+  CoreSHAKE128 := Crypto.Core.SHAKE128,
+  CoreSHAKE256 := Crypto.Core.SHAKE256,
+  CoreSealedFile := Crypto.Core.SealedFile,
+  CoreSecretBox := Crypto.Core.SecretBox,
+  CoreWipe := Crypto.Core.Wipe,
+  CoreX25519 := Crypto.Core.X25519,
+  CoreX25519MLKEM768 := Crypto.Core.X25519MLKEM768,
+  ECDH := Crypto.ECDH,
+  ECDSA := Crypto.ECDSA,
+  Ed25519 := Crypto.Ed25519,
+  ExplicitNonceAESGCM := Crypto.ExplicitNonce.AESGCM,
+  ExplicitNonceChaCha20Poly1305 := Crypto.ExplicitNonce.ChaCha20Poly1305,
+  ExplicitNonceXChaCha20Poly1305 := Crypto.ExplicitNonce.XChaCha20Poly1305,
+  HMAC256 := Crypto.HMAC256,
+  HMAC384 := Crypto.HMAC384,
+  HMAC512 := Crypto.HMAC512,
+  MLKEM768 := Crypto.MLKEM768,
+  SHA224 := Crypto.SHA224,
+  SHA256 := Crypto.SHA256,
+  SHA384 := Crypto.SHA384,
+  SHA3x256 := Crypto.SHA3x256,
+  SHA3x512 := Crypto.SHA3x512,
+  SHA512 := Crypto.SHA512,
+  SHA512x256 := Crypto.SHA512x256,
+  SHAKE128 := Crypto.SHAKE128,
+  SHAKE256 := Crypto.SHAKE256,
+  SealedFile := Crypto.SealedFile,
+  SecretBox := Crypto.SecretBox,
+  X25519 := Crypto.X25519,
+  X25519MLKEM768 := Crypto.X25519MLKEM768;
+
+PROCEDURE Fill(at: SYSTEM.ADDRESS; size: INTEGER);
+BEGIN SYSTEM.FILL(at, 170, size) END Fill;
+
+PROCEDURE Zero(at: SYSTEM.ADDRESS; size: INTEGER);
+VAR i: INTEGER; b: BYTE;
+BEGIN FOR i := 0 TO size - 1 DO SYSTEM.GET(SYSTEM.OFFSET(at, i), b); ASSERT(b = 0) END END Zero;   (* every byte of what was wiped *)
+
+PROCEDURE CryptoWipe;
+VAR v: ARRAY 77 OF BYTE;
+BEGIN Fill(SYSTEM.ADR(v), 77); Crypto.Wipe(v); Zero(SYSTEM.ADR(v), 77) END CryptoWipe;
+
+PROCEDURE BLAKE2bWipe;
+VAR v: BLAKE2b.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(BLAKE2b.State)); BLAKE2b.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(BLAKE2b.State)) END BLAKE2bWipe;
+
+PROCEDURE BLAKE2sWipe;
+VAR v: BLAKE2s.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(BLAKE2s.State)); BLAKE2s.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(BLAKE2s.State)) END BLAKE2sWipe;
+
+PROCEDURE BLAKE3Wipe;
+VAR v: BLAKE3.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(BLAKE3.State)); BLAKE3.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(BLAKE3.State)) END BLAKE3Wipe;
+
+PROCEDURE CoreBLAKE2bWipe;
+VAR v: CoreBLAKE2b.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreBLAKE2b.State)); CoreBLAKE2b.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreBLAKE2b.State)) END CoreBLAKE2bWipe;
+
+PROCEDURE CoreBLAKE2sWipe;
+VAR v: CoreBLAKE2s.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreBLAKE2s.State)); CoreBLAKE2s.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreBLAKE2s.State)) END CoreBLAKE2sWipe;
+
+PROCEDURE CoreBLAKE3Wipe;
+VAR v: CoreBLAKE3.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreBLAKE3.State)); CoreBLAKE3.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreBLAKE3.State)) END CoreBLAKE3Wipe;
+
+PROCEDURE CoreECDHWipe;
+VAR v: CoreECDH.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreECDH.PrivateKey)); CoreECDH.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreECDH.PrivateKey)) END CoreECDHWipe;
+
+PROCEDURE CoreECDSAWipe;
+VAR v: CoreECDSA.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreECDSA.PrivateKey)); CoreECDSA.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreECDSA.PrivateKey)) END CoreECDSAWipe;
+
+PROCEDURE CoreEd25519Wipe;
+VAR v: CoreEd25519.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreEd25519.PrivateKey)); CoreEd25519.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreEd25519.PrivateKey)) END CoreEd25519Wipe;
+
+PROCEDURE CoreHMAC256WipeKey;
+VAR v: CoreHMAC256.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC256.Key)); CoreHMAC256.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC256.Key)) END CoreHMAC256WipeKey;
+
+PROCEDURE CoreHMAC256Wipe;
+VAR v: CoreHMAC256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC256.State)); CoreHMAC256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC256.State)) END CoreHMAC256Wipe;
+
+PROCEDURE CoreHMAC384WipeKey;
+VAR v: CoreHMAC384.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC384.Key)); CoreHMAC384.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC384.Key)) END CoreHMAC384WipeKey;
+
+PROCEDURE CoreHMAC384Wipe;
+VAR v: CoreHMAC384.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC384.State)); CoreHMAC384.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC384.State)) END CoreHMAC384Wipe;
+
+PROCEDURE CoreHMAC512WipeKey;
+VAR v: CoreHMAC512.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC512.Key)); CoreHMAC512.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC512.Key)) END CoreHMAC512WipeKey;
+
+PROCEDURE CoreHMAC512Wipe;
+VAR v: CoreHMAC512.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC512.State)); CoreHMAC512.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreHMAC512.State)) END CoreHMAC512Wipe;
+
+PROCEDURE CoreMLKEM768Wipe;
+VAR v: CoreMLKEM768.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreMLKEM768.PrivateKey)); CoreMLKEM768.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreMLKEM768.PrivateKey)) END CoreMLKEM768Wipe;
+
+PROCEDURE CoreSHA224Wipe;
+VAR v: CoreSHA224.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA224.State)); CoreSHA224.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA224.State)) END CoreSHA224Wipe;
+
+PROCEDURE CoreSHA256Wipe;
+VAR v: CoreSHA256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA256.State)); CoreSHA256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA256.State)) END CoreSHA256Wipe;
+
+PROCEDURE CoreSHA384Wipe;
+VAR v: CoreSHA384.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA384.State)); CoreSHA384.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA384.State)) END CoreSHA384Wipe;
+
+PROCEDURE CoreSHA3x256Wipe;
+VAR v: CoreSHA3x256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA3x256.State)); CoreSHA3x256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA3x256.State)) END CoreSHA3x256Wipe;
+
+PROCEDURE CoreSHA3x512Wipe;
+VAR v: CoreSHA3x512.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA3x512.State)); CoreSHA3x512.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA3x512.State)) END CoreSHA3x512Wipe;
+
+PROCEDURE CoreSHA512Wipe;
+VAR v: CoreSHA512.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA512.State)); CoreSHA512.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA512.State)) END CoreSHA512Wipe;
+
+PROCEDURE CoreSHA512x256Wipe;
+VAR v: CoreSHA512x256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA512x256.State)); CoreSHA512x256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHA512x256.State)) END CoreSHA512x256Wipe;
+
+PROCEDURE CoreSHAKE128Wipe;
+VAR v: CoreSHAKE128.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHAKE128.State)); CoreSHAKE128.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHAKE128.State)) END CoreSHAKE128Wipe;
+
+PROCEDURE CoreSHAKE256Wipe;
+VAR v: CoreSHAKE256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHAKE256.State)); CoreSHAKE256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSHAKE256.State)) END CoreSHAKE256Wipe;
+
+PROCEDURE CoreSealedFileWipeKey;
+VAR v: CoreSealedFile.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSealedFile.Key)); CoreSealedFile.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSealedFile.Key)) END CoreSealedFileWipeKey;
+
+PROCEDURE CoreSealedFileWipe;
+VAR v: CoreSealedFile.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSealedFile.State)); CoreSealedFile.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSealedFile.State)) END CoreSealedFileWipe;
+
+PROCEDURE CoreSecretBoxWipeKey;
+VAR v: CoreSecretBox.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSecretBox.Key)); CoreSecretBox.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreSecretBox.Key)) END CoreSecretBoxWipeKey;
+
+PROCEDURE CoreX25519Wipe;
+VAR v: CoreX25519.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreX25519.PrivateKey)); CoreX25519.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreX25519.PrivateKey)) END CoreX25519Wipe;
+
+PROCEDURE CoreX25519MLKEM768Wipe;
+VAR v: CoreX25519MLKEM768.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(CoreX25519MLKEM768.PrivateKey)); CoreX25519MLKEM768.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(CoreX25519MLKEM768.PrivateKey)) END CoreX25519MLKEM768Wipe;
+
+PROCEDURE ECDHWipe;
+VAR v: ECDH.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ECDH.PrivateKey)); ECDH.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ECDH.PrivateKey)) END ECDHWipe;
+
+PROCEDURE ECDHWipeSecret;
+VAR v: ARRAY 77 OF BYTE;
+BEGIN Fill(SYSTEM.ADR(v), 77); ECDH.WipeSecret(v); Zero(SYSTEM.ADR(v), 77) END ECDHWipeSecret;
+
+PROCEDURE ECDSAWipe;
+VAR v: ECDSA.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ECDSA.PrivateKey)); ECDSA.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ECDSA.PrivateKey)) END ECDSAWipe;
+
+PROCEDURE Ed25519Wipe;
+VAR v: Ed25519.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(Ed25519.PrivateKey)); Ed25519.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(Ed25519.PrivateKey)) END Ed25519Wipe;
+
+PROCEDURE ExplicitNonceAESGCMWipeKey;
+VAR v: ExplicitNonceAESGCM.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceAESGCM.Key)); ExplicitNonceAESGCM.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceAESGCM.Key)) END ExplicitNonceAESGCMWipeKey;
+
+PROCEDURE ExplicitNonceAESGCMWipe;
+VAR v: ExplicitNonceAESGCM.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceAESGCM.State)); ExplicitNonceAESGCM.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceAESGCM.State)) END ExplicitNonceAESGCMWipe;
+
+PROCEDURE ExplicitNonceChaCha20Poly1305WipeKey;
+VAR v: ExplicitNonceChaCha20Poly1305.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceChaCha20Poly1305.Key)); ExplicitNonceChaCha20Poly1305.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceChaCha20Poly1305.Key)) END ExplicitNonceChaCha20Poly1305WipeKey;
+
+PROCEDURE ExplicitNonceChaCha20Poly1305Wipe;
+VAR v: ExplicitNonceChaCha20Poly1305.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceChaCha20Poly1305.State)); ExplicitNonceChaCha20Poly1305.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceChaCha20Poly1305.State)) END ExplicitNonceChaCha20Poly1305Wipe;
+
+PROCEDURE ExplicitNonceXChaCha20Poly1305WipeKey;
+VAR v: ExplicitNonceXChaCha20Poly1305.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceXChaCha20Poly1305.Key)); ExplicitNonceXChaCha20Poly1305.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceXChaCha20Poly1305.Key)) END ExplicitNonceXChaCha20Poly1305WipeKey;
+
+PROCEDURE ExplicitNonceXChaCha20Poly1305Wipe;
+VAR v: ExplicitNonceXChaCha20Poly1305.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceXChaCha20Poly1305.State)); ExplicitNonceXChaCha20Poly1305.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(ExplicitNonceXChaCha20Poly1305.State)) END ExplicitNonceXChaCha20Poly1305Wipe;
+
+PROCEDURE HMAC256WipeKey;
+VAR v: HMAC256.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC256.Key)); HMAC256.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC256.Key)) END HMAC256WipeKey;
+
+PROCEDURE HMAC256Wipe;
+VAR v: HMAC256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC256.State)); HMAC256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC256.State)) END HMAC256Wipe;
+
+PROCEDURE HMAC384WipeKey;
+VAR v: HMAC384.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC384.Key)); HMAC384.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC384.Key)) END HMAC384WipeKey;
+
+PROCEDURE HMAC384Wipe;
+VAR v: HMAC384.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC384.State)); HMAC384.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC384.State)) END HMAC384Wipe;
+
+PROCEDURE HMAC512WipeKey;
+VAR v: HMAC512.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC512.Key)); HMAC512.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC512.Key)) END HMAC512WipeKey;
+
+PROCEDURE HMAC512Wipe;
+VAR v: HMAC512.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC512.State)); HMAC512.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(HMAC512.State)) END HMAC512Wipe;
+
+PROCEDURE MLKEM768Wipe;
+VAR v: MLKEM768.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(MLKEM768.PrivateKey)); MLKEM768.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(MLKEM768.PrivateKey)) END MLKEM768Wipe;
+
+PROCEDURE MLKEM768WipeSecret;
+VAR v: MLKEM768.Secret;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(MLKEM768.Secret)); MLKEM768.WipeSecret(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(MLKEM768.Secret)) END MLKEM768WipeSecret;
+
+PROCEDURE SHA224Wipe;
+VAR v: SHA224.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA224.State)); SHA224.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA224.State)) END SHA224Wipe;
+
+PROCEDURE SHA256Wipe;
+VAR v: SHA256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA256.State)); SHA256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA256.State)) END SHA256Wipe;
+
+PROCEDURE SHA384Wipe;
+VAR v: SHA384.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA384.State)); SHA384.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA384.State)) END SHA384Wipe;
+
+PROCEDURE SHA3x256Wipe;
+VAR v: SHA3x256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA3x256.State)); SHA3x256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA3x256.State)) END SHA3x256Wipe;
+
+PROCEDURE SHA3x512Wipe;
+VAR v: SHA3x512.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA3x512.State)); SHA3x512.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA3x512.State)) END SHA3x512Wipe;
+
+PROCEDURE SHA512Wipe;
+VAR v: SHA512.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA512.State)); SHA512.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA512.State)) END SHA512Wipe;
+
+PROCEDURE SHA512x256Wipe;
+VAR v: SHA512x256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHA512x256.State)); SHA512x256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHA512x256.State)) END SHA512x256Wipe;
+
+PROCEDURE SHAKE128Wipe;
+VAR v: SHAKE128.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHAKE128.State)); SHAKE128.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHAKE128.State)) END SHAKE128Wipe;
+
+PROCEDURE SHAKE256Wipe;
+VAR v: SHAKE256.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SHAKE256.State)); SHAKE256.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SHAKE256.State)) END SHAKE256Wipe;
+
+PROCEDURE SealedFileWipeKey;
+VAR v: SealedFile.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SealedFile.Key)); SealedFile.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SealedFile.Key)) END SealedFileWipeKey;
+
+PROCEDURE SealedFileWipe;
+VAR v: SealedFile.State;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SealedFile.State)); SealedFile.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SealedFile.State)) END SealedFileWipe;
+
+PROCEDURE SecretBoxWipeKey;
+VAR v: SecretBox.Key;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(SecretBox.Key)); SecretBox.WipeKey(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(SecretBox.Key)) END SecretBoxWipeKey;
+
+PROCEDURE X25519Wipe;
+VAR v: X25519.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(X25519.PrivateKey)); X25519.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(X25519.PrivateKey)) END X25519Wipe;
+
+PROCEDURE X25519WipeSecret;
+VAR v: X25519.Secret;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(X25519.Secret)); X25519.WipeSecret(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(X25519.Secret)) END X25519WipeSecret;
+
+PROCEDURE X25519MLKEM768Wipe;
+VAR v: X25519MLKEM768.PrivateKey;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(X25519MLKEM768.PrivateKey)); X25519MLKEM768.Wipe(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(X25519MLKEM768.PrivateKey)) END X25519MLKEM768Wipe;
+
+PROCEDURE X25519MLKEM768WipeSecret;
+VAR v: X25519MLKEM768.Secret;
+BEGIN Fill(SYSTEM.ADR(v), SYSTEM.SIZE(X25519MLKEM768.Secret)); X25519MLKEM768.WipeSecret(v); Zero(SYSTEM.ADR(v), SYSTEM.SIZE(X25519MLKEM768.Secret)) END X25519MLKEM768WipeSecret;
+
+PROCEDURE CoreWipeArray;
+VAR v: ARRAY 77 OF BYTE;
+BEGIN Fill(SYSTEM.ADR(v), 77); CoreWipe.Array(v); Zero(SYSTEM.ADR(v), 77) END CoreWipeArray;
+
+(* A shorter private key in the place of a longer one leaves nothing of the old one behind it. *)
+PROCEDURE CoreECDHShorter;
+VAR key: CoreECDH.PrivateKey; long: ARRAY 48 OF BYTE; short: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 47 DO long[i] := 170 END; FOR i := 0 TO 31 DO short[i] := 85 END;
+  ASSERT((CoreECDH.ImportPrivate(long, key) = CoreECDH.Ok) & (CoreECDH.ImportPrivate(short, key) = CoreECDH.Ok));
+  Zero(SYSTEM.OFFSET(SYSTEM.ADR(key), 40), 16)   (* the curve, then 48 bytes *)
+END CoreECDHShorter;
+
+(* Not a wipe that the caller asks for: once the head of a file is read, its key is not needed any more, and the state has it no longer. *)
+PROCEDURE SealedFileHead;
+VAR k: SealedFile.Key; from, to: SealedFile.State; head, out: BYTES;
+BEGIN
+  ASSERT((SealedFile.NewKey(k) = SealedFile.Ok) & (SealedFile.StartSealing(from, k, head) = SealedFile.Ok) & (SealedFile.StartOpening(to, k) = SealedFile.Ok));
+  ASSERT(SealedFile.Add(to, head + head, out) = SealedFile.Ok);
+  Zero(SYSTEM.OFFSET(SYSTEM.ADR(to), 16), SYSTEM.SIZE(SealedFile.Key))
+END SealedFileHead;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  CryptoWipe;  BLAKE2bWipe;  BLAKE2sWipe;  BLAKE3Wipe;  CoreBLAKE2bWipe;
+  CoreBLAKE2sWipe;  CoreBLAKE3Wipe;  CoreECDHWipe;  CoreECDSAWipe;  CoreEd25519Wipe;
+  CoreHMAC256WipeKey;  CoreHMAC256Wipe;  CoreHMAC384WipeKey;  CoreHMAC384Wipe;  CoreHMAC512WipeKey;
+  CoreHMAC512Wipe;  CoreMLKEM768Wipe;  CoreSHA224Wipe;  CoreSHA256Wipe;  CoreSHA384Wipe;
+  CoreSHA3x256Wipe;  CoreSHA3x512Wipe;  CoreSHA512Wipe;  CoreSHA512x256Wipe;  CoreSHAKE128Wipe;
+  CoreSHAKE256Wipe;  CoreSealedFileWipeKey;  CoreSealedFileWipe;  CoreSecretBoxWipeKey;  CoreX25519Wipe;
+  CoreX25519MLKEM768Wipe;  ECDHWipe;  ECDHWipeSecret;  ECDSAWipe;  Ed25519Wipe;
+  ExplicitNonceAESGCMWipeKey;  ExplicitNonceAESGCMWipe;  ExplicitNonceChaCha20Poly1305WipeKey;  ExplicitNonceChaCha20Poly1305Wipe;  ExplicitNonceXChaCha20Poly1305WipeKey;
+  ExplicitNonceXChaCha20Poly1305Wipe;  HMAC256WipeKey;  HMAC256Wipe;  HMAC384WipeKey;  HMAC384Wipe;
+  HMAC512WipeKey;  HMAC512Wipe;  MLKEM768Wipe;  MLKEM768WipeSecret;  SHA224Wipe;
+  SHA256Wipe;  SHA384Wipe;  SHA3x256Wipe;  SHA3x512Wipe;  SHA512Wipe;
+  SHA512x256Wipe;  SHAKE128Wipe;  SHAKE256Wipe;  SealedFileWipeKey;  SealedFileWipe;
+  SecretBoxWipeKey;  X25519Wipe;  X25519WipeSecret;  X25519MLKEM768Wipe;  X25519MLKEM768WipeSecret;  SealedFileHead;  CoreWipeArray;  CoreECDHShorter;
+  RETURN 0
+END main;
+END Main.

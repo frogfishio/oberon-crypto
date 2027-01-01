@@ -1,6 +1,0 @@
-MODULE Main;
-IMPORT TimePassword;
-
-PROCEDURE main(): INTEGER;
-BEGIN TimePassword.Run; RETURN 0 END main;
-END Main.

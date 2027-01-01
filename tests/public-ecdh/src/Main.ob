@@ -85,9 +85,25 @@ BEGIN
   ASSERT(X.ImportPrivate(k2, key) = X.Ok); ASSERT(X.Agree(key, peer, secret) = X.Ok); ASSERT(~T.Same(secret, want))
 END Zero;
 
+(* A secret of which only the first or only the last byte is not zero is a good one. bc made the points: with the private key 1 the secret is their x. *)
+PROCEDURE Few(text: ARRAY OF BYTE; VAR k, secret, point: ARRAY OF BYTE);
+VAR key: X.PrivateKey; peer: X.PublicKey; i, at: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(k) - 1 DO k[i] := 0; secret[i] := 85 END; k[LEN(k) - 1] := 1; at := 0; T.Take(text, at, point);
+  ASSERT((X.ImportPrivate(k, key) = X.Ok) & (X.ImportPublic(point, peer) = X.Ok));
+  ASSERT(X.Agree(key, peer, secret) = X.Ok);   (* fault secret-few *)
+  FOR i := 0 TO LEN(secret) - 1 DO ASSERT(secret[i] = point[1 + i]) END
+END Few;
+
 PROCEDURE Zeros;
 VAR k, k2, s, w: ARRAY 32 OF BYTE; p: ARRAY 65 OF BYTE; kk, kk2, ss, ww: ARRAY 48 OF BYTE; pp: ARRAY 97 OF BYTE; at: INTEGER;
-BEGIN at := 0; Zero(k, k2, s, w, p, at); Zero(kk, kk2, ss, ww, pp, at) END Zeros;
+BEGIN
+  at := 0; Zero(k, k2, s, w, p, at); Zero(kk, kk2, ss, ww, pp, at);
+  Few("040000000000000000000000000000000000000000000000000000000000000005459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc"::bytes, k, s, p);
+  Few("0401000000000000000000000000000000000000000000000000000000000000009eedb74625cae73e48e8799da95bfc5a92d24d2ee42174d3a306d8bd17f67ad2"::bytes, k, s, p);
+  Few("040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000028cdeadbbd04911a3c1931e26df3fa6439dca9c7eb286fbd46fc319f0e2bb780232baf57825fc0c1912ada2fefe84024c"::bytes, kk, ss, pp);
+  Few("040300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003131a61538b6c85a629760f62bfe14ade38642a70a44698c17b690df0aa725726459e7f9e6056b42535c70c7c612c84c"::bytes, kk, ss, pp)
+END Zeros;
 
 (* 0, the group order and what lies above are no private keys, and the old key stays. *)
 PROCEDURE Scalars(order: ARRAY OF BYTE; VAR k, good, back: ARRAY OF BYTE);

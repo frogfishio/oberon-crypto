@@ -44,6 +44,31 @@ adapter = "native"
 role = "tooling"
 
 [[members]]
+path = "tests/limits"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/wiped"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/anew"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/blank"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/calls"
+adapter = "native"
+role = "tooling"
+
+[[members]]
 path = "tests/mac-easy"
 adapter = "native"
 role = "tooling"
@@ -224,6 +249,21 @@ adapter = "native"
 role = "tooling"
 
 [[members]]
+path = "tests/seal-key"
+adapter = "native"
+role = "tooling"
+
+[[members]]
 path = "tests/stack"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/huge"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/scrypt-lanes"
 adapter = "native"
 role = "tooling"

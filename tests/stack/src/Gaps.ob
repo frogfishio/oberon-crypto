@@ -1,264 +1,62 @@
 MODULE Gaps;
-(* Do Stack and Deep of Crypto.Internal.Scrub write over every byte, from the first one below their caller down to as deep as they promise? Before their caller itself is
-   called, the stack is painted, higher up than the end of the frame that the caller will get. Then the caller calls one of them, returns, and what is on the stack is copied away.
-   This is done with two paints. A byte that shows the paint both times was not written, and a secret would still be there. Look finds such a byte only when a secret
-   happens to lie in it.
-   Neither what paints nor what copies is called by the caller, so none of them lies over a byte that is looked at. Without a call, the paint reaches from far below up to the
-   frame of the caller: that tells where the first byte is. The test looks at every byte from there on. It fails if the paint does not reach that far, if this byte does not
-   lie exactly as far above a variable of a called procedure as in the builds that the test was written with, or if it does not notice a fault made on purpose. *)
+(* Do Stack and Deep of Crypto.Internal.Scrub write over every byte, from the first one below their caller down to as deep as they promise? The other parts notice
+   a byte that is left out only when a secret happens to lie in it. Here the stack is painted, one of the two is called, and the debugger looks. It is done in two runs that
+   differ only in the paint. A byte that differs between them was not written.
+   The first call of each set calls a procedure that does nothing: then every byte must differ, or the paint itself has holes and the rest proves nothing. *)
 IMPORT SYSTEM, L := Look, Scrub := Crypto.Internal.Scrub;
 
-CONST
-  Levels = 16; Small = 8192; Large = 69632; (* what Stack and Deep of tests/host/margin zero *)
-  (* What the caller does. In Hole the test itself writes the zeros, and leaves out one byte. *)
-  Stack = 1; Deep = 2; Nothing = 3; Arrays = 4; Probe = 5; Hole = 6; Alone = 7; Place = 8; Steps = 8;
-  Foot = 160; (* Below what is promised, the test looks further down, but not at the last bytes: the procedures that write the lowest zeros leave gaps in their own frames there. *)
-  Near = 64; (* The place for the exponent lies in the first bytes. *)
+CONST Calls* = 12; Levels = 4;
 
 VAR
   (* Variables, so that the compiler cannot make these a part of their caller. *)
-  paint: PROCEDURE(level, caller, which: INTEGER); cover: PROCEDURE(which: INTEGER); mark, probe, empty, here, nested: PROCEDURE; framed: ARRAY 4 OF PROCEDURE; middle: PROCEDURE(caller, which: INTEGER); callers: ARRAY 3 OF PROCEDURE(which: INTEGER); step: PROCEDURE(more, caller, which: INTEGER);
-  words: ARRAY 8 OF INTEGER; painted, top, taken, hole, bottom, inside, usual, calls: INTEGER; intel: BOOLEAN; (* INC(calls) after a call: so it is not the last thing that the procedure does, for which -O gives up the frame before *)
-  (* The two paints, as one byte and as eight, and which of them it is now. No procedure reads them that is still at work when a caller is called, so that no paint is found by mistake. *)
-  small: ARRAY 2 OF BYTE; large: ARRAY 2 OF INTEGER; tone: INTEGER;
-  first: ARRAY L.All OF BYTE;
-  (* The number of bytes that nothing wrote, and how far below the caller the first of them lies. short: the zeros do not go deep enough. blind: a byte that was left out
-     on purpose, or a frame that lies over the first byte, was not found. astray: distance is not expected, or build is unknown, so the first byte that the test looks at may not be the first one below the caller. The test stops
-     then, and what it found does not count.
-     Four bytes are counted in left and not in gaps: without -O, the place for the exponent in the frame of Stack or Deep itself. Crypto.Internal.Scrub says what lies there. Main looks
-     at it after each call of the library, as at every other place, and it must not depend on the secret. place is how far below the caller it begins. *)
-  gaps*, highest*, left*, place*, distance*, expected*, build*: INTEGER; short*, blind*, astray*, debug*: BOOLEAN;
+  stop, paint, empty: PROCEDURE; middle: PROCEDURE(level, caller, what: INTEGER); below: PROCEDURE(more, caller, what: INTEGER); callers: ARRAY 2 OF PROCEDURE(what: INTEGER); fill: PROCEDURE(VAR data: ARRAY OF BYTE);
+  more, tone, calls: INTEGER; words: ARRAY 8 OF INTEGER;
 
-(* The highest place that the function of the system may paint when Cover calls it. It must not go higher, for the way back of Cover lies there. *)
-PROCEDURE Mark;
-VAR block: ARRAY 64 OF BYTE;
-BEGIN taken := L.Fill(L.Address(block), small[tone], LEN(block)) END Mark;
+PROCEDURE Fill(VAR data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(data) - 1 DO data[i] := tone END END Fill;
 
-PROCEDURE Cover(which: INTEGER);
-BEGIN
-  IF which = Arrays THEN mark
-  ELSIF which = Probe THEN taken := L.Fill(L.low, 33H, painted + 1)
-  ELSE taken := L.Fill(L.low, small[tone], painted + 1)
-  END;
-  INC(calls)
-END Cover;
+(* Three frames of 60000 bytes. What Fill itself needs lies below the lowest one or is painted by the next. *)
+PROCEDURE Paint;
+VAR block: ARRAY 60000 OF BYTE;
+BEGIN fill(block); IF more > 0 THEN DEC(more); paint END; fill(block) END Paint;
 
-(* Where does the compiler put the exponent that UNPK finds, and does it keep a variable that nobody reads? Only without -O it does. *)
-PROCEDURE Exponent;
-VAR unread, n: INTEGER; x: REAL;
-BEGIN x := 1.0; PACK(x, small[tone] - 1); UNPK(x, n); unread := large[tone] END Exponent;
-
-(* Where a called procedure has a variable: always the same number of bytes below its caller. *)
-PROCEDURE Here;
-VAR block: ARRAY 64 OF BYTE;
-BEGIN inside := L.Address(block) + LEN(block) - L.low END Here;
-
-(* How far apart the variables of a procedure and of one that it calls are. This tells the system, and whether the test was built with -O, without a look at the paint. *)
-PROCEDURE Nested;
-VAR block: ARRAY 64 OF BYTE;
-BEGIN here; build := L.Address(block) + LEN(block) - L.low - inside; INC(calls) END Nested;
-
-(* The callers. They have no array, for the compiler has a function of the system fill it with zeros, and its frame would lie over the first bytes. Each of the first two has one
-   call only: without -O every call has places of its own in the frame, and those of a call that is not made stay unwritten, just above the first byte. *)
 PROCEDURE Empty;
 BEGIN END Empty;
 
-(* Faults made on purpose: in the place of Empty these have a frame, the first one only without -O. The first byte would seem to lie lower. *)
-PROCEDURE Unused;
-VAR a: INTEGER;
-BEGIN END Unused;
-
-PROCEDURE Used;
-VAR a: INTEGER;
-BEGIN a := calls; words[7] := 7 + a - calls END Used;
-
-PROCEDURE Forty;
-VAR a: ARRAY 40 OF BYTE;
-BEGIN SYSTEM.WIPE(a) END Forty;
-
-PROCEDURE Narrow(which: INTEGER);
-VAR work: PROCEDURE; kept: INTEGER; (* It fills the frame up to a multiple of 16. If a compiler leaves a rest there, the test finds bytes that nobody wrote, and fails. *)
+(* The callers, without an array: the zeros for it would be written by a procedure that lies over the first bytes. *)
+PROCEDURE Narrow(what: INTEGER);
+VAR work: PROCEDURE;
 BEGIN
-  kept := which; work := empty; IF which = Stack THEN work := Scrub.Stack ELSIF which = Deep THEN work := Scrub.Deep ELSIF which = Probe THEN work := probe ELSIF which = Place THEN work := here END;
-  work; ASSERT(kept = which); INC(calls)
+  work := empty; IF what = 1 THEN work := Scrub.Stack ELSIF what = 2 THEN work := Scrub.Deep END;
+  work; stop; INC(calls)
 END Narrow;
 
 (* The same with values that stay in registers over the call. *)
-PROCEDURE Wide(which: INTEGER);
+PROCEDURE Wide(what: INTEGER);
 VAR work: PROCEDURE; a, b, c, d, e, f, g, h: INTEGER;
 BEGIN
   a := words[0]; b := words[1]; c := words[2]; d := words[3]; e := words[4]; f := words[5]; g := words[6]; h := words[7];
-  work := empty; IF which = Stack THEN work := Scrub.Stack ELSIF which = Deep THEN work := Scrub.Deep ELSIF which = Probe THEN work := probe ELSIF which = Place THEN work := here END;
-  work;
+  work := empty; IF what = 1 THEN work := Scrub.Stack ELSIF what = 2 THEN work := Scrub.Deep END;
+  work; stop;
   ASSERT((a = 0) & (b = 1) & (c = 2) & (d = 3) & (e = 4) & (f = 5) & (g = 6) & (h = 7)); INC(calls)
 END Wide;
 
-(* For -O only, which may make Stack and Deep a part of their caller, as it does in the library. Without -O nothing below the caller is different from the two above. *)
-PROCEDURE Direct(which: INTEGER);
-BEGIN
-  IF which = Stack THEN Scrub.Stack ELSIF which = Deep THEN Scrub.Deep ELSIF which = Probe THEN probe ELSIF which = Place THEN here END;
-  INC(calls)
-END Direct;
+(* The way to a caller, a little deeper for each level. Its frames lie over the few words that Paint could not reach. *)
+PROCEDURE Below(more, caller, what: INTEGER);
+VAR room: ARRAY 48 OF BYTE;
+BEGIN IF more > 0 THEN below(more - 1, caller, what) ELSE callers[caller](what) END; SYSTEM.WIPE(room); INC(calls) END Below;
 
-(* The way to a caller. The large frame covers all that Cover left, and the steps cover what filling it with zeros left below it. *)
-PROCEDURE Step(more, caller, which: INTEGER);
-BEGIN IF more > 0 THEN step(more - 1, caller, which) ELSE callers[caller](which) END; INC(calls) END Step;
+PROCEDURE Middle(level, caller, what: INTEGER);
+VAR room: ARRAY 512 OF BYTE;
+BEGIN below(level, caller, what); SYSTEM.WIPE(room); INC(calls) END Middle;
 
-PROCEDURE Middle(caller, which: INTEGER);
-VAR room: ARRAY 1024 OF BYTE;
-BEGIN SYSTEM.WIPE(room); IF which # Alone THEN step(Steps, caller, which) END; INC(calls) END Middle;
-
-(* One procedure lower for each level, and with it another place on the stack. *)
-PROCEDURE Lower(level, caller, which: INTEGER);
-VAR block: ARRAY 16 OF BYTE;
-BEGIN
-  IF level > 0 THEN Lower(level - 1, caller, which)
-  ELSE
-    cover(which); IF which # Arrays THEN middle(caller, which) END;
-    IF which = Hole THEN taken := L.Fill(L.low + bottom, 0, hole - bottom); taken := L.Fill(L.low + hole + 1, 0, top - hole) END;
-    taken := L.Move(L.to, L.low, L.All)
-  END;
-  SYSTEM.WIPE(block)
-END Lower;
-
-(* Once with each paint. A byte that shows both was not written. *)
-PROCEDURE Paint(level, caller, which: INTEGER);
+(* Empty, Stack and Deep for each of the callers, at two places. *)
+PROCEDURE Do*(call, run: INTEGER);
 VAR i: INTEGER;
 BEGIN
-  tone := 0; Lower(level, caller, which); FOR i := 0 TO L.All - 1 DO first[i] := L.raw[i] END;
-  tone := 1; Lower(level, caller, which)
-END Paint;
-
-PROCEDURE Unwritten(i: INTEGER): BOOLEAN;
-BEGIN RETURN (first[i] = 0A5H) & (L.raw[i] = 5AH) END Unwritten;
-
-(* The number of bytes that nothing wrote, from the first one below the caller down to depth, without the known four. at is how far below the caller the first of them lies. *)
-PROCEDURE Count(depth: INTEGER; VAR at, known: INTEGER): INTEGER;
-VAR i, count: INTEGER;
-BEGIN
-  count := 0; at := -1; known := 0;
-  FOR i := 0 TO depth - 1 DO
-    IF Unwritten(top - i) THEN
-      IF debug & (i >= place) & (i < place + 4) THEN INC(known) ELSE INC(count); IF at < 0 THEN at := i END END
-    END
-  END;
-  RETURN count
-END Count;
-
-(* How deep the zeros go: from there on 64 bytes in a row show the paint. *)
-PROCEDURE Zeroed(): INTEGER;
-VAR i, run: INTEGER;
-BEGIN
-  i := top; run := 0;
-  WHILE (i >= 0) & (run < 64) DO IF Unwritten(i) THEN INC(run) ELSE run := 0 END; DEC(i) END;
-  ASSERT(run = 64); (* the paint is there below the zeros *)
-  RETURN top - i - 64
-END Zeroed;
-
-(* The highest byte that shows the paint, with nothing else below it. *)
-PROCEDURE Edge(): INTEGER;
-VAR i: INTEGER;
-BEGIN i := 0; WHILE Unwritten(i) DO INC(i) END; RETURN i - 1 END Edge;
-
-(* Where the exponent lies, and whether a variable that nobody reads is there. *)
-PROCEDURE Learn;
-VAR i, run, high: INTEGER; kept: BOOLEAN;
-BEGIN
-  kept := FALSE; run := 0; high := -1;
-  FOR i := 0 TO Near - 1 DO
-    IF Unwritten(top - i) THEN INC(run); IF high < 0 THEN high := i END; IF run = 8 THEN kept := TRUE END ELSE run := 0 END
-  END;
-  place := high - 3; (* its lowest byte shows the paint *)
-  IF kept # debug THEN blind := TRUE END
-END Learn;
-
-(* Which build is this? build is what the frame of Here has from its array upward, on x86-64 a return address, and what Nested has below its own array:
-   120 + 72 without -O and 96 + 0 with it on arm64, 104 + 8 + 64 and 72 + 8 + 0 on x86-64. usual is how far the first byte must lie above the end of the variable in Here, for the callers 0 and 1. *)
-PROCEDURE Recognise;
-BEGIN
-  nested; debug := FALSE; intel := FALSE; usual := 0;
-  IF build = 192 THEN debug := TRUE; usual := 56 ELSIF build = 96 THEN usual := 32 (* arm64 *)
-  ELSIF build = 176 THEN intel := TRUE; debug := TRUE; usual := 40 ELSIF build = 80 THEN intel := TRUE; usual := 8 (* x86-64 *)
-  ELSE astray := TRUE
-  END
-END Recognise;
-
-(* How far the first byte lies above the end of the variable in Here. Each number is measured, the same with Oberon 1.2.0+build-1 and 1.3.1+build-794, and agrees with the
-   machine code: it is what the frame of Here has above the array. Without -O that is 176 - 120 bytes on arm64 and 136 - 96 on x86-64. If Empty had a frame of its own, or something else lay over
-   the first bytes, the distance would be smaller.
-   On arm64 the return address is in a register, and a multiple of 16 lies directly above the first byte.
-   On x86-64 the call instruction writes the return address on the stack, 8 bytes, directly below the caller. Narrow and Wide call Empty, so their first byte lies below these 8, and 8 below a
-   multiple of 16. Direct calls nothing at this point: for it these 8 bytes are the first ones that the test looks at, and the number is 8 larger. *)
-PROCEDURE Compare(caller: INTEGER);
-BEGIN
-  distance := top + 1 - inside; expected := usual; IF intel & (caller = 2) THEN INC(expected, 8) END;
-  astray := distance # expected
-END Compare;
-
-(* The one byte that the zeros left out has to be found, wherever it lies. *)
-PROCEDURE Found(depth: INTEGER);
-VAR at, known, count: INTEGER;
-BEGIN
-  count := Count(Large, at, known);
-  IF debug & (depth >= place) & (depth < place + 4) THEN IF (count # 0) OR (known # 1) THEN blind := TRUE END
-  ELSIF (count # 1) OR (at # depth) THEN blind := TRUE
-  END
-END Found;
-
-PROCEDURE Judge(promised: INTEGER);
-VAR deep, count, at, known: INTEGER;
-BEGIN
-  deep := Zeroed(); IF deep < promised THEN short := TRUE END;
-  deep := deep - Foot; IF deep < promised THEN deep := promised END;
-  count := Count(deep, at, known); IF known > left THEN left := known END;
-  IF count > gaps THEN gaps := count; highest := at END
-END Judge;
-
-(* All calls of Paint stand here, for from another procedure everything would lie at another place on the stack. They go through a variable for the same reason: with -O a part of Paint became a part of
-   this procedure, but not for every call. *)
-PROCEDURE Try(level, caller: INTEGER);
-VAR i, alone, kept: INTEGER;
-BEGIN
-  paint(level, caller, Arrays); painted := L.All - 1; WHILE (painted >= 0) & ~Unwritten(painted) DO DEC(painted) END;
-  ASSERT((painted > L.Deep DIV 2) & (painted < L.Deep)); (* below Look.Start *)
-  (* Without the steps and the caller, the paint goes higher. So what ends it with them is the frame of the caller, for it calls nothing. *)
-  paint(level, caller, Alone); alone := Edge(); paint(level, caller, Nothing); top := Edge();
-  ASSERT((alone < painted) & (top < alone) & (top > painted - 8192));
-  paint(level, caller, Probe); Learn; paint(level, caller, Place); Compare(caller);
-  IF ~astray THEN
-    IF (level = 0) & (caller # 2) THEN
-      (* With a planted frame in the place of Empty, the first byte must seem to lie lower. With Empty itself, the last one, it must lie where it is expected: else this call looks at another place,
-         and every frame would seem to be noticed. *)
-      kept := top;
-      FOR i := 0 TO 3 DO
-        IF debug OR (i # 0) THEN
-          empty := framed[i]; paint(level, caller, Nothing); top := Edge(); Compare(caller);
-          IF i = 3 THEN IF astray THEN blind := TRUE END ELSIF distance >= expected THEN blind := TRUE END
-        END
-      END;
-      top := kept; astray := FALSE
-    END;
-    bottom := top - Large - 1000;
-    FOR i := 0 TO 3 DO
-      IF i = 0 THEN hole := top ELSIF i = 1 THEN hole := top - level - 1 ELSIF i = 2 THEN hole := top - level - 17 ELSE hole := top - Large + 1 END;
-      paint(level, caller, Hole); Found(top - hole)
-    END;
-    paint(level, caller, Stack); Judge(Small);
-    paint(level, caller, Deep); Judge(Large)
-  END
-END Try;
-
-(* TRUE if Stack and Deep write over every byte, as deep as the smaller sizes of tests/host/margin, but for the known four. *)
-PROCEDURE None*(): BOOLEAN;
-VAR level, caller, i: INTEGER;
-BEGIN
-  paint := Paint; cover := Cover; middle := Middle; step := Step; mark := Mark; probe := Exponent; empty := Empty; here := Here; nested := Nested; framed[0] := Unused; framed[1] := Used; framed[2] := Forty; framed[3] := Empty; callers[0] := Narrow; callers[1] := Wide; callers[2] := Direct; FOR i := 0 TO 7 DO words[i] := i END;
-  small[0] := 0A5H; small[1] := 5AH; FOR caller := 0 TO 1 DO large[caller] := 0; FOR i := 0 TO 7 DO large[caller] := ORD(BITS(LSL(large[caller], 8)) + BITS(small[caller])) END END;
-  gaps := 0; highest := 0; left := 0; short := FALSE; blind := FALSE; astray := FALSE; distance := 0; expected := 0; level := 0; Recognise;
-  WHILE (level < Levels) & ~astray DO
-    caller := 0; WHILE (caller < 3) & ~astray DO IF (caller < 2) OR ~debug THEN Try(level, caller) END; INC(caller) END;
-    INC(level)
-  END;
-  RETURN (gaps = 0) & ~short & ~blind & ~astray
-END None;
+  stop := L.stop; IF run < 10 THEN paint := Paint ELSE paint := Empty END; empty := Empty; middle := Middle; below := Below; fill := Fill; callers[0] := Narrow; callers[1] := Wide; FOR i := 0 TO 7 DO words[i] := i END;
+  IF run = 0 THEN tone := 0A5H ELSE tone := 5AH END;
+  more := 2; paint; middle(call DIV 6*(Levels - 1), call DIV 3 MOD 2, call MOD 3); L.Name(call MOD 3)
+END Do;
 END Gaps.

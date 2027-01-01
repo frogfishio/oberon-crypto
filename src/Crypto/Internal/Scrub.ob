@@ -24,14 +24,15 @@ MODULE Crypto.Internal.Scrub;
    4. No byte of the used stack may be left out. A frame has places that nothing writes: 4 bytes at its upper end that the compiler reserves in every procedure for the
       exponent that UNPK finds, and what is needed to make its size a multiple of 16. What Make left there would stay. So the procedures with
       a large array call UNPK, too. ZeroMore cannot, for without -O more variables would lead to the heap; ZeroEdge does it in the same place. full, and how many calls Stack, Deep and ZeroMore make,
-      give frames without a rest. tests/stack/src/Gaps.ob looks at every byte for such places.
+      are meant to give frames without a rest.
 
    What this does not reach: the registers themselves, copies that the system made of them or of the stack, and one place in a program built without -O: the 4 bytes for the exponent
    in the frame of Stack or Deep, 16 to 20 bytes below Sign on arm64, and directly below the return address on x86-64. In the frame of Make the same place is as unused, or holds a part of a register that Sign had.
-   With UNPK in Stack this would be gone, but with -O it would bring in 12 other bytes. tests/stack looks at this place, too, after every call.
+   With UNPK in Stack this would be gone, but with -O it would bring in 12 other bytes.
 
-   All this is a property of the compiler and not of the language. On macOS arm64 and Linux x86-64 it holds for Oberon 1.2.0+build-1 and 1.3.1+build-794. With any other one, and on any other system, run tests/stack, with and without --release.
-   tests/tools/public_constant_time.capt looks at the stack after each call as well. A Make may call other procedures of this form. *)
+   All this is a property of the compiler and not of the language. It was looked at on macOS arm64 with 1.4.3 and nowhere else: docs/CHECKS.md. Linux, other
+   compilers, a program that ends in a trap, and the registers are open.
+   A Make may call other procedures of this form. *)
 IMPORT SYSTEM;
 
 VAR

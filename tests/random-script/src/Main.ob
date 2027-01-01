@@ -1,21 +1,23 @@
 MODULE Main;
-(* Runs against tests/host/entropy, which fails when told to. *)
-IMPORT Random := Crypto.Random, X := Crypto.X25519, Ed := Crypto.Ed25519, DH := Crypto.ECDH, EC := Crypto.ECDSA, Crypto, KEM := Crypto.MLKEM768, H := Crypto.X25519MLKEM768, Box := Crypto.SecretBox, Locked := Crypto.PasswordBox, B := Bytes.Managed, Bytes, CoreBox := Crypto.Core.SecretBox, CoreFile := Crypto.Core.SealedFile, File := Crypto.SealedFile, E := Crypto.Internal.Entropy, U := Crypto.Internal.Uniform;
+(* Runs against tests/host/random, which fails when told to. *)
+IMPORT Random := Crypto.Random, Password := Crypto.Password, X := Crypto.X25519, Ed := Crypto.Ed25519, DH := Crypto.ECDH, EC := Crypto.ECDSA, Crypto, KEM := Crypto.MLKEM768, H := Crypto.X25519MLKEM768, Box := Crypto.SecretBox, Locked := Crypto.PasswordBox, B := Bytes.Managed, Bytes, CoreBox := Crypto.Core.SecretBox, CoreFile := Crypto.Core.SealedFile, File := Crypto.SealedFile, E := Host.Random, U := Crypto.Internal.Uniform;
 
 CONST Max = 9223372036854775807;
 
+(* Byte i of a value that Bytes gathers from calls of 256 bytes each. *)
 PROCEDURE Expected(i: INTEGER): INTEGER;
 BEGIN RETURN (i DIV 256 + 1 + 7*(i MOD 256)) MOD 251 + 1 END Expected;
 
-(* Succeeds with calls fetches, then fails at each of them in turn. *)
-PROCEDURE TryFill(VAR data: ARRAY OF BYTE; calls: INTEGER);
-VAR i, fail: INTEGER;
+(* One call of the source gives an array of any length. Every other status than 0 is a refusal, whatever it is, and then nothing that the source wrote may stay. *)
+PROCEDURE TryFill(VAR data: ARRAY OF BYTE);
+VAR i, j, answer: INTEGER;
 BEGIN
-  E.Script(0); ASSERT(Random.Fill(data) = Random.Ok); ASSERT(E.calls = calls);
-  FOR i := 0 TO LEN(data) - 1 DO ASSERT(data[i] = Expected(i)) END;
-  FOR fail := 1 TO calls DO
+  E.Script(0); ASSERT(Random.Fill(data) = Random.Ok); ASSERT(E.calls = 1);
+  FOR i := 0 TO LEN(data) - 1 DO ASSERT(data[i] = (1 + 7*i) MOD 251 + 1) END; (* every byte, in its place *)
+  FOR j := 0 TO 4 DO
+    CASE j OF 0: answer := 6 | 1: answer := 7 | 2: answer := 1 | 3: answer := -1 | 4: answer := 256 END;
     FOR i := 0 TO LEN(data) - 1 DO data[i] := 77 END;
-    E.Script(fail); ASSERT(Random.Fill(data) = Random.Unavailable); ASSERT(E.calls = fail);
+    E.Script(1); E.Answer(answer); ASSERT(Random.Fill(data) = Random.Unavailable); ASSERT(E.calls = 1);
     FOR i := 0 TO LEN(data) - 1 DO ASSERT(data[i] = 0) END
   END
 END TryFill;
@@ -24,7 +26,7 @@ PROCEDURE Fills;
 VAR a: ARRAY 1 OF BYTE; b: ARRAY 255 OF BYTE; c: ARRAY 256 OF BYTE; d: ARRAY 257 OF BYTE;
     e: ARRAY 512 OF BYTE; f: ARRAY 1000 OF BYTE;
 BEGIN
-  TryFill(a, 1); TryFill(b, 1); TryFill(c, 1); TryFill(d, 2); TryFill(e, 2); TryFill(f, 4)
+  TryFill(a); TryFill(b); TryFill(c); TryFill(d); TryFill(e); TryFill(f)
 END Fills;
 
 PROCEDURE TryBytes(count, calls: INTEGER);
@@ -46,9 +48,9 @@ BEGIN
   TryBytes(0, 0); TryBytes(1, 1); TryBytes(255, 1); TryBytes(256, 1); TryBytes(257, 2); TryBytes(1000, 4);
   E.Script(0);
   value := BYTES(one); ASSERT(Random.Bytes(-1, value) = Random.InvalidRange); ASSERT(value = empty);
-  value := BYTES(one); ASSERT(Random.Bytes(Random.MaxBytes + 1, value) = Random.TooLarge); ASSERT(value = empty);
+  value := BYTES(one); ASSERT(Random.Bytes(16777217, value) = Random.TooLarge); ASSERT(value = empty);
   ASSERT(E.calls = 0);
-  ASSERT(Random.Bytes(Random.MaxBytes, value) = Random.Ok); ASSERT(LEN(value) = Random.MaxBytes)
+  ASSERT(Random.Bytes(16777216, value) = Random.Ok); ASSERT(LEN(value) = 16777216)
 END Values;
 
 (* Every 8-bit word for every n: each result must come from exactly 256 DIV n words. *)
@@ -115,9 +117,12 @@ END Numbers;
 
 (* The nonce is the source's bytes. Without them nothing is sealed and no key is made. *)
 PROCEDURE Boxes;
-VAR file: CoreFile.State; easy: File.State; header: CoreFile.Header; key: Box.Key; secret: ARRAY 32 OF BYTE; sealed, before: BYTES; data: ARRAY 5 OF BYTE; core: ARRAY 45 OF BYTE; i: INTEGER;
+VAR file: CoreFile.State; easy: File.State; header: CoreFile.Header; key: Box.Key; secret: ARRAY 32 OF BYTE; sealed, before: BYTES; plain: STRING; data: ARRAY 5 OF BYTE; core: ARRAY 45 OF BYTE; i: INTEGER;
 BEGIN
   E.Script(1); ASSERT(Box.NewKey(key) = Box.Unavailable); ASSERT(Box.SealText(key, "text", sealed) = Box.InvalidKey);
+  (* Without a key and without random bytes: the key comes first, and nothing is drawn. *)
+  E.Script(1); ASSERT((Box.SealText(key, "text", sealed) = Box.InvalidKey) & (Box.SealBytes(key, sealed, sealed) = Box.InvalidKey) & (E.calls = 0));   (* fault key-before-random *)
+  ASSERT((Box.OpenBytes(key, sealed, sealed) = Box.InvalidKey) & (Box.OpenText(key, sealed, plain) = Box.InvalidKey));   (* fault key-before-length *)
   E.Script(0); ASSERT(Box.NewKey(key) = Box.Ok); ASSERT(Box.SaveKey(key, secret) = Box.Ok);
   FOR i := 0 TO 31 DO ASSERT(secret[i] = Expected(i)) END;
   E.Script(1); ASSERT(Box.NewKey(key) = Box.Unavailable); ASSERT(Box.SaveKey(key, secret) = Box.Ok);
@@ -129,11 +134,12 @@ BEGIN
   E.Script(1); ASSERT(Box.SealBytes(key, before, sealed) = Box.Unavailable); ASSERT(sealed = before);
   E.Script(1); ASSERT(File.StartSealing(easy, key, sealed) = File.Unavailable); ASSERT(sealed = before);
   ASSERT(File.Finish(easy, sealed) = File.Closed);
-  E.Script(1); ASSERT(CoreFile.StartSealing(file, key, header) = CoreFile.Unavailable); ASSERT(header[0] = 0);
+  FOR i := 0 TO 15 DO header[i] := 85 END; E.Script(1); ASSERT(CoreFile.StartSealing(file, key, header) = CoreFile.Unavailable); FOR i := 0 TO 15 DO ASSERT(header[i] = 85) END;
   E.Script(0); ASSERT(CoreFile.StartSealing(file, key, header) = CoreFile.Ok);
   FOR i := 0 TO 15 DO ASSERT(header[i] = Expected(i)) END;
+  FOR i := 0 TO 44 DO core[i] := 85 END;
   E.Script(1); ASSERT(CoreBox.Seal(key, data, ""::bytes, core) = CoreBox.Unavailable);
-  FOR i := 0 TO 44 DO ASSERT(core[i] = 0) END;
+  FOR i := 0 TO 44 DO ASSERT(core[i] = 85) END;
   E.Script(0); ASSERT(CoreBox.Seal(key, data, ""::bytes, core) = CoreBox.Ok);
   FOR i := 0 TO 23 DO ASSERT(core[i] = Expected(i)) END
 END Boxes;
@@ -152,12 +158,93 @@ BEGIN
   FOR fail := 1 TO 2 DO
     E.Script(fail); ASSERT(Locked.SealTextWith("open sesame", "other", "", cost, sealed) = Locked.Unavailable); ASSERT(sealed = before);
     E.Script(fail); ASSERT(Locked.SealBytesWith("open sesame", before, "", cost, sealed) = Locked.Unavailable); ASSERT(sealed = before)
-  END
+  END;
+  (* What is wrong with the call is said without a draw, and the cost comes before the password. *)
+  E.Script(1); ASSERT(Locked.SealTextWith("", "other", "", cost, sealed) = Locked.InvalidKey); ASSERT((sealed = before) & (E.calls = 0));   (* fault box-no-password *)
+  cost.memory := 7; E.Script(1); ASSERT(Locked.SealTextWith("open sesame", "other", "", cost, sealed) = Locked.InvalidRange); ASSERT((sealed = before) & (E.calls = 0));
+  ASSERT(Locked.SealTextWith("", "other", "", cost, sealed) = Locked.InvalidRange)
 END Passwords;
+
+PROCEDURE Begins(text, with: STRING): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN same := LEN(text) >= LEN(with); FOR i := 0 TO LEN(with) - 1 DO same := same & (text[i] = with[i]) END; RETURN same END Begins;
+
+(* What is stored for a password holds the salt that was drawn, and without one nothing is stored. The text of the salt was made with base64, a program of its own. *)
+PROCEDURE Stored;
+VAR cost: Password.Cost; text: STRING;
+BEGIN
+  cost.memory := 64; cost.passes := 2; cost.lanes := 1;
+  E.Script(0); ASSERT(Password.HashPasswordWith("open sesame", cost, text) = Password.Ok); ASSERT(E.calls = 1);
+  ASSERT(Begins(text, "$argon2id$v=19$m=64,t=2,p=1$AgkQFx4lLDM6QUhPVl1kaw$"));   (* the salt that was drawn *)
+  text := "before";
+  E.Script(1); ASSERT(Password.HashPasswordWith("open sesame", cost, text) = Password.Unavailable); ASSERT((text = "before") & (E.calls = 1));   (* no salt, no text *)
+  E.Script(1); ASSERT(Password.HashPassword("open sesame", text) = Password.Unavailable); ASSERT((text = "before") & (E.calls = 1))
+END Stored;
+
+(* Every other call that seals something. sealed is unchanged whichever draw is refused, and a call makes no more draws than these. *)
+PROCEDURE Sealing;
+VAR cost: Locked.Cost; key, kept: Box.Key; made: File.Key; before, sealed, none: BYTES; one: ARRAY 9 OF BYTE; secret, same: ARRAY 32 OF BYTE; fail, i: INTEGER;
+BEGIN
+  cost.memory := 64; cost.passes := 2; cost.lanes := 1; one[0] := 7; before := BYTES(one); sealed := before; FOR i := 0 TO 31 DO same[i] := i + 1 END;
+  ASSERT(Box.LoadKey(key, same) = Box.Ok); kept := key; made := key;
+  E.Script(1); ASSERT(File.NewKey(made) = File.Unavailable); ASSERT(File.SaveKey(made, secret) = File.Ok); ASSERT(Bytes.Equal(secret, same));   (* no key of a file *)
+  E.Script(1); ASSERT(Box.SealTextWith(key, "text", "note", sealed) = Box.Unavailable); ASSERT(sealed = before);
+  E.Script(1); ASSERT(Box.SealBytesWith(key, before, "note", sealed) = Box.Unavailable); ASSERT(sealed = before);
+  FOR fail := 1 TO 2 DO   (* the salt, then the nonce *)
+    E.Script(fail); ASSERT(Locked.SealKeyWith("open sesame", key, "note", cost, sealed) = Locked.Unavailable); ASSERT((sealed = before) & (E.calls = fail));
+    E.Script(fail); ASSERT(Locked.SealText("open sesame", "text", sealed) = Locked.Unavailable); ASSERT((sealed = before) & (E.calls = fail));
+    E.Script(fail); ASSERT(Locked.SealBytes("open sesame", before, sealed) = Locked.Unavailable); ASSERT((sealed = before) & (E.calls = fail));
+    E.Script(fail); ASSERT(Locked.SealKey("open sesame", key, sealed) = Locked.Unavailable); ASSERT((sealed = before) & (E.calls = fail))
+  END;
+  E.Script(0); ASSERT(Locked.SealKeyWith("open sesame", key, "note", cost, sealed) = Locked.Ok); ASSERT(E.calls = 2);
+  ASSERT((Box.SaveKey(key, secret) = Box.Ok) & Bytes.Equal(secret, same)); ASSERT(sealed # none)
+END Sealing;
+
+(* A key is made of the bytes that were drawn, all of them and each once. For the two curves that is a number of twice the size, less a multiple of the order: the
+   program bc worked these two out. *)
+PROCEDURE Drawn;
+VAR x: X.PrivateKey; e: Ed.PrivateKey; d: DH.PrivateKey; s: EC.PrivateKey; pair: H.PrivateKey; share: H.PublicKey; lattice: KEM.PrivateKey; first: KEM.PublicKey; curve: X.PrivateKey; second: X.PublicKey;
+    forged: ARRAY 1120 OF BYTE; one: KEM.Secret; part: Bytes.Range; seed, seedOf: ARRAY 64 OF BYTE; short: ARRAY 32 OF BYTE; long: ARRAY 48 OF BYTE; whole, left, right, ciphertext: BYTES; both: H.Secret; i: INTEGER;
+  PROCEDURE Clear(VAR data: ARRAY OF BYTE);
+  VAR i: INTEGER;
+  BEGIN FOR i := 0 TO LEN(data) - 1 DO data[i] := 0 END END Clear;
+
+  PROCEDURE Is(data: ARRAY OF BYTE; hex: STRING): BOOLEAN;
+  VAR i: INTEGER; same: BOOLEAN; digits: STRING;
+  BEGIN
+    digits := "0123456789ABCDEF"; same := LEN(hex) = 2*LEN(data);
+    FOR i := 0 TO LEN(data) - 1 DO same := same & (hex[2*i] = digits[data[i] DIV 16]) & (hex[2*i + 1] = digits[data[i] MOD 16]) END;
+    RETURN same
+  END Is;
+BEGIN
+  E.Script(0); ASSERT((X.Generate(x) = X.Ok) & (E.calls = 1)); ASSERT(X.ExportPrivate(x, short) = X.Ok); FOR i := 0 TO 31 DO ASSERT(short[i] = Expected(i)) END;
+  Clear(short); E.Script(0); ASSERT((Ed.Generate(e) = Ed.Ok) & (E.calls = 1)); ASSERT(Ed.ExportPrivate(e, short) = Ed.Ok); FOR i := 0 TO 31 DO ASSERT(short[i] = Expected(i)) END;   (* fault export-first *)
+  E.Script(0); ASSERT((DH.Generate(DH.P256, d) = DH.Ok) & (E.calls = 1)); ASSERT((DH.ExportPrivate(d, short) = DH.Ok) & Is(short, "4F8A8A49CF03AE4416F72C22055D66639CA85191BE738D1AFCF305803B9A75C6"));   (* a key for P-256 *)
+  Clear(short); E.Script(0); ASSERT((EC.Generate(EC.P256, s) = EC.Ok) & (E.calls = 1)); ASSERT((EC.ExportPrivate(s, short) = EC.Ok) & Is(short, "4F8A8A49CF03AE4416F72C22055D66639CA85191BE738D1AFCF305803B9A75C6"));
+  E.Script(0); ASSERT((DH.Generate(DH.P384, d) = DH.Ok) & (E.calls = 1)); ASSERT((DH.ExportPrivate(d, long) = DH.Ok) & Is(long, "E8B4C9528411EB63DA76B21600539B1531EB8BE0D3358D576F4587F4C8F8F543C4FD7C7DFBA23420B37478B965A34D23"));   (* a key for P-384 *)
+  (* The hybrid: bytes 0 to 63 are the seed of ML-KEM, and the 32 after them the key of X25519. *)
+  E.Script(0); ASSERT(H.Generate(pair) = H.Ok); ASSERT((H.PublicOf(pair, share) = H.Ok) & (H.ExportPublic(share, whole) = H.Ok));
+  FOR i := 0 TO 63 DO seed[i] := Expected(i) END; FOR i := 0 TO 31 DO short[i] := Expected(64 + i) END;
+  ASSERT((KEM.ImportPrivate(seed, lattice) = KEM.Ok) & (KEM.PublicOf(lattice, first) = KEM.Ok) & (KEM.ExportPublic(first, left) = KEM.Ok));
+  ASSERT((X.ImportPrivate(short, curve) = X.Ok) & (X.PublicOf(curve, second) = X.Ok) & (X.ExportPublic(second, right) = X.Ok));
+  ASSERT(whole = left + right);   (* two keys from bytes of their own *)
+  ASSERT((KEM.ExportPrivate(lattice, seedOf) = KEM.Ok) & Bytes.Equal(seed, seedOf));
+  (* The first draw of Encapsulate is the key of X25519, whose public key ends the ciphertext. *)
+  E.Script(0); ASSERT(H.Encapsulate(share, both, ciphertext) = H.Ok); FOR i := 0 TO 31 DO short[i] := Expected(i) END;
+  ASSERT((X.ImportPrivate(short, curve) = X.Ok) & (X.PublicOf(curve, second) = X.Ok) & (X.ExportPublic(second, right) = X.Ok));
+  FOR i := 0 TO 31 DO ASSERT(ciphertext[1088 + i] = right[i]) END;
+  (* A forged ciphertext gives a secret that depends on the last 32 bytes of the seed, which are in no public key. *)
+  part.start := 0; part.count := 1120; ASSERT(B.CopyFrom(ciphertext, part, forged, 0)); forged[0] := (forged[0] + 1) MOD 256;
+  ASSERT((B.Freeze(forged, 1120, left) = B.Ok) & (B.Freeze(forged, 1088, right) = B.Ok));
+  ASSERT((H.Decapsulate(pair, left, both) = H.Ok) & (KEM.Decapsulate(lattice, right, one) = KEM.Ok)); FOR i := 0 TO 31 DO ASSERT(both[i] = one[i]) END;   (* fault hybrid-seed *)
+  (* A refused Generate leaves both halves of an old key. *)
+  E.Script(1); ASSERT(H.Generate(pair) = H.Unavailable); ASSERT((H.PublicOf(pair, share) = H.Ok) & (H.ExportPublic(share, right) = H.Ok) & (right = whole));
+  E.Script(1); ASSERT(KEM.Generate(lattice) = KEM.Unavailable); ASSERT((KEM.ExportPrivate(lattice, seedOf) = KEM.Ok) & Bytes.Equal(seed, seedOf))
+END Drawn;
 
 (* The seed is the source's bytes. Without them there is neither a key nor a secret, and nothing goes out. *)
 PROCEDURE Encapsulation;
-VAR pair: H.PrivateKey; share: H.PublicKey; both: H.Secret; key: KEM.PrivateKey; public: KEM.PublicKey; seed: ARRAY 64 OF BYTE; secret: KEM.Secret; ciphertext, empty: BYTES; i: INTEGER;
+VAR pair: H.PrivateKey; share: H.PublicKey; both: H.Secret; key: KEM.PrivateKey; public: KEM.PublicKey; seed: ARRAY 64 OF BYTE; secret: KEM.Secret; ciphertext, empty: BYTES; i, j: INTEGER;
 BEGIN
   E.Script(1); ASSERT(KEM.Generate(key) = KEM.Unavailable); ASSERT(KEM.PublicOf(key, public) = KEM.InvalidKey);
   E.Script(0); ASSERT(KEM.Generate(key) = KEM.Ok); ASSERT(KEM.ExportPrivate(key, seed) = KEM.Ok); FOR i := 0 TO 63 DO ASSERT(seed[i] = Expected(i)) END;
@@ -167,8 +254,9 @@ BEGIN
   (* The hybrid draws the seed and the scalar at once, and for a ciphertext first the scalar and then the message. *)
   E.Script(1); ASSERT(H.Generate(pair) = H.Unavailable); ASSERT(H.PublicOf(pair, share) = H.InvalidKey);   (* no hybrid key *)
   E.Script(0); ASSERT(H.Generate(pair) = H.Ok); ASSERT(E.calls = 1); ASSERT(H.PublicOf(pair, share) = H.Ok);
+  FOR i := 0 TO 63 DO both[i] := 85 END;
   FOR i := 1 TO 2 DO
-    E.Script(i); ASSERT(H.Encapsulate(share, both, ciphertext) = H.Unavailable); ASSERT(E.calls = i); ASSERT(ciphertext = empty); ASSERT(both[0] = 0)
+    E.Script(i); ASSERT(H.Encapsulate(share, both, ciphertext) = H.Unavailable); ASSERT(E.calls = i); ASSERT(ciphertext = empty); FOR j := 0 TO 63 DO ASSERT(both[j] = 85) END
   END;
   E.Script(0); ASSERT(H.Encapsulate(share, both, ciphertext) = H.Ok); ASSERT(E.calls = 2)
 END Encapsulation;
@@ -198,8 +286,8 @@ END PrivateKeys;
 
 PROCEDURE main(): INTEGER;
 BEGIN
-  Fills; Values; Exhaustive; Remainders; Numbers; Boxes; Passwords; Encapsulation; PrivateKeys;
-  ASSERT(Crypto.Describe(Random.Unavailable) = "The system's random source is unavailable.");
+  Fills; Values; Exhaustive; Remainders; Numbers; Boxes; Passwords; Stored; Sealing; Encapsulation; PrivateKeys; Drawn;
+  ASSERT(Crypto.Describe(Random.Unavailable) = Crypto.Describe(Crypto.Unavailable));
   RETURN 0
 END main;
 END Main.

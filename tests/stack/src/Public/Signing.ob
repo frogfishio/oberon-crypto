@@ -4,10 +4,10 @@ MODULE Public.Signing;
    its last bytes, which are public, stand in a word of their own that Look cannot recognize. *)
 IMPORT L := Look, Bytes, M := Bytes.Managed, E := Crypto.Ed25519, C := Crypto.Core.Ed25519, S := Crypto.ECDSA, D := Crypto.Core.ECDSA;
 
-VAR
+VAR stop: PROCEDURE;
   ek, ei, none: E.PrivateKey; ep: E.PublicKey; source: E.Source; signature: C.Signature;
   sk, si: S.PrivateKey; sp: S.PublicKey; small, digest, share, many: ARRAY 32 OF BYTE; message: ARRAY 200 OF BYTE; long: ARRAY 48 OF BYTE; whole: ARRAY D.MaxSignature OF BYTE; part: Bytes.Range;
-  data, out: BYTES; text: STRING; status, taken: INTEGER;
+  data, out: BYTES; text: STRING; status: INTEGER;
 
 PROCEDURE Pieces(VAR source: E.Source; VAR at: INTEGER; VAR block: ARRAY OF BYTE; VAR part: Bytes.Range);
 VAR i: INTEGER;
@@ -17,7 +17,7 @@ END Pieces;
 
 PROCEDURE Prepare*;
 VAR i: INTEGER;
-BEGIN
+BEGIN stop := L.stop;
   FOR i := 0 TO 199 DO message[i] := i END; FOR i := 0 TO 31 DO small[i] := L.key[i]; many[i] := 255; digest[i] := i END; small[0] := 1;
   ASSERT(M.Freeze(message, LEN(message), data) = M.Ok); text := "a text of some length, the same in every round of this test, so that it counts for nothing";
   ASSERT((C.ImportPrivate(L.key, ek) = E.Ok) & (D.ImportPrivate(small, sk) = S.Ok)); ei := ek; si := sk
@@ -28,10 +28,10 @@ BEGIN
   IF L.At("Crypto.Ed25519.Generate") THEN status := E.Generate(ei)
   ELSIF L.At("Crypto.Ed25519.PublicOf") THEN status := E.PublicOf(ek, ep)
   ELSIF L.Plain("Crypto.Ed25519.Wipe") THEN E.Wipe(ei)
-  ELSIF L.Makes("Crypto.Ed25519.SignText") THEN status := E.SignText(ek, text, out)
-  ELSIF L.Makes("Crypto.Ed25519.SignBytes") THEN status := E.SignBytes(ek, data, out)
-  ELSIF L.Makes("Crypto.Ed25519.Sign") THEN status := E.Sign(ek, message, out)
-  ELSIF L.Makes("Crypto.Ed25519.SignSource") THEN status := E.SignSource(ek, Pieces, source, out)
+  ELSIF L.At("Crypto.Ed25519.SignText") THEN status := E.SignText(ek, text, out)
+  ELSIF L.At("Crypto.Ed25519.SignBytes") THEN status := E.SignBytes(ek, data, out)
+  ELSIF L.At("Crypto.Ed25519.Sign") THEN status := E.Sign(ek, message, out)
+  ELSIF L.At("Crypto.Ed25519.SignSource") THEN status := E.SignSource(ek, Pieces, source, out)
   ELSIF L.At("Crypto.Ed25519.ImportPrivate") THEN status := E.ImportPrivate(L.key, ei)
   ELSIF L.At("Crypto.Ed25519.ImportPrivate, too long") THEN status := E.ImportPrivate(L.data, ei)
   ELSIF L.At("Crypto.Ed25519.ExportPrivate") THEN status := E.ExportPrivate(ek, share)
@@ -48,10 +48,10 @@ BEGIN
   ELSIF L.At("Crypto.ECDSA.Generate, P-384") THEN status := S.Generate(S.P384, si)
   ELSIF L.At("Crypto.ECDSA.PublicOf") THEN status := S.PublicOf(sk, sp)
   ELSIF L.Plain("Crypto.ECDSA.Wipe") THEN S.Wipe(si)
-  ELSIF L.Makes("Crypto.ECDSA.SignDigest") THEN status := S.SignDigest(sk, digest, S.Fixed, out)
-  ELSIF L.Makes("Crypto.ECDSA.SignText") THEN status := S.SignText(sk, text, S.Fixed, out)
-  ELSIF L.Makes("Crypto.ECDSA.SignBytes") THEN status := S.SignBytes(sk, data, S.Fixed, out)
-  ELSIF L.Makes("Crypto.ECDSA.Sign") THEN status := S.Sign(sk, message, S.Fixed, out)
+  ELSIF L.At("Crypto.ECDSA.SignDigest") THEN status := S.SignDigest(sk, digest, S.Fixed, out)
+  ELSIF L.At("Crypto.ECDSA.SignText") THEN status := S.SignText(sk, text, S.Fixed, out)
+  ELSIF L.At("Crypto.ECDSA.SignBytes") THEN status := S.SignBytes(sk, data, S.Fixed, out)
+  ELSIF L.At("Crypto.ECDSA.Sign") THEN status := S.Sign(sk, message, S.Fixed, out)
   ELSIF L.At("Crypto.ECDSA.ImportPrivate") THEN status := S.ImportPrivate(small, si)
   ELSIF L.At("Crypto.ECDSA.ExportPrivate") THEN status := S.ExportPrivate(sk, share)
   ELSIF L.At("Crypto.Core.ECDSA.Generate") THEN status := D.Generate(S.P256, si)
@@ -66,9 +66,8 @@ BEGIN
   ELSIF L.At("Crypto.Core.ECDSA.ImportPrivate, too large") THEN status := D.ImportPrivate(many, si)
   ELSIF L.At("Crypto.Core.ECDSA.ExportPrivate") THEN status := D.ExportPrivate(sk, share)
   END;
-  taken := L.Move(L.to, L.low, L.All);
+  stop; L.Said(status);
   L.Public(signature, LEN(signature)); L.Public(whole, LEN(whole));
-  IF LEN(out) > 0 THEN part.start := 0; part.count := LEN(out); ASSERT(M.CopyFrom(out, part, message, 0)); L.Public(message, part.count) END;
-  IF C.ExportPublic(ep, share) = E.Ok THEN L.Public(share, 32) END
+  IF LEN(out) > 0 THEN part.start := 0; part.count := LEN(out); ASSERT(M.CopyFrom(out, part, message, 0)); L.Public(message, part.count) END
 END Do;
 END Public.Signing.

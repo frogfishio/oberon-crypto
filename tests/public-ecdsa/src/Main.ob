@@ -106,9 +106,54 @@ BEGIN
   part.start := -1; ASSERT(E.VerifyRange(key, digest, signature, part, E.DER) = E.InvalidRange)
 END Points;
 
+(* s and s + n are the same number to the arithmetic, so a check that takes only the rest would accept both: a second signature for the same
+   message. s is almost never small enough for s + n to fit, so these are made by hand: the key and the point of r are the base point, r is its x,
+   s is 5, and the digest is 5 - r modulo n. *)
+PROCEDURE TooLarge;
+  PROCEDURE Try256;
+  VAR key: E.PublicKey; data: ARRAY 65 OF BYTE; digest: ARRAY 32 OF BYTE; good, more, zero: ARRAY 64 OF BYTE; at, i: INTEGER;
+  BEGIN
+    at := 0; T.Take("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"::bytes, at, data); ASSERT(E.ImportPublic(data, key) = E.Ok);
+    at := 0; T.Take("94e82e0c1ed3bdb90743191a9c5bbf0d45e37d2c792c6ae3ff18917d23ca62c0"::bytes, at, digest);
+    at := 0; T.Take("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2960000000000000000000000000000000000000000000000000000000000000005"::bytes, at, good); ASSERT(E.VerifyDigest(key, digest, good, E.Fixed) = E.Ok);
+    at := 0; T.Take("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632556"::bytes, at, more); ASSERT(E.VerifyDigest(key, digest, more, E.Fixed) = E.NotAuthentic);   (* s + n on P-256 *)
+    zero := good; zero[63] := 0; ASSERT(E.VerifyDigest(key, digest, zero, E.Fixed) = E.NotAuthentic);
+    FOR i := 32 TO 63 DO zero[i] := more[i] END; zero[63] := zero[63] - 5; ASSERT(E.VerifyDigest(key, digest, zero, E.Fixed) = E.NotAuthentic);   (* s = n *)
+    zero := good; FOR i := 0 TO 31 DO zero[i] := 0 END; ASSERT(E.VerifyDigest(key, digest, zero, E.Fixed) = E.NotAuthentic)
+  END Try256;
+
+  PROCEDURE Try384;
+  VAR key: E.PublicKey; data: ARRAY 97 OF BYTE; digest: ARRAY 48 OF BYTE; good, more, zero: ARRAY 96 OF BYTE; at, i: INTEGER;
+  BEGIN
+    at := 0; T.Take("04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"::bytes, at, data); ASSERT(E.ImportPublic(data, key) = E.Ok);
+    at := 0; T.Take("557835dd4174fac8714e38e10cdf528b91e2c49d745864676d6c0ba171e303a703171b54895b7e0eb297bb325a4f1ec1"::bytes, at, digest);
+    at := 0; T.Take("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005"::bytes, at, good); ASSERT(E.VerifyDigest(key, digest, good, E.Fixed) = E.Ok);
+    at := 0; T.Take("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52978"::bytes, at, more); ASSERT(E.VerifyDigest(key, digest, more, E.Fixed) = E.NotAuthentic);   (* s + n on P-384 *)
+    zero := good; zero[95] := 0; ASSERT(E.VerifyDigest(key, digest, zero, E.Fixed) = E.NotAuthentic);
+    FOR i := 48 TO 95 DO zero[i] := more[i] END; zero[95] := zero[95] - 5; ASSERT(E.VerifyDigest(key, digest, zero, E.Fixed) = E.NotAuthentic);   (* s = n *)
+    zero := good; FOR i := 0 TO 47 DO zero[i] := 0 END; ASSERT(E.VerifyDigest(key, digest, zero, E.Fixed) = E.NotAuthentic)
+  END Try384;
+
+BEGIN Try256; Try384 END TooLarge;
+
+(* Both curves have a point with x = 0 and one with a small y. With p added it is the same point to the arithmetic, in a second form, and that must be refused. *)
+PROCEDURE SecondForm;
+VAR key: E.PublicKey; short: ARRAY 65 OF BYTE; long: ARRAY 97 OF BYTE; at: INTEGER;
+BEGIN
+  at := 0; T.Take("04000000000000000000000000000000000000000000000000000000000000000066485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4"::bytes, at, short); ASSERT(E.ImportPublic(short, key) = E.Ok);
+  at := 0; T.Take("04ffffffff00000001000000000000000000000000ffffffffffffffffffffffff66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4"::bytes, at, short); ASSERT(E.ImportPublic(short, key) = E.InvalidKey);   (* x = p on P-256 *)
+  at := 0; T.Take("04000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c306610fb0ae5a159cf45c06069f22a6c5eb3641c602d42dea2c4b4f75550793406d80d2b91ad54f9048bd487af1ade1"::bytes, at, long); ASSERT(E.ImportPublic(long, key) = E.Ok);
+  at := 0; T.Take("04fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffc306610fb0ae5a159cf45c06069f22a6c5eb3641c602d42dea2c4b4f75550793406d80d2b91ad54f9048bd487af1ade1"::bytes, at, long); ASSERT(E.ImportPublic(long, key) = E.InvalidKey);   (* x = p on P-384 *)
+  (* y = 5 on P-256 and y = 1 on P-384, small enough for y + p to fit. *)
+  at := 0; T.Take("04d7325d7646cd60d80a92738ceb345f844cffaf35841022cab176f692de8de1d70000000000000000000000000000000000000000000000000000000000000005"::bytes, at, short); ASSERT(E.ImportPublic(short, key) = E.Ok);
+  at := 0; T.Take("04d7325d7646cd60d80a92738ceb345f844cffaf35841022cab176f692de8de1d7ffffffff00000001000000000000000000000001000000000000000000000004"::bytes, at, short); ASSERT(E.ImportPublic(short, key) = E.InvalidKey);   (* y + p on P-256 *)
+  at := 0; T.Take("042261b2bf605c22f2f3aef6338719b2c486388ad5240719a5257315969ef01ba27f0a104c89704773a81fdabee6ab5c78000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"::bytes, at, long); ASSERT(E.ImportPublic(long, key) = E.Ok);
+  at := 0; T.Take("042261b2bf605c22f2f3aef6338719b2c486388ad5240719a5257315969ef01ba27f0a104c89704773a81fdabee6ab5c78fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff000000000000000100000000"::bytes, at, long); ASSERT(E.ImportPublic(long, key) = E.InvalidKey)   (* y + p on P-384 *)
+END SecondForm;
+
 PROCEDURE main(): INTEGER;
 BEGIN
-  Published; Points;
+  Published; Points; TooLarge; SecondForm;
   RETURN 0
 END main;
 END Main.

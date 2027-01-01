@@ -2,7 +2,8 @@
    does. The heap-free core of Crypto.X25519MLKEM768. A key serves one handshake, so private keys cannot be stored.
    The client generates and sends its public key, the server encapsulates and sends the ciphertext, the client decapsulates.
    In each value the part of ML-KEM comes first. No branch, address or division depends on a private key or a secret, except
-   whether X25519 gave zeros. That is known from the bytes the peer sent alone. *)
+   whether X25519 gave zeros. That is known from the bytes the peer sent alone.
+   The README tells under "How it is checked" what this does not promise. *)
 MODULE Crypto.Core.X25519MLKEM768;
 IMPORT SYSTEM, C := Crypto.Core, Random := Crypto.Core.Random, M := Crypto.Core.MLKEM768, X := Crypto.Core.X25519, Scrub := Crypto.Internal.Scrub;
 

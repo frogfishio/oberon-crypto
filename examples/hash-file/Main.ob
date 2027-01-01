@@ -2,15 +2,17 @@ MODULE Main;
 (* Print the SHA-256 of a file of any size, like sha256sum. *)
 IMPORT Crypto.SHA256, Bytes, IO, IO.Console, IO.Files, Process;
 
+(* TRUE only when the file was read to its end. A failed read is not the end. *)
 PROCEDURE HashFile(path: STRING; VAR digest: SHA256.Digest): BOOLEAN;
-VAR f: Files.File; s: SHA256.State; block: ARRAY 32768 OF BYTE; part: Bytes.Range; status, closed: INTEGER;
+VAR f: Files.File; s: SHA256.State; block: ARRAY 32768 OF BYTE; part: Bytes.Range; status: INTEGER;
 BEGIN
   SHA256.Open(s); status := Files.OpenRead(f, path);
   WHILE status = IO.Ok DO
     status := Files.ReadSome(f, block, 0, LEN(block), part.count);
     part.start := 0; ASSERT(SHA256.UpdateRange(s, block, part) = SHA256.Ok)
   END;
-  closed := Files.Close(f); ASSERT(SHA256.Finish(s, digest) = SHA256.Ok);
+  IF Files.Close(f) # IO.Ok THEN status := IO.Failed END;
+  ASSERT(SHA256.Finish(s, digest) = SHA256.Ok);
   RETURN status = IO.End
 END HashFile;
 

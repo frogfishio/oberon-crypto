@@ -4,12 +4,17 @@ Cryptography for Oberon-07z. Encrypt with one key, sign messages with a shared s
 data, and draw random values from the operating system. All of it is native code, and all of it also
 works without a heap.
 
-It is tested against OpenSSL and, where they have the algorithm, against Apple CryptoKit, the C code of the BLAKE3 authors
-and the Rust crate age. On macOS arm64 the optimized machine code that handles secrets was also followed for branches, addresses and divisions
-that depend on them. See [How it is checked](#how-it-is-checked).
+Its results were compared with those of OpenSSL and, where they have the algorithm, of Apple CryptoKit, the C code of the BLAKE3 authors
+and the Rust crate age. See [How it is checked](#how-it-is-checked).
 
-**Build programs that handle secrets with `-O`.** Whether branches and addresses depend on a secret, and so whether the time of a call can
-tell something about it, was looked at only in optimized code. `oberon build` and `oberon run` without `-O` make other code, which nobody has followed.
+**Nobody has confirmed that the time of a call tells nothing about a secret.** The code is written so that no branch, address or division should
+depend on one, except in Argon2id and scrypt, which read memory by design. But the check of the machine code used a program with C code in it, so its
+result no longer counts, and it has not been done again. If somebody could time your program closely, take this as open.
+
+**What a call leaves on the stack was looked at on macOS arm64 with Oberon 1.4.3 and 1.4.4, and nowhere else.** The library writes zeros over the stack that it used, and no secret was found there below the
+caller. Linux, other compilers, a program that ends in a trap, and the registers are open. If somebody could read your program's memory, take this into account.
+
+**Build programs that handle secrets with `-O`.** The code is written with optimized builds in mind. Neither kind has been confirmed to take the same time for every secret.
 
 ## Which one do I need?
 
@@ -26,7 +31,7 @@ tell something about it, was looked at only in optimized code. `oberon build` an
 | Sign for someone who asks for ECDSA on P-256 (ES256) | `Crypto.ECDSA` |
 | Read a key from a PEM or DER file, or write one | `Crypto.Keys` |
 | Agree on a secret with someone over an open line | `Crypto.X25519`, or `Crypto.ECDH` where P-256 or P-384 is asked for |
-| The same, safe also from a quantum computer that somebody builds later | `Crypto.MLKEM768`, or `Crypto.X25519MLKEM768` for TLS 1.3 |
+| The same, safe also from a quantum computer that somebody builds later | `Crypto.MLKEM768`, or `Crypto.X25519MLKEM768` for TLS 1.3. The two parts of the second are checked against values from outside, the whole is not |
 | Check a download, name content | `Crypto.SHA256` |
 | Make tokens, salts, random numbers | `Crypto.Random` |
 | Make several keys from one strong secret | `Crypto.HKDF`, or `DeriveKey` of `Crypto.BLAKE3` |
@@ -46,15 +51,17 @@ MODULE Main;
 (* Print the SHA-256 of a file of any size, like sha256sum. *)
 IMPORT Crypto.SHA256, Bytes, IO, IO.Console, IO.Files, Process;
 
+(* TRUE only when the file was read to its end. A failed read is not the end. *)
 PROCEDURE HashFile(path: STRING; VAR digest: SHA256.Digest): BOOLEAN;
-VAR f: Files.File; s: SHA256.State; block: ARRAY 32768 OF BYTE; part: Bytes.Range; status, closed: INTEGER;
+VAR f: Files.File; s: SHA256.State; block: ARRAY 32768 OF BYTE; part: Bytes.Range; status: INTEGER;
 BEGIN
   SHA256.Open(s); status := Files.OpenRead(f, path);
   WHILE status = IO.Ok DO
     status := Files.ReadSome(f, block, 0, LEN(block), part.count);
     part.start := 0; ASSERT(SHA256.UpdateRange(s, block, part) = SHA256.Ok)
   END;
-  closed := Files.Close(f); ASSERT(SHA256.Finish(s, digest) = SHA256.Ok);
+  IF Files.Close(f) # IO.Ok THEN status := IO.Failed END;
+  ASSERT(SHA256.Finish(s, digest) = SHA256.Ok);
   RETURN status = IO.End
 END HashFile;
 
@@ -116,13 +123,21 @@ With another key: The data or its signature was changed, or the key does not fit
 
 The commands below use a Unix shell. Gritpack shows you the [Oberon](https://oberonlang.org) compiler licence and asks you to accept it.
 
+**You need Oberon 1.4.2 or newer.** Since version 1.1.0 this library takes its random bytes from `Host.Random`, which is part of Oberon from 1.4.2 on, and no longer calls a
+function of the C library. With an older compiler most programs stop at `unknown module Host.Random`; a few that only hash or use HMAC still build. A package cannot tell
+Gritpack which compiler it needs, so look with `oberon version`. If you see that message, your Oberon is too old: update it with
+`gritpack install oberon`, which puts the newest version in its place, and look at `oberon version` again. An update from 1.4.0 was done this way on macOS, with the version named: `gritpack install oberon 1.4.3`.
+
+If you cannot update, hold version 1.0.0 with `gritpack add @oberon/crypto '=1.0.0'`. The equals sign counts: a plain `1.0.0` also allows 1.1.0. If the package is already in
+your project, take it out first with `gritpack remove @oberon/crypto`. That was tried with Oberon 1.4.0.
+
 ```sh
 curl -fsSL https://get.gritpack.org/install/gritpack | sh
 export PATH="$HOME/.frogfish/gritpack/bin:$PATH"
 gritpack install oberon
 oberon new demo
 cd demo
-gritpack add @oberon/crypto 1.0.0
+gritpack add @oberon/crypto 1.1.0
 gritpack add @oberon/stdlib 1.0.0
 ```
 
@@ -166,7 +181,7 @@ PROCEDURE OpenBytesWith*(k: Key; sealed: BYTES; associated: STRING; VAR data: BY
 
 ```oberon
 status := PasswordBox.SealText("correct horse battery", "Meet at noon.", sealed);
-status := PasswordBox.OpenText("correct horse battery", sealed, text);
+IF status = PasswordBox.Ok THEN status := PasswordBox.OpenText("correct horse battery", sealed, text) END;
 ```
 
 [examples/password-box/Main.ob](examples/password-box/Main.ob) is the whole program.
@@ -179,7 +194,7 @@ status := PasswordBox.OpenText("correct horse battery", sealed, text);
   another version of the format, or something else altogether, `Syntax` a message that is cut short,
   `TooLarge` one that demands more than 256 MiB, 64 lanes or 768 MiB written in all passes. These three come before any memory is taken.
 - **On a server, limit how many of these calls run at a time.** Who sends you a message to open chooses its cost: up to 256 MiB of
-  memory and seconds of processor time for each.
+  memory and much processor time for each.
 - For a file, make a key with `SealedFile.NewKey` and lock it: `SealKey(password, key, sealed)` gives `KeyBytes` = 130 bytes
   to write in front of the file. `OpenKey(password, sealed, key)` gives the key back. A new password changes only these bytes.
 - `SealBytes` and `OpenBytes` take `BYTES`. In the calls that end in `With` everything can be chosen, as in
@@ -196,16 +211,17 @@ status := PasswordBox.OpenText("correct horse battery", sealed, text);
 For data too long for memory. Feed it in pieces of any size and write out what comes back.
 
 [examples/locked-file/Main.ob](examples/locked-file/Main.ob) is a whole program that encrypts a file on the disk with a password and opens it again.
-The new file appears only when all of it is right. In short, without the checks of each status:
+The new file appears only when all of it is right. In short, where `piece` is good only after `Ok`:
 
 ```oberon
-status := SealedFile.NewKey(key); status := SealedFile.StartSealing(s, key, piece);   (* write piece *)
-status := SealedFile.Add(s, data, piece);    (* as often as needed; write piece, which may be empty *)
-status := SealedFile.Finish(s, piece);       (* write piece *)
+status := SealedFile.NewKey(key);
+IF status = SealedFile.Ok THEN status := SealedFile.StartSealing(s, key, piece) END;   (* write piece *)
+IF status = SealedFile.Ok THEN status := SealedFile.Add(s, data, piece) END;   (* as often as needed; write piece, which may be empty *)
+IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece) END;   (* write piece *)
 
 status := SealedFile.StartOpening(s, key);
-status := SealedFile.Add(s, data, piece);    (* as often as needed *)
-status := SealedFile.Finish(s, piece);       (* only its Ok says that the file is whole *)
+IF status = SealedFile.Ok THEN status := SealedFile.Add(s, data, piece) END;   (* as often as needed *)
+IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece) END;   (* only its Ok says that the file is whole *)
 ```
 
 [examples/file/Main.ob](examples/file/Main.ob) does this in memory.
@@ -238,7 +254,7 @@ reveals both texts and lets anyone forge.** Only use it for a protocol that says
 
 ```oberon
 MODULE Main;
-IMPORT Crypto.HMAC256, IO, IO.Console;
+IMPORT Crypto, Crypto.HMAC256, IO, IO.Console;
 
 PROCEDURE main(): INTEGER;
 VAR key: HMAC256.Key; tag: HMAC256.Tag; status, result: INTEGER;
@@ -251,7 +267,7 @@ BEGIN
     ASSERT(Console.PrintLine(HMAC256.Hex(tag)) = IO.Ok);
     IF HMAC256.IsHex(tag, "b1c0") THEN result := 2
     ELSIF HMAC256.VerifyText(key, "order=17", tag) & ~HMAC256.VerifyText(key, "order=18", tag) THEN result := 0 END
-  END;
+  ELSE ASSERT(Console.PrintLine(Crypto.Describe(status)) = IO.Ok) END;
   HMAC256.WipeKey(key);
   RETURN result
 END main;
@@ -298,7 +314,7 @@ END Main.
 - **After agreeing on a secret, derive a key from it.** With `Crypto.X25519`, `Crypto.ECDH` and the KEMs, give the secret to `Crypto.HKDF` with an `info` that names
   the use, and load the result into `SecretBox`. Never load the secret itself.
 - A private key of all zero is refused on import, as an array that nobody filled.
-- ML-KEM-768 agrees with OpenSSL, with CryptoKit and with the published values of NIST, Wycheproof and C2SP/CCTV. One case of CCTV gives seeds of a draft of the
+- ML-KEM-768 agrees with OpenSSL, for 1.0.0 also with CryptoKit, and with the published values of NIST, Wycheproof and C2SP/CCTV. One case of CCTV gives seeds of a draft of the
   standard, and those were left out. All 1437 cases for this size ran once, 864 of them stand in the tests, and [docs/PUBLIC-KEY.md](docs/PUBLIC-KEY.md) has the sources
   and commits. Values with a given message check the code below `Encapsulate`, which draws its own. Its calls need up to 23 KiB of stack and then zero 84 KiB, which must be there.
 - [docs/PUBLIC-KEY.md](docs/PUBLIC-KEY.md) has the interfaces, exactly which signatures are accepted, and how it is checked.
@@ -355,7 +371,7 @@ MODULE Main;
 IMPORT Crypto, Crypto.Password, IO, IO.Console;
 
 PROCEDURE main(): INTEGER;
-VAR stored: STRING; status: INTEGER;
+VAR stored: STRING; status, wrong: INTEGER;
 BEGIN
   (* When the user chooses a password, store this text. It holds a fresh salt and the cost. *)
   status := Password.HashPassword("correct horse battery", stored);
@@ -364,7 +380,9 @@ BEGIN
     (* At the next login. Only Ok lets the user in. *)
     status := Password.CheckPassword("correct horse battery", stored);
     ASSERT(Console.PrintLine("The right password: " + Crypto.Describe(status)) = IO.Ok);
-    ASSERT(Console.PrintLine("Another password: " + Crypto.Describe(Password.CheckPassword("Correct horse battery", stored))) = IO.Ok)
+    wrong := Password.CheckPassword("Correct horse battery", stored);
+    ASSERT(Console.PrintLine("Another password: " + Crypto.Describe(wrong)) = IO.Ok);
+    IF wrong # Password.NotAuthentic THEN status := 1 END
   ELSE ASSERT(Console.PrintLine(Crypto.Describe(status)) = IO.Ok) END;
   RETURN status
 END main;
@@ -380,12 +398,11 @@ END Main.
   with any other cost than this one, so a cost that you raise or lower reaches every user at his next login.
 - A cost of your own is a `Password.Cost`: begin with `Password.Defaults(cost)`, then change `cost.memory`, in KiB, `cost.passes` or `cost.lanes`.
   `Crypto.Argon2id` has the same type and the same `Defaults`.
-- **On a server, limit how many checks run at a time.** Each login takes the memory and the time of the stored cost, by default 19 MiB and a
-  quarter of a second, whether the password is right or not.
-- The default is Argon2id with 19 MiB, 2 passes and 1 lane, the least that the OWASP Password Storage Cheat Sheet advises. It
-  took 0.20 to 0.25 seconds on an Apple M1 that did other work, too, and was set to save power. The second recommendation of RFC 9106, 64 MiB, 3 passes and
-  4 lanes, took 1.2 to 1.3 seconds, because lanes are computed one after the other. An attacker has faster code than this, so
-  raise the cost with `HashPasswordWith` as far as your server can bear.
+- **On a server, limit how many checks run at a time.** Each login takes the memory and the time of the stored cost, by default 19 MiB,
+  whether the password is right or not.
+- The default is Argon2id with 19 MiB, 2 passes and 1 lane, the least that the OWASP Password Storage Cheat Sheet advises. The second
+  recommendation of RFC 9106 is 64 MiB, 3 passes and 4 lanes; here lanes are computed one after the other. Try a cost on your own server, and
+  raise it with `HashPasswordWith` as far as the server can bear. An attacker has faster code than this.
 - **Argon2id reads memory at places that depend on the password**, from the second half of the first pass on. scrypt does
   so too. That is their design. It keeps out attackers with special hardware, and it may tell something to a program that shares
   the processor's cache.
@@ -478,12 +495,12 @@ PROCEDURE Below*(n: INTEGER; VAR value: INTEGER): INTEGER;
   IF status = Random.Ok THEN text := SHA256.Hex(token) END;
   ```
 
-- Every byte comes from the operating system's `getentropy`. There is no generator, seed or mixing here,
+- Every byte comes from the operating system, through `Host.Random`, a module that is part of Oberon. There is no generator, seed or mixing here,
   and no weaker source to fall back to.
 - Always check the status. A call gives everything or fails. After a failure the array is all zero, the
   BYTES value is empty and the number is -1. None of these may be used as a key or token.
-- On Linux a program that uses this, or a module that makes keys, salts or nonces, needs the C library: `oberon build . --crt -l c`.
-  On macOS it needs no flag. Programs that do not use it do not contain the binding. Windows has no such call.
+- This is why the library needs Oberon 1.4.2 or newer: older ones do not have `Host.Random`. It works without a heap, too, and on macOS and Linux it needs no flag.
+  This version has not been tried on Windows.
 
 The standard library's `Random` is a different module, for repeatable simulations. Never use it for secrets.
 
@@ -498,9 +515,8 @@ The standard library's `Random` is a different module, for repeatable simulation
   - **Bytes** go through `SYSTEM.WIPE`, and the language promises that these writes stay. That covers every key of
     `SecretBox`, `SealedFile` and ChaCha20-Poly1305 and their whole states, and every tag, digest and block that waits in a state.
   - **Numbers** in the states of SHA-2, SHA-3, SHAKE, BLAKE and GHASH, in the round keys of AES and so in HMAC keys are set to
-    zero before a call of `SYSTEM.FILL`. No rule of the language keeps such a write. Oberon 1.2.0 does, in optimized code for macOS
-    arm64: the tracing tool looks at the memory of each of these states, and must be run again for a new compiler.
-    For the small working arrays of Argon2id and scrypt it counts the calls in the machine code instead.
+    zero before a call of `SYSTEM.FILL`. No rule of the language keeps such a write, and whether the compiler keeps it is not confirmed.
+    The same holds for the small working arrays of Argon2id and scrypt.
   - **Local variables** cannot be wiped at all: the compiler keeps them in registers and puts copies on the stack where it likes.
     So the procedures that handle secrets do their work in an inner procedure, and write zeros over the stack that it used as the
     last thing before they return: 10 KiB, and 84 KiB for Argon2id, scrypt, PBKDF2, HKDF, ML-KEM, ECDH, signing with ECDSA, passwords, files, and calls that make a STRING or BYTES
@@ -539,24 +555,10 @@ in memory. Time is linear in the input. [LIMITS.md](LIMITS.md) lists every limit
 
 ## Speed
 
-Nanoseconds per byte for one message of 16 KiB, including the start of the message, with `oberon build -O` and Oberon 1.2.0+build-1.
-The numbers are not exact, for both machines did other work at the same time. For the M1 they are the fastest and the slowest run: it was set to save
-power, which slows it down at times. For Linux they are the fastest.
+**Build with `-O`.** A debug build checks more and is far slower.
 
-| | Apple M1, macOS | Core i9-9980HK, Linux x86-64 |
-|---|---|---|
-| ChaCha20-Poly1305 | 5 to 9 | 7 |
-| AES-256-GCM | 33 to 58 | 57 |
-| SHA-256 | 12 to 18 | 18 |
-
-**Build with `-O`.** A debug build checks more and is far slower: 80 to 90 for ChaCha20-Poly1305, about 600 for AES-256-GCM.
-A message of 40 bytes under a loaded key took about 1.7 to 3.2 microseconds on the M1 with ChaCha20-Poly1305 and about 4.1 to 7.2 with AES-256-GCM.
-`tests/tools/speed` is the program that measured this: put the
-package into a workspace with the library and build it.
-
-Zeroing the stack after a call took about 180 to 350 nanoseconds on the M1, and about 1000 to 2000 for the calls that go deeper. A program that makes many short
+Zeroing the stack after a call takes time as well, and more for the calls that go deeper. A program that makes many short
 hashes calls `Open`, `Update` and `Finish` for each and `Wipe` once after the last: that zeroes the stack once for all of them.
-[docs/CHECKS.md](docs/CHECKS.md#what-zeroing-the-stack-costs) has the table.
 
 ## Without a heap
 
@@ -569,24 +571,20 @@ Modules under `Crypto.Internal` are private to this package and may change at an
 
 ## How it is checked
 
-- **Results** are compared with OpenSSL 4.1.0, the C code of the BLAKE3 authors, Apple CryptoKit, the Rust crate age, published examples, and for ML-KEM-768 the
+- **Results** were compared with OpenSSL 4.1.0, the C code of the BLAKE3 authors, Apple CryptoKit, the Rust crate age, published examples, and for ML-KEM-768 the
   values of NIST, Wycheproof and CCTV:
   every length around the block limits, every cut in two, and every one-bit change of a short message, its key, nonce and tag.
-- **Constant time**, on macOS arm64 only: one tool follows secrets through the machine code that `-O` makes, another compares runs with different secrets.
-  They found no branch, address or division that depends on one, except in Argon2id and scrypt, which read memory by design. Public are the verdict itself, `Ok` or `NotAuthentic`, whether a key is all zeros and so refused, and whether text and tag are one array and so refused.
-  On Linux x86-64 the results are tested, but the timing has not been traced.
-- **The stack**, on macOS arm64 and Linux x86-64, with and without `-O`: a test looks at it after each public procedure that takes or makes a secret, whether the
-  call succeeds or fails, and finds nothing that depends on the secret. The exceptions are calls in the middle of a message, before `Wipe`.
+- **Constant time is not confirmed**, on any system. The code is written for it: no branch, address or division should depend on a secret, except in Argon2id
+  and scrypt, which read memory by design. Public are the verdict itself, `Ok` or `NotAuthentic`, whether a key is all zeros and so refused, and whether text and tag are one array and so refused.
+  What the compiler makes of it has to be checked again.
+- **What is left on the stack was looked at on macOS arm64 with Oberon 1.4.3 and 1.4.4, and nowhere else.** The library writes zeros over the stack that it used, as [Secrets in memory](#secrets-in-memory) says,
+  and no secret was found there below the caller, without and with `--release`. [CHECKS.md](docs/CHECKS.md) says how. Open are Linux, other compilers, a program that ends in a trap, and the registers.
 - **What nobody has checked:** other processors and compilers, instructions whose own time varies, such as multiplication, and leaks through power, sound
   or speculation.
-- **Your compiler makes the code.** This package is source. The timing, on an Apple M1, and the stack were looked at in the code of
-  Oberon 1.2.0+build-1 and 1.3.1+build-794. A newer compiler can be expected to give the same results, and the tests show it, but it can bring in a branch on a secret, or leave a copy of one in
-  memory, that we have not seen. Until we name it here, take that as open.
-  What is zeroed on the stack after a call depends on how the compiler lays out its frames, so with another compiler run `tests/stack` first: `oberon run --member tests/stack -lSystem` on macOS, and the same with `--release`. Status 0 means that it found nothing of a secret left on the stack after any call.
-  `docs/CHECKS.md` gives the command for Linux.
+- **Your compiler makes the code.** This package is source. A compiler can bring in a branch on a secret, or leave a copy of one in
+  memory. No version is confirmed not to. What is zeroed on the stack after a call depends on how the compiler lays out its frames.
 
-[docs/CHECKS.md](docs/CHECKS.md) says how each of these was done and what was found. The tests are here and you can run them. The two tools that followed the machine
-code are written in a language that is not public, so nobody outside can repeat that part today.
+[docs/CHECKS.md](docs/CHECKS.md) says how each of these was done and what was found. The tests are here and you can run them.
 
 ## Running the tests
 
@@ -605,14 +603,10 @@ oberon run --release --member tests/public-mlkem
 Exit status 0 means that every test in the program passed. A failure names the line that failed. These six are a selection: every
 folder that `gritpack-workspace.toml` lists runs the same way.
 
-On macOS these six need no further flag. On Linux the programs need the C library, so build first and then start the program:
-`oberon build --release --member tests/seal -o seal-test --crt -l c`, then `./seal-test`.
+On macOS and Linux no program needs a further flag. `tests/stack` works on macOS arm64 only. This version has not been tried on Windows.
 
-Three call the system itself and on macOS need `-lSystem` behind the command: `tests/stack`, `tests/constant-time` and `tests/public-constant-time`.
-
-`tests/timing`, `tests/timing-heap`, `tests/password-memory`, `tests/random-script` and `tests/tools` are not in the workspace. `password-memory` and
-`random-script` need the modules in `tests/host/memory` and `tests/host/entropy` in place of the ones in `src`; the others are the tools of
-[docs/CHECKS.md](docs/CHECKS.md) and what they follow.
+`tests/password-memory`, `tests/random-script` and `tests/tools` are not in the workspace. `password-memory` needs the module in `tests/host/memory` in
+place of the one in `src`, and `random-script` the one in `tests/host/random` in place of `Host.Random` of the compiler: copy it into a copy of `src`.
 
 ## Not supported
 

@@ -1,5 +1,5 @@
 MODULE Main;
-(* X25519MLKEM768 against its two parts, which have tests of their own. tests/tools/live compares it with OpenSSL. *)
+(* X25519MLKEM768 against its two parts, which have tests of their own. tests/tools/live of 1.0.0 compared it with OpenSSL. *)
 IMPORT SYSTEM, H := Crypto.Core.X25519MLKEM768, M := Crypto.Core.MLKEM768, X := Crypto.Core.X25519;
 
 CONST Long = 1184; Answer = 1088;
@@ -56,13 +56,17 @@ END Server;
 
 PROCEDURE Refusals;
 VAR empty, key: H.PrivateKey; none, public: H.PublicKey; secret: H.Secret; data, back: ARRAY H.PublicSize OF BYTE; ciphertext: ARRAY H.CiphertextSize OF BYTE;
-    short: ARRAY H.PublicSize - 1 OF BYTE; less: ARRAY H.CiphertextSize - 1 OF BYTE; long: ARRAY H.PublicSize + 1 OF BYTE; i: INTEGER; b: BYTE;
+    short: ARRAY H.PublicSize - 1 OF BYTE; less: ARRAY H.CiphertextSize - 1 OF BYTE; long: ARRAY H.PublicSize + 1 OF BYTE; more: ARRAY H.CiphertextSize + 1 OF BYTE; i: INTEGER; b: BYTE;
 BEGIN
   ASSERT(H.PublicOf(empty, public) = H.InvalidKey); ASSERT(H.ExportPublic(none, data) = H.InvalidKey); ASSERT(H.Encapsulate(none, secret, ciphertext) = H.InvalidKey);
   ciphertext[H.CiphertextSize - 1] := 9; ASSERT(H.Decapsulate(empty, ciphertext, secret) = H.InvalidKey);
   ASSERT(H.Generate(key) = H.Ok); ASSERT(H.PublicOf(key, public) = H.Ok); ASSERT(H.ExportPublic(public, data) = H.Ok);
   ASSERT(H.ExportPublic(public, short) = H.InvalidRange); ASSERT(H.ImportPublic(short, public) = H.InvalidKey); ASSERT(H.ImportPublic(long, public) = H.InvalidKey);
   ASSERT(H.Encapsulate(public, secret, less) = H.InvalidRange); ASSERT(H.Decapsulate(key, less, secret) = H.InvalidRange);
+  (* One byte too many is refused as well, and nothing is written. *)
+  FOR i := 0 TO LEN(long) - 1 DO long[i] := 85 END; ASSERT(H.ExportPublic(public, long) = H.InvalidRange); FOR i := 0 TO LEN(long) - 1 DO ASSERT(long[i] = 85) END;
+  FOR i := 0 TO LEN(more) - 1 DO more[i] := 85 END; ASSERT(H.Encapsulate(public, secret, more) = H.InvalidRange); FOR i := 0 TO LEN(more) - 1 DO ASSERT(more[i] = 85) END;
+  ASSERT(H.Decapsulate(key, more, secret) = H.InvalidRange);
   back := data; back[0] := 255; back[1] := 255; ASSERT(H.ImportPublic(back, public) = H.InvalidKey);   (* a number out of range *)
   ASSERT(H.ExportPublic(public, back) = H.Ok); ASSERT(Same(back, data, 0)); FOR i := 0 TO 63 DO ASSERT(secret[i] = 0) END;
   H.Wipe(key); ASSERT(H.Decapsulate(key, ciphertext, secret) = H.InvalidKey);

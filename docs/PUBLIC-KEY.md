@@ -2,8 +2,8 @@
 
 Sign with Ed25519 or with ECDSA on P-256, check signatures of Ed25519, ECDSA and RSA, and agree on a secret with X25519, ECDH, ML-KEM-768 or X25519MLKEM768.
 
-It is tested against OpenSSL and Apple CryptoKit. The optimized machine code that handles secrets is followed for branches,
-addresses and divisions that depend on them. See [What was checked](#what-was-checked) and
+Its results were compared with those of OpenSSL and Apple CryptoKit. That the time of a call tells nothing about a secret is not confirmed. See
+[Secrets in the machine code](#secrets-in-the-machine-code), [What was checked](#what-was-checked) and
 [How it is checked](../README.md#how-it-is-checked).
 
 ```oberon
@@ -237,15 +237,7 @@ PROCEDURE Decapsulate*(key: PrivateKey; ciphertext: BYTES; VAR secret: Secret): 
 - What is said above about `Ok` holds here, too. `InvalidKey` also means that the peer sent one of the values for X25519 that give everyone the
   same secret of zeros. The peer's bytes alone decide that.
 
-## Time and stack
-
-About what one call takes on an Apple M1, optimized, in processor time: the median of 201 rounds while the computer had other work; the fastest rounds took about two thirds of it.
-
-| | ML-KEM-768 | X25519MLKEM768 |
-|---|---|---|
-| `Generate` | 0.6 ms | 4.0 ms with `PublicOf` |
-| `Encapsulate` | 0.6 ms | 7.5 ms |
-| `Decapsulate` | 0.7 ms | 4.1 ms |
+## Stack
 
 Each call of ML-KEM and of the hybrid needs 84 KiB of stack, which it zeroes at the end, and the frame of your own procedure.
 
@@ -299,48 +291,39 @@ On failure every result variable is unchanged. `Crypto.Describe(status)` gives a
 
 ## Secrets in the machine code
 
-Making keys, signing, X25519, ECDH, ML-KEM and reading and writing private key files take the same steps for every secret. All arithmetic on secrets uses 32-bit limbs in
+Making keys, signing, X25519, ECDH, ML-KEM and reading and writing private key files are written to take the same steps for every secret. All arithmetic on secrets uses 32-bit limbs in
 64-bit words, with masks in place of branches and no table. Verification handles public data only, and its
 time depends on that data.
 
-This was checked in the optimized arm64 code, not in the source. `tests/tools/public_constant_time.capt` follows each
-random byte of a program through its instructions and reports every branch, address, jump and division that
-depends on one. What it finds is meant:
+**Whether the machine code keeps to that is not confirmed.** Two tools once followed it, but the programs that they followed had C code in them, so the
+result does not count any more, and the check has to be done again. Until then take the timing as open.
+
+These decisions depend on something secret, and are meant:
 
 - `Agree` in `X25519` and `ECDH`: is the shared secret all zeros, so that it is refused?
 - `ImportPrivate` in `X25519`, `Ed25519` and `MLKEM768`: is the key all zeros, so that it is refused?
 - `ImportPrivate` in `ECDH` and `ECDSA`: is the number from 1 through the group order less 1?
 - Signing with Ed25519: was the message the same in both passes?
 - Signing with ECDSA: is `r` or `s` 0, and how many zeros stand in front of them in DER? Both are public.
-- Making an ML-KEM key: the matrix is drawn from 32 bytes that become part of the public key, and numbers that are too large are thrown away. Only these
-  two branches in one procedure are allowed. One more, planted beside them, was reported.
+- Making an ML-KEM key: the matrix is drawn from 32 bytes that become part of the public key, and numbers that are too large are thrown away.
 - `ImportExpanded` in `MLKEM768`: is the key a proper one? A good and a damaged ciphertext go the same way.
-- Reading a private key file: is every character base64, and is the frame around the key right? The last one is reported because one
+- Reading a private key file: is every character base64, and is the frame around the key right? For the last one, one
   base64 character holds bits of the frame and of the key. For a proper file both always go the same way.
 - `Random.Below`: was the drawn number refused? A refused one is thrown away, so this says nothing about the one that is given.
 
-It also found a planted branch on a key bit, a planted index and a missing
-sweep of the stack. The program that it followed is `tests/public-constant-time`. The tool looks at the stack below the caller after each of 71 calls.
-
-The second method is the one of the ciphers. `tests/tools/constant_time/trace.capt` with `tests/timing` runs X25519,
-Ed25519 and the private key files with 41 different secrets. Every run must leave the same record of branches and addresses. ECDH and ECDSA take
-too many steps for that. For ML-KEM-768 it runs `Encapsulate` with different messages, and `Decapsulate` with good and damaged ciphertexts in turn and with
-different private halves. Making a key is left out, because its matrix differs. Its control, a comparison that stops early, is found. It also searches the stack for the key after each step with one.
-
-Both tools are here to read, but they are written in a language that is not public yet, so nobody outside can repeat this today. The result holds for the
-code of that compiler. It says nothing about other processors, about multiplications whose own time might vary, or
+Nothing is known either about other processors, about multiplications whose own time might vary, or
 about power, sound and speculation.
 
 Secret byte arrays are wiped with `SYSTEM.WIPE`, which the language promises never to remove. After each operation with a secret the used stack is overwritten with it: 10 KiB, and 84 KiB for ML-KEM, for `PublicOf` and `Agree` of ECDH, and for `Sign` and `PublicOf` of ECDSA.
-After each of these calls the same tool found no byte computed from a secret on the stack below the caller, and `tests/stack` looks at every public call. Both are for optimized code.
+On macOS arm64 with Oberon 1.4.3 and 1.4.4 no secret was found there below the caller: see [CHECKS.md](CHECKS.md). Linux and other compilers are open.
 After a trap nothing is wiped, and processor registers are not covered.
 
 `SYSTEM.WIPE` takes only bytes. The numbers of ML-KEM and the states of the hashes are zeroed with `SYSTEM.FILL`. Nothing promises that a compiler keeps
-that. It was checked in the machine code that Oberon 1.2.0+build-1 for macOS arm64 with `-O` makes, and for no other version or target.
+that, and whether it does is not confirmed.
 
 ## What was checked
 
-On macOS arm64 with Oberon 1.2.0:
+For version 1.0.0, on macOS arm64 with Oberon 1.2.0. The programs below `tests/tools` that linked OpenSSL or asked CryptoKit are gone since 1.1.0; see [CHECKS.md](CHECKS.md).
 
 - Arithmetic modulo each prime and group order, and modulo odd numbers with extreme limbs: every pair of 20 edge
   values and 100 seeded pairs, against the large numbers of OpenSSL.
@@ -349,7 +332,7 @@ On macOS arm64 with Oberon 1.2.0:
   OpenSSL and, but for the 2049 bits that it does not take, by Apple's Security framework. Wrong padded blocks of many kinds, made with the private key. Every one-bit change of two
   signatures and of the message.
 - Key files: 7 public and 2 private ones as OpenSSL writes them, about 1800 spoiled ones, 12 files with every value of nearly every byte, and
-  4000 files with random changes. The expected status comes from a second reader, `tests/tools/oracle/src/KeyFiles.ob`, that shares no code with the library.
+  4000 files with random changes. The expected status comes from a second reader, `tests/tools/oracle/src/KeyFiles.ob` of 1.0.0, that shares no code with the library.
 - Ed25519 on values from RFC 8032, 30 seeded messages, 34 hand-made cases, and every one-bit change of a signature, its
   message and its key.
 - ECDSA on the signatures of RFC 6979 for "sample", 24 signatures by OpenSSL and 24 by CryptoKit in both formats,
@@ -361,9 +344,9 @@ On macOS arm64 with Oberon 1.2.0:
   as OpenSSL agrees them. Refused are points off the curve, coordinates at or above the prime, wrong lengths, other forms, and secrets of zeros.
 
 - ML-KEM-768 on 32 seeds and messages, each with a ciphertext changed in one bit and with one full of ones: keys, ciphertexts and secrets as OpenSSL gives
-  them. `tests/tools/live` ran 1000 rounds with new random keys against OpenSSL, in both directions, with both forms of the private key and with one random
-  bit of the ciphertext changed, and 1000 public keys with a number at or above 3328, of which both refuse the same. CryptoKit gives the same public
-  keys and secrets for 200 seeds (`tests/tools/apple`), a quarter of them with a damaged ciphertext, and its own ciphertexts give the same secrets here.
+  them. `tests/tools/live` of 1.0.0 ran 1000 rounds with new random keys against OpenSSL, in both directions, with both forms of the private key and with one random
+  bit of the ciphertext changed, and 1000 public keys with a number at or above 3328, of which both refuse the same. For 1.0.0 CryptoKit gave the same public
+  keys and secrets for 200 seeds, a quarter of them with a damaged ciphertext, and its own ciphertexts gave the same secrets here. The program that compared them is gone.
 - ML-KEM-768 on the published values. `tests/public-mlkem` holds a part of them, 864 cases with their sources, licences and commits in `src/OfficialCases.ob`: 35 seeds
   with their keys, 9 ciphertexts for a given message, 23 ciphertexts to open, 785 keys to refuse or accept, and what has a wrong length.
 - All published values for this size in these files ran once: NIST ACVP-Server at commit 3adf083773 (80 cases), Wycheproof at cb2308fa39 (575) and C2SP/CCTV at
@@ -371,7 +354,7 @@ On macOS arm64 with Oberon 1.2.0:
   rank, so the seeds do not give its keys. OpenSSL and the values of NIST and Wycheproof agree with this package. The keys, message, ciphertext and secret of that case are right here.
 - `Encapsulate` draws its own message. A value with a given message is checked in the internal procedure that `Encapsulate` calls after that.
 - The code of ML-KEM, run with the size of ML-KEM-512, on the values in the self test of AWS-LC. This package does not offer that size.
-- X25519MLKEM768 against its two parts, and in 1000 rounds in each direction against OpenSSL.
+- X25519MLKEM768 against its two parts, and, for 1.0.0 only, in 1000 rounds in each direction against OpenSSL (`tests/tools/live` there).
 - What replaces a division by 3329, against the division: around every multiple up to 2^28, and for every number in each width of compression.
 
 The values that are marked as those of an RFC were compared with OpenSSL and CryptoKit, those of RFC 6979 and RFC 5903 with OpenSSL alone. They give exactly the same.

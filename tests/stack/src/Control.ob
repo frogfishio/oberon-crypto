@@ -1,22 +1,40 @@
 MODULE Control;
+(* The control: these leave a secret on purpose, at several depths, whole or in part. Each has to be found, where it lies. *)
 IMPORT L := Look;
 
-VAR taken, sum: INTEGER;
+VAR stop: PROCEDURE; down: PROCEDURE(more, count: INTEGER); keep: PROCEDURE(count: INTEGER); taken: PROCEDURE(VAR data: ARRAY OF BYTE); sum: INTEGER;
 
-(* The control: a copy of the secret that nobody wipes, deeper than an ordinary sweep. It calls itself, so that it
-   cannot become a part of its caller. *)
-PROCEDURE Forgotten(more: INTEGER): INTEGER;
-VAR copy: ARRAY 2000 OF BYTE; i, sum: INTEGER;
-BEGIN
-  sum := 0; IF more > 0 THEN sum := Forgotten(more - 1) END;
-  FOR i := 0 TO LEN(copy) - 1 DO copy[i] := L.key[(i + sum) MOD 32] DIV 2 + 1 END;
-  FOR i := 0 TO LEN(copy) - 1 DO sum := (sum*3 + copy[(i*7) MOD LEN(copy)]) MOD 65536 END;
-  RETURN sum
-END Forgotten;
+(* A copy of the first bytes of the key that nobody wipes. *)
+PROCEDURE Keep(count: INTEGER);
+VAR copy: ARRAY 32 OF BYTE; i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO copy[i] := L.key[i] END; taken(copy) END Keep;
+
+PROCEDURE Taken(VAR data: ARRAY OF BYTE);
+BEGIN INC(sum, LEN(data)) END Taken;
+
+(* Each step is 1000 bytes and a few. *)
+PROCEDURE Down(more, count: INTEGER);
+VAR block: ARRAY 1000 OF BYTE;
+BEGIN IF more = 0 THEN keep(count) ELSE down(more - 1, count) END; taken(block) END Down;
+
+PROCEDURE Prepare*;
+BEGIN stop := L.stop; down := Down; keep := Keep; taken := Taken END Prepare;
 
 PROCEDURE Do*;
 BEGIN
-  IF L.At("control, a copy that nobody wipes") THEN sum := Forgotten(9) END;
-  taken := L.Move(L.to, L.low, L.All)
+  IF L.At("control 0 32") THEN keep(32)
+  ELSIF L.At("control 1 32") THEN down(0, 32)
+  ELSIF L.At("control 8 32") THEN down(7, 32)
+  ELSIF L.At("control 12 32") THEN down(11, 32)
+  ELSIF L.At("control 40 32") THEN down(39, 32)
+  ELSIF L.At("control 78 32") THEN down(77, 32)
+  ELSIF L.At("control 90 32") THEN down(89, 32)
+  ELSIF L.At("control 130 32") THEN down(129, 32)
+  ELSIF L.At("control 0 1") THEN keep(1)
+  ELSIF L.At("control 8 1") THEN down(7, 1)
+  ELSIF L.At("control 78 1") THEN down(77, 1)
+  ELSIF L.At("control 78 8") THEN down(77, 8)
+  END;
+  stop
 END Do;
 END Control.

@@ -1,6 +1,6 @@
 (* Expected values: OpenSSL, and the BLAKE3 authors' C code for BLAKE3, through tests/tools/oracle. *)
 MODULE Main;
-IMPORT Bytes, M := Bytes.Managed, S1 := Crypto.SHAKE128, S2 := Crypto.SHAKE256, B2 := Crypto.BLAKE2b, B1 := Crypto.BLAKE2s, B3 := Crypto.BLAKE3;
+IMPORT SYSTEM, Bytes, M := Bytes.Managed, S1 := Crypto.SHAKE128, S2 := Crypto.SHAKE256, B2 := Crypto.BLAKE2b, B1 := Crypto.BLAKE2s, B3 := Crypto.BLAKE3;
 
 CONST Key = "0123456789abcdef0123456789ABCDEF"::bytes;
 
@@ -24,7 +24,7 @@ BEGIN
 END Fill;
 
 PROCEDURE TryS1;
-VAR s: S1.State; o: ARRAY 50 OF BYTE; part: Bytes.Range;
+VAR s, before: S1.State; o, other: ARRAY 50 OF BYTE; part: Bytes.Range;
 BEGIN
   S1.HashText(words, o); ASSERT(Same(o, "070e09ed926ff4898170d72795f92b873fa814d2d0cac82f46a0945766ee699aa36abac56e1eeb48a3349afe4da69dfd2a6e"));
   S1.HashBytes(many, o); ASSERT(Same(o, "70f4c511ab442b8ecc32e97cd6e43910bb4f5206e71b83cd4a0dd919117af3cbcdb1108f665d574e0382da1a1edd820ea1ae"));
@@ -33,11 +33,15 @@ BEGIN
   S1.Open(s); ASSERT(S1.UpdateText(s, words) = S1.Ok); ASSERT(S1.UpdateBytes(s, many) = S1.Ok);
   ASSERT(S1.Update(s, "abc"::bytes) = S1.Ok); ASSERT(S1.UpdateRange(s, "abc"::bytes, part) = S1.Ok);
   ASSERT(S1.Finish(s, o) = S1.Ok); ASSERT(Same(o, "2e67eea40d9299b79101179c5d6fef7cea5916828b111d78a3fbf145019859f1eda4759cedef319fe074b5daa1c482583da1"));
-  ASSERT(S1.UpdateText(s, "") = S1.Closed); S1.Open(s); S1.Wipe(s); ASSERT(S1.Finish(s, o) = S1.Closed)
+  ASSERT(S1.UpdateText(s, "") = S1.Closed); S1.Open(s); S1.Wipe(s); ASSERT(S1.Finish(s, o) = S1.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  S1.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
+  ASSERT((S1.UpdateBytes(s, many) = S1.TooLarge) & (S1.UpdateText(s, words) = S1.TooLarge));
+  ASSERT((S1.Finish(s, o) = S1.Ok) & (S1.Finish(before, other) = S1.Ok)); ASSERT(Bytes.Equal(o, other))   (* fault state-kept-shake-128 *)
 END TryS1;
 
 PROCEDURE TryS2;
-VAR s: S2.State; o: ARRAY 50 OF BYTE; part: Bytes.Range;
+VAR s, before: S2.State; o, other: ARRAY 50 OF BYTE; part: Bytes.Range;
 BEGIN
   S2.HashText(words, o); ASSERT(Same(o, "e0b3dfae2724c3bd177d290160d773ce248760a3ecb81eef79b342d37f00672d49188f27775cbb110eda49186f5b31f9484f"));
   S2.HashBytes(many, o); ASSERT(Same(o, "c5ef406cc432454624db968ab855cfe595dda32ed00ca8d14af69256b1dcc599776ceef20a720bb92bebe1d9d7f6b9fee449"));
@@ -46,7 +50,11 @@ BEGIN
   S2.Open(s); ASSERT(S2.UpdateText(s, words) = S2.Ok); ASSERT(S2.UpdateBytes(s, many) = S2.Ok);
   ASSERT(S2.Update(s, "abc"::bytes) = S2.Ok); ASSERT(S2.UpdateRange(s, "abc"::bytes, part) = S2.Ok);
   ASSERT(S2.Finish(s, o) = S2.Ok); ASSERT(Same(o, "c750a2bdb743c737965d8d3486ff2b5467a56ac77c1d28c3dff0e9971c5dc1333a6097cbbf2c2cf920518f711113dbd3c16f"));
-  ASSERT(S2.UpdateText(s, "") = S2.Closed); S2.Open(s); S2.Wipe(s); ASSERT(S2.Finish(s, o) = S2.Closed)
+  ASSERT(S2.UpdateText(s, "") = S2.Closed); S2.Open(s); S2.Wipe(s); ASSERT(S2.Finish(s, o) = S2.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  S2.Open(s); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
+  ASSERT((S2.UpdateBytes(s, many) = S2.TooLarge) & (S2.UpdateText(s, words) = S2.TooLarge));
+  ASSERT((S2.Finish(s, o) = S2.Ok) & (S2.Finish(before, other) = S2.Ok)); ASSERT(Bytes.Equal(o, other))   (* fault state-kept-shake-256 *)
 END TryS2;
 
 PROCEDURE TryB2;

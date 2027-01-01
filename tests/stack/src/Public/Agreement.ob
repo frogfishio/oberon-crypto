@@ -2,15 +2,15 @@ MODULE Public.Agreement;
 (* X25519 and ECDH. The keys of the peers are the same in every round, for everybody may know them. *)
 IMPORT L := Look, X := Crypto.X25519, C := Crypto.Core.X25519, E := Crypto.ECDH, D := Crypto.Core.ECDH;
 
-VAR
+VAR stop: PROCEDURE;
   xk, xi: X.PrivateKey; xp, peer, zero: X.PublicKey; shared, old: X.Secret; none: X.PrivateKey;
   e2, e3, ei: E.PrivateKey; p2, p3, ep: E.PublicKey; small, half: ARRAY 32 OF BYTE; large, long: ARRAY 48 OF BYTE; point: ARRAY 97 OF BYTE; shorter: ARRAY 65 OF BYTE; share: ARRAY 32 OF BYTE;
-  status, taken, peers: INTEGER;
+  status, peers: INTEGER;
 
 (* The scalars begin with 1, which keeps them below each group order. *)
 PROCEDURE Prepare*;
 VAR i: INTEGER;
-BEGIN
+BEGIN stop := L.stop;
   IF peers = 0 THEN peers := 1;
     FOR i := 0 TO 31 DO small[i] := 1; half[i] := 0 END; FOR i := 0 TO 47 DO large[i] := 1 END;
     ASSERT((C.ImportPrivate(small, xk) = X.Ok) & (C.PublicOf(xk, peer) = X.Ok) & (C.ImportPublic(half, zero) = X.Ok));
@@ -65,8 +65,6 @@ BEGIN
   ELSIF L.At("Crypto.Core.ECDH.ExportPrivate") THEN status := D.ExportPrivate(e2, share)
   ELSIF L.Plain("Crypto.Core.ECDH.Wipe") THEN D.Wipe(ei)
   END;
-  taken := L.Move(L.to, L.low, L.All);
-  IF C.ExportPublic(xp, share) = X.Ok THEN L.Public(share, 32) END;
-  IF D.ExportPublic(ep, point) = E.Ok THEN L.Public(point, 97) END; IF D.ExportPublic(ep, shorter) = E.Ok THEN L.Public(shorter, 65) END
+  stop; L.Said(status)
 END Do;
 END Public.Agreement.

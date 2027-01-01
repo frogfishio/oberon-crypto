@@ -36,7 +36,7 @@ BEGIN
 END Same;
 
 PROCEDURE Trips;
-VAR sealed, second: ARRAY 400 OF BYTE; data: ARRAY 400 OF BYTE; part, all, some: Bytes.Range; n, i: INTEGER; x: X.Key; s: X.State;
+VAR sealed, second, wide: ARRAY 400 OF BYTE; data: ARRAY 400 OF BYTE; part, all, some: Bytes.Range; n, i: INTEGER; x: X.Key; s: X.State;
     nonce: X.Nonce; tag: X.Tag;
 BEGIN
   some.start := 40; some.count := 32; ASSERT(X.LoadKeyRange(x, T.data, some) = X.Ok);
@@ -44,6 +44,11 @@ BEGIN
     part.start := n; part.count := n; ASSERT(B.SealRange(key, T.data, part, ad, sealed) = B.Ok);
     FOR i := n + B.Overhead TO 399 DO ASSERT(sealed[i] = second[i]) END;
     all.start := 0; all.count := n + B.Overhead; ASSERT(B.OpenRange(key, sealed, all, ad, data) = B.Ok);
+    IF n < 100 THEN   (* the message in the middle of an array *)
+      FOR i := 0 TO 399 DO wide[i] := i MOD 256 END; FOR i := 0 TO n + B.Overhead - 1 DO wide[17 + i] := sealed[i] END; all.start := 17;
+      FOR i := 0 TO 399 DO data[i] := 0 END; ASSERT(B.OpenRange(key, wide, all, ad, data) = B.Ok);   (* fault box-start *)
+      FOR i := n TO 399 DO ASSERT(data[i] = 0) END
+    END;
     FOR i := 0 TO n - 1 DO ASSERT(data[i] = T.data[n + i]) END;
     (* The same message again has another nonce, another text and another tag. *)
     FOR i := 0 TO 399 DO second[i] := 0 END; ASSERT(B.SealRange(key, T.data, part, ad, second) = B.Ok);

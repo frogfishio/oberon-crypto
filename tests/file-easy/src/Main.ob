@@ -1,6 +1,6 @@
 (* Expected values: OpenSSL, through tests/tools/oracle. The Rust crate age gave the same payloads. *)
 MODULE Main;
-IMPORT Bytes, M := Bytes.Managed, F := Crypto.SealedFile, T := Common;
+IMPORT SYSTEM, Bytes, M := Bytes.Managed, F := Crypto.SealedFile, T := Common;
 
 VAR key: F.Key;
 
@@ -59,7 +59,7 @@ BEGIN
 END Tiny;
 
 PROCEDURE main(): INTEGER;
-VAR all, text, sealed, before: BYTES; secret, saved, blank: ARRAY 32 OF BYTE; short: ARRAY 31 OF BYTE; empty: F.Key; none: F.Key; s: F.State; i: INTEGER;
+VAR all, text, sealed, before, nothing: BYTES; b: BYTE; secret, saved, blank: ARRAY 32 OF BYTE; short: ARRAY 31 OF BYTE; empty: F.Key; none: F.Key; s: F.State; i: INTEGER;
 BEGIN
   FOR i := 0 TO 31 DO secret[i] := T.data[40 + i] END; ASSERT(F.LoadKey(key, secret) = F.Ok); ASSERT(F.LoadKey(key, blank) = F.InvalidKey);   (* zeros, and the old key stays *)
   ASSERT((F.SaveKey(key, saved) = F.Ok) & (F.SaveKey(key, short) = F.InvalidRange) & (F.SaveKey(empty, saved) = F.InvalidKey)); FOR i := 0 TO 31 DO ASSERT(saved[i] = secret[i]) END;
@@ -73,6 +73,9 @@ BEGIN
   ASSERT(F.StartSealing(s, none, sealed) = F.InvalidKey); ASSERT(sealed = before); ASSERT(F.StartOpening(s, none) = F.InvalidKey);
   ASSERT(F.Add(s, all, sealed) = F.Closed); ASSERT(F.Finish(s, sealed) = F.Closed); ASSERT(sealed = before);
   ASSERT(F.StartOpening(s, key) = F.Ok); ASSERT(F.Add(s, all, sealed) = F.NotAuthentic); ASSERT(sealed = before);
+  ASSERT(F.Add(s, nothing, sealed) = F.Closed);   (* closed after a chunk that is not authentic *)
+  FOR i := 0 TO SYSTEM.SIZE(F.State) - 1 DO SYSTEM.GET(SYSTEM.OFFSET(SYSTEM.ADR(s), i), b); ASSERT(b = 0) END;
+  ASSERT(F.StartOpening(s, key) = F.Ok); ASSERT(F.Add(s, Slice(all, 0, 40), text) = F.Ok); ASSERT(F.Finish(s, sealed) = F.NotAuthentic); ASSERT(sealed = before);   (* fault finish-output *)
   ASSERT(F.StartOpening(s, key) = F.Ok); F.Wipe(s); ASSERT(F.Finish(s, sealed) = F.Closed);
   RETURN 0
 END main;

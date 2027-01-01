@@ -102,13 +102,13 @@ BEGIN
   other := sealed; text := "before";
   ASSERT(P.SealText("", "hello", other) = P.InvalidKey);
   most := small; most.lanes := 0; ASSERT(P.SealBytesWith("open sesame", data, "", most, other) = P.InvalidRange);
-  most := small; most.memory := A.MaxMemory + 1; ASSERT(P.SealBytesWith("open sesame", data, "", most, other) = P.TooLarge); ASSERT(other = sealed);
+  most := small; most.memory := 262145; ASSERT(P.SealBytesWith("open sesame", data, "", most, other) = P.TooLarge); ASSERT(other = sealed);
   ASSERT(OpenText("open sesame", sealed, "note", text) = P.Ok); ASSERT(text = "hello")
 END Statuses;
 
 (* The calls without a cost: 64 MiB, 3 passes, 4 lanes stand in front. *)
 PROCEDURE Usual;
-VAR sealed, piece, file, data: BYTES; text: STRING; key, again: F.Key; s: F.State; most: P.Cost;
+VAR sealed, piece, file, data, none: BYTES; text: STRING; key, again: F.Key; s: F.State; most: P.Cost;
 BEGIN
   ASSERT(P.SealText("correct horse battery", "gr\u{FC}n", sealed) = P.Ok);
   ASSERT(Part(sealed, 0, 10) = FromHex("01000100000000000304"));   (* fault password-box-default *)
@@ -120,6 +120,7 @@ BEGIN
   ASSERT(F.StartOpening(s, again) = F.Ok); ASSERT(F.Add(s, file, piece) = F.Ok); data := piece; ASSERT(F.Finish(s, piece) = F.Ok); ASSERT(data + piece = BYTES("the file"::bytes));
   (* Not a key: another length. On failure the old key stays. *)
   ASSERT(P.OpenKey("correct horse battery", sealed + BYTES("0"::bytes), again) = P.Syntax);   (* fault password-box-length *)
+  ASSERT(P.OpenKey("correct horse battery", none, again) = P.Syntax);   (* fault key-of-nothing *)
   ASSERT(P.OpenKey("correct horse", sealed, again) = P.NotAuthentic); ASSERT(OpenKey("correct horse battery", sealed, "file", again) = P.NotAuthentic);
   ASSERT(F.StartOpening(s, again) = F.Ok); ASSERT(F.Add(s, file, piece) = F.Ok);
   F.WipeKey(key); ASSERT(P.SealKey("correct horse battery", key, sealed) = P.InvalidKey);

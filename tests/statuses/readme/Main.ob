@@ -1,0 +1,60 @@
+MODULE Main;
+(* The short pieces of README.md that no example has word for word. statuses.sh runs them and compares the lines. *)
+IMPORT Crypto, Crypto.PasswordBox, Crypto.SealedFile, Crypto.Random, Crypto.SHA256, IO, IO.Console;
+
+PROCEDURE Locked(): INTEGER;
+VAR sealed: BYTES; text: STRING; status: INTEGER;
+BEGIN
+  status := PasswordBox.SealText("correct horse battery", "Meet at noon.", sealed);
+  IF status = PasswordBox.Ok THEN status := PasswordBox.OpenText("correct horse battery", sealed, text) END;
+  ASSERT((status # PasswordBox.Ok) OR (text = "Meet at noon."));
+  RETURN status
+END Locked;
+
+PROCEDURE Pieces(): INTEGER;
+VAR key: SealedFile.Key; s: SealedFile.State; data, piece, file, back: BYTES; status: INTEGER;
+
+  PROCEDURE Put(VAR all: BYTES);
+  BEGIN IF status = SealedFile.Ok THEN all := all + piece END END Put;
+
+BEGIN
+  data := BYTES("a line"::bytes);
+  status := SealedFile.NewKey(key);
+  IF status = SealedFile.Ok THEN status := SealedFile.StartSealing(s, key, piece) END;   (* write piece *)
+  Put(file);
+  IF status = SealedFile.Ok THEN status := SealedFile.Add(s, data, piece) END;   (* as often as needed; write piece, which may be empty *)
+  Put(file);
+  IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece) END;   (* write piece *)
+  Put(file);
+  IF status = SealedFile.Ok THEN
+    data := file;
+    status := SealedFile.StartOpening(s, key);
+    IF status = SealedFile.Ok THEN status := SealedFile.Add(s, data, piece) END;   (* as often as needed *)
+    Put(back);
+    IF status = SealedFile.Ok THEN status := SealedFile.Finish(s, piece) END;   (* only its Ok says that the file is whole *)
+    Put(back)
+  END;
+  SealedFile.WipeKey(key);
+  ASSERT((status # SealedFile.Ok) OR (back = BYTES("a line"::bytes)));
+  RETURN status
+END Pieces;
+
+PROCEDURE Token(): INTEGER;
+VAR token: SHA256.Digest; text: STRING; status: INTEGER;
+BEGIN
+  status := Random.Fill(token);
+  IF status = Random.Ok THEN text := SHA256.Hex(token) END;
+  ASSERT((status = Random.Ok) = (LEN(text) = 64));
+  RETURN status
+END Token;
+
+PROCEDURE main(): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Locked();
+  IF status = Crypto.Ok THEN status := Pieces() END;
+  IF status = Crypto.Ok THEN status := Token() END;
+  ASSERT(Console.PrintLine(Crypto.Describe(status)) = IO.Ok);
+  RETURN status
+END main;
+END Main.

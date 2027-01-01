@@ -1,0 +1,14 @@
+MODULE Main;
+(* As many lanes as scrypt allows here: the last of their 2^24 blocks is the first whose number needs its fourth byte. Built with --release it takes
+   seconds. The key was made with openssl kdf SCRYPT. *)
+IMPORT S := Crypto.Scrypt, SHA256 := Crypto.SHA256;
+
+PROCEDURE main(): INTEGER;
+VAR cost: S.Cost; output: SHA256.Digest;
+BEGIN
+  cost.n := 2; cost.block := 1; cost.lanes := 4194304;
+  ASSERT(S.Derive("p", "salt"::bytes, cost, output) = S.Ok);
+  ASSERT(SHA256.Hex(output) = "10aee59bd9177f6e7b593e50a4db5918797670a0ea060687fa187498e4374f94");   (* fault scrypt-last-lane *)
+  RETURN 0
+END main;
+END Main.

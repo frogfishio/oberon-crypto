@@ -1,10 +1,10 @@
 MODULE Main;
-IMPORT CheckSHA1, CheckSHA224, CheckSHA256, CheckSHA384, CheckSHA512, CheckSHA512x256, CheckSHA3x256, CheckSHA3x512, CheckBLAKE3;
+IMPORT CheckSHA1, CheckSHA224, CheckSHA256, CheckSHA384, CheckSHA512, CheckSHA512x256, CheckSHA3x256, CheckSHA3x512, CheckBLAKE2b, CheckBLAKE2s, CheckBLAKE3;
 
 PROCEDURE main(): INTEGER;
 BEGIN
   CheckSHA1.Run; CheckSHA224.Run; CheckSHA256.Run; CheckSHA384.Run; CheckSHA512.Run; CheckSHA512x256.Run;
-  CheckSHA3x256.Run; CheckSHA3x512.Run; CheckBLAKE3.Run;
+  CheckSHA3x256.Run; CheckSHA3x512.Run; CheckBLAKE2b.Run; CheckBLAKE2s.Run; CheckBLAKE3.Run;
   RETURN 0
 END main;
 END Main.

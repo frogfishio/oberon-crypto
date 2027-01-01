@@ -1,10 +1,10 @@
 MODULE MAC.HMAC256;
 IMPORT L := Look, Bytes, H := Crypto.HMAC256, C := Crypto.Core.HMAC256;
 
-VAR k: H.Key; s: H.State; out: H.Tag; part, few: Bytes.Range; status, taken: INTEGER; same: BOOLEAN; shown: STRING;
+VAR stop: PROCEDURE; k: H.Key; s: H.State; out: H.Tag; part, few: Bytes.Range; status: INTEGER; same: BOOLEAN; shown: STRING;
 
 PROCEDURE Prepare*;
-BEGIN
+BEGIN stop := L.stop;
   part.start := 0; part.count := 170; few.start := 3; few.count := 5;
   ASSERT((H.LoadKey(k, L.data) = H.Ok) & (H.Open(s, k) = H.Ok) & (H.UpdateRange(s, L.data, part) = H.Ok) & (H.Sign(k, L.data, out) = H.Ok)); shown := H.Hex(out)
 END Prepare;
@@ -49,11 +49,11 @@ BEGIN
   ELSIF L.At("Crypto.HMAC256.SignBytes") THEN status := H.SignBytes(k, L.bytes, out)
   ELSIF L.At("Crypto.HMAC256.VerifyText") THEN same := H.VerifyText(k, L.text, out)
   ELSIF L.At("Crypto.HMAC256.VerifyBytes") THEN same := H.VerifyBytes(k, L.bytes, out)
-  ELSIF L.Makes("Crypto.HMAC256.Hex") THEN shown := H.Hex(out)
+  ELSIF L.At("Crypto.HMAC256.Hex") THEN shown := H.Hex(out)
   ELSIF L.At("Crypto.HMAC256.IsHex") THEN same := H.IsHex(out, shown)
   ELSIF L.At("Crypto.HMAC256.Finish, after a message") THEN status := H.UpdateRange(s, L.data, part); status := H.Finish(s, out)
   ELSIF L.At("Crypto.Core.HMAC256.Finish, after a message") THEN status := C.UpdateRange(s, L.data, part); status := C.Finish(s, out)
   END;
-  taken := L.Move(L.to, L.low, L.All)
+  stop; L.Said(status)
 END Do;
 END MAC.HMAC256.

@@ -1,6 +1,6 @@
 [package]
 name = "@oberon/crypto"
-version = "1.0.0"
+version = "1.1.0"
 dialect = "oberon/07z"
 encoding = "source/utf8"
 description = "Authenticated encryption, HMAC, key derivation, hashes and system randomness, with a heap-free core."

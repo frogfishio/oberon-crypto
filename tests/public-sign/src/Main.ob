@@ -26,7 +26,8 @@ BEGIN
     ASSERT(E.ImportPrivate(d, key) = E.Ok); ASSERT(E.ExportPrivate(key, back) = E.Ok); ASSERT(T.Same(back, d));
     ASSERT(E.PublicOf(key, public) = E.Ok); ASSERT(E.CurveOf(public) = E.P256);
     ASSERT(E.ExportPublic(public, point) = E.Ok); ASSERT(T.Same(point, own));
-    Fill(signature); ASSERT(E.SignDigest(key, digest, E.DER, signature, part) = E.Ok); Expect(signature, part, der, count);
+    Fill(signature); part.start := 7; ASSERT(E.SignDigest(key, digest, E.DER, signature, part) = E.Ok); ASSERT(part.start = 0);   (* fault sign-part *)
+    Expect(signature, part, der, count);
     ASSERT(E.VerifyRange(public, digest, signature, part, E.DER) = E.Ok);
     ASSERT(E.SignDigest(key, digest, E.Fixed, fixed, part) = E.Ok); Expect(fixed, part, both, 64);
     ASSERT(E.VerifyDigest(public, digest, fixed, E.Fixed) = E.Ok);
@@ -110,9 +111,20 @@ BEGIN
   ASSERT(E.VerifyRange(p, x, s, part, E.DER) = E.NotAuthentic); ASSERT(E.VerifyRange(q, x, s, part, E.DER) = E.NotAuthentic)
 END Generated;
 
+(* r begins with the byte 80H, the least that needs a zero in front. Found by trying the digests 1, 0, 0, ... in turn. *)
+PROCEDURE Leading;
+VAR d, digest: ARRAY 32 OF BYTE; both: ARRAY 64 OF BYTE; der: ARRAY 72 OF BYTE; key: E.PrivateKey; public: E.PublicKey; part: Bytes.Range; i: INTEGER;
+BEGIN
+  d[31] := 1; ASSERT(E.ImportPrivate(d, key) = E.Ok); ASSERT(E.PublicOf(key, public) = E.Ok); digest[0] := 47;
+  ASSERT(E.SignDigest(key, digest, E.Fixed, both, part) = E.Ok); ASSERT((both[0] = 128) OR (both[32] = 128));
+  ASSERT(E.SignDigest(key, digest, E.DER, der, part) = E.Ok); ASSERT(E.VerifyRange(public, digest, der, part, E.DER) = E.Ok);   (* fault first-byte-80 *)
+  (* The two numbers alone, without the SEQUENCE around them. *)
+  DEC(part.count, 2); FOR i := 0 TO part.count - 1 DO der[i] := der[i + 2] END; ASSERT(E.VerifyRange(public, digest, der, part, E.DER) = E.NotAuthentic)   (* fault no-sequence *)
+END Leading;
+
 PROCEDURE main(): INTEGER;
 BEGIN
-  Published; Skipped; Table(Cases.published, 2); Table(Cases.more, 33); Refusals; Generated;
+  Published; Skipped; Table(Cases.published, 2); Table(Cases.more, 33); Refusals; Generated; Leading;
   RETURN 0
 END main;
 END Main.

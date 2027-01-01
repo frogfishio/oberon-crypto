@@ -11,8 +11,8 @@ work starts, and the answer is a status. On failure the output stays as it was, 
 
 ## work-for-passwords
 - Value: 1048576, 64 lanes, 32 for the block of scrypt, 1024, 8
-- Why: the first is the KiB that all passes together may write. The reason is the same as for the memory, for time: about 5 to 6 seconds on an Apple M1 that did
-  other work, too, and longer on a slower computer. Chosen. A block of scrypt that is given as 32 has 1024 numbers, and 8 of the units of scrypt are one KiB.
+- Why: the first is the KiB that all passes together may write. The reason is the same as for the memory, for time.
+  Chosen. A block of scrypt that is given as 32 has 1024 numbers, and 8 of the units of scrypt are one KiB.
 - At the limit: `TooLarge` before any memory is taken.
 
 ## defaults-for-passwords
@@ -76,15 +76,15 @@ work starts, and the answer is a status. On failure the output stays as it was, 
 
 ## tries-for-a-nonce
 - Value: 4, 32
-- Why: ECDSA makes its nonce of 32 bytes as RFC 6979 says, and throws away one that is too large. On P-256 that happens once in about 4294967296 times. All 4 are always made, so that the time does not
+- Why: ECDSA makes its nonce of 32 bytes as RFC 6979 says, and throws away one that is too large. On P-256 that happens once in about 4294967296 times. All 4 are always made, so that the time should not
   tell how many were needed.
 - At the limit: `Sign` gives `Unavailable` and no signature. Four in a row are too large once in about 2 to the 128th times.
 
 ## zeroed-stack
 - Value: 10240 bytes, 65536 bytes, 20480 bytes, 64 bytes
-- Why: so much of the stack is zeroed after a call that handles a secret, 10 KiB or 84. The deepest call was measured, and a fifth is added: `docs/CHECKS.md` tells how. The 84 are
-  two blocks because this compiler puts more than 65536 bytes of variables on the heap, on every system. The language does not promise this limit; `tests/stack` checks that the zeros
-  go deep enough. The 64 lie over the seams between the others.
+- Why: so much of the stack is zeroed after a call that handles a secret, 10 KiB or 84. It is a choice, meant to be deeper than the deepest call. The 84 are
+  two blocks because this compiler puts more than 65536 bytes of variables on the heap, on every system. The language does not promise this limit, and that the zeros
+  go deep enough was looked at on macOS arm64 with Oberon 1.4.3 and 1.4.4 only: docs/CHECKS.md. Linux and other compilers are open. The 64 lie over the seams between the others.
 - At the limit: nothing a caller can meet, but the stack must have this room.
 
 ## work-space
@@ -195,8 +195,3 @@ program would agree. A caller meets only what stands at "At the limit".
 - Value: 6, 8
 - Why: RFC 4648. One character of a stored password holds 6 of the 8 bits of a byte.
 - At the limit: `Syntax` for a text that ends in the middle of a byte.
-
-## getentropy
-- Value: 256
-- Why: POSIX lets one call of this function of the system give at most 256 bytes.
-- At the limit: nothing happens. The next call follows.

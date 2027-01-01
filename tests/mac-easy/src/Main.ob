@@ -1,6 +1,6 @@
 (* Expected values: OpenSSL, through tests/tools/oracle. *)
 MODULE Main;
-IMPORT Bytes, M := Bytes.Managed, SHA256 := Crypto.HMAC256, SHA384 := Crypto.HMAC384, SHA512 := Crypto.HMAC512, P := Crypto.PBKDF2;
+IMPORT SYSTEM, Bytes, M := Bytes.Managed, Digest := Crypto.SHA256, SHA256 := Crypto.HMAC256, SHA384 := Crypto.HMAC384, SHA512 := Crypto.HMAC512, P := Crypto.PBKDF2;
 
 VAR words: STRING; many: BYTES;
 
@@ -23,10 +23,10 @@ BEGIN
 END Same;
 
 PROCEDURE Try256;
-VAR k: SHA256.Key; s: SHA256.State; tag, other: SHA256.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
+VAR digest: Digest.Digest; k: SHA256.Key; s, before: SHA256.State; tag, other: SHA256.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
 BEGIN
   ASSERT(SHA256.LoadKeyText(k, "fifteen letters") = SHA256.InvalidKey); ASSERT(SHA256.LoadKeyText(k, "") = SHA256.InvalidKey);
-  ASSERT(SHA256.LoadKeyBytes(k, empty) = SHA256.InvalidKey); ASSERT(SHA256.SignText(k, "hello", tag) = SHA256.InvalidKey);
+  ASSERT(SHA256.LoadKeyBytes(k, empty) = SHA256.InvalidKey); ASSERT(SHA256.SignText(k, "hello", tag) = SHA256.InvalidKey); ASSERT(SHA256.SignBytes(k, empty, tag) = SHA256.InvalidKey);   (* fault bytes-no-key *)
   ASSERT(~SHA256.VerifyText(k, "hello", tag)); ASSERT(SHA256.UpdateText(s, "") = SHA256.Closed);
   ASSERT(SHA256.LoadKeyText(k, "a key of 24 bytes, enough") = SHA256.Ok);
   ASSERT(SHA256.SignText(k, "hello", tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "6e8e586f6e7e721b1f362ba85b61ca6e6fd57ab0199c2a6fd95f9829805bf66d");
@@ -40,6 +40,11 @@ BEGIN
   (* Keys and messages longer than the internal block. *)
   ASSERT(SHA256.LoadKeyBytes(k, many) = SHA256.Ok);
   ASSERT(SHA256.SignText(k, words, tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "13f0619fbe996d7b69f27c7c124f21045d38836fee5bb35af945f9a2eb5fe4f3"); ASSERT(SHA256.VerifyText(k, words, tag));
+  (* Three blocks: a key that long is its own digest. *)
+  Digest.HashBytes(many + many, digest); ASSERT((SHA256.LoadKeyBytes(k, many + many) = SHA256.Ok) & (SHA256.SignText(k, "x", tag) = SHA256.Ok));
+  ASSERT((SHA256.LoadKey(k, digest) = SHA256.Ok) & (SHA256.SignText(k, "x", other) = SHA256.Ok)); ASSERT(Bytes.Equal(tag, other));   (* fault key-three-blocks *)
+  Digest.HashText(words + words, digest); ASSERT((SHA256.LoadKeyText(k, words + words) = SHA256.Ok) & (SHA256.SignText(k, "x", tag) = SHA256.Ok));
+  ASSERT((SHA256.LoadKey(k, digest) = SHA256.Ok) & (SHA256.SignText(k, "x", other) = SHA256.Ok)); ASSERT(Bytes.Equal(tag, other));   (* fault text-three-blocks *)
   ASSERT(SHA256.LoadKeyText(k, words) = SHA256.Ok);
   ASSERT(SHA256.SignBytes(k, many, tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "23fb92c98b4217a1013d0c3e76360497cd0b1ef211fa3a743b39de053de61c9e"); ASSERT(SHA256.VerifyBytes(k, many, tag));
   ASSERT(~SHA256.VerifyBytes(k, empty, tag));
@@ -47,6 +52,10 @@ BEGIN
   ASSERT((SHA256.UpdateText(s, words) = SHA256.Ok) & (SHA256.UpdateBytes(s, many) = SHA256.Ok) & (SHA256.UpdateText(s, "x") = SHA256.Ok));
   ASSERT(SHA256.Finish(s, tag) = SHA256.Ok); ASSERT(SHA256.Hex(tag) = "d3f290e12d022fbc501e33725cfb5165afe280288332bb0bd9bbd9ee8a36e975");
   ASSERT(SHA256.UpdateBytes(s, many) = SHA256.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  ASSERT(SHA256.Open(s, k) = SHA256.Ok); SYSTEM.PUTLE(SYSTEM.ADR(s), 2305843009213692451); before := s;
+  ASSERT((SHA256.UpdateBytes(s, many) = SHA256.TooLarge) & (SHA256.UpdateText(s, words) = SHA256.TooLarge));
+  ASSERT((SHA256.Finish(s, tag) = SHA256.Ok) & (SHA256.Finish(before, other) = SHA256.Ok)); ASSERT(Bytes.Equal(tag, other));   (* fault state-kept-256 *)
   part.start := 0; part.count := 3; ASSERT(SHA256.LoadShortKey(k, "key"::bytes, part) = SHA256.Ok);
   SHA256.WipeKey(k); ASSERT(SHA256.Open(s, k) = SHA256.InvalidKey);
   ASSERT(P.SHA256("aé€😀aé€", "salt"::bytes, 5, out) = P.Ok); part.count := 20;
@@ -55,14 +64,15 @@ BEGIN
   ASSERT(Same(out, "90354b0334006d718ad2111b67c2c580aa1eccdf"));
   ASSERT(P.SHA256(words, "salt"::bytes, 5, out) = P.Ok);
   ASSERT(Same(out, "bee4bcfc020af9c85ebb8d35709aeab5ec09b928"));
-  ASSERT(P.SHA256("", "salt"::bytes, 5, out) = P.InvalidKey)
+  ASSERT(P.SHA256("", "salt"::bytes, 5, out) = P.InvalidKey);
+  ASSERT(P.SHA256("", "salt"::bytes, 0, out) = P.InvalidKey)   (* both are wrong: the key comes first; fault pbkdf2-first-256 *)
 END Try256;
 
 PROCEDURE Try384;
-VAR k: SHA384.Key; s: SHA384.State; tag, other: SHA384.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
+VAR k: SHA384.Key; s, before: SHA384.State; tag, other: SHA384.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
 BEGIN
   ASSERT(SHA384.LoadKeyText(k, "fifteen letters") = SHA384.InvalidKey); ASSERT(SHA384.LoadKeyText(k, "") = SHA384.InvalidKey);
-  ASSERT(SHA384.LoadKeyBytes(k, empty) = SHA384.InvalidKey); ASSERT(SHA384.SignText(k, "hello", tag) = SHA384.InvalidKey);
+  ASSERT(SHA384.LoadKeyBytes(k, empty) = SHA384.InvalidKey); ASSERT(SHA384.SignText(k, "hello", tag) = SHA384.InvalidKey); ASSERT(SHA384.SignBytes(k, empty, tag) = SHA384.InvalidKey);
   ASSERT(~SHA384.VerifyText(k, "hello", tag)); ASSERT(SHA384.UpdateText(s, "") = SHA384.Closed);
   ASSERT(SHA384.LoadKeyText(k, "a key of 24 bytes, enough") = SHA384.Ok);
   ASSERT(SHA384.SignText(k, "hello", tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "af0e240f37cbd939be885a6656025ce872b679c4ecef9db608568544d94cd4c4aa85b5f505b8b1b78cdb8158ae2c2531");
@@ -83,6 +93,10 @@ BEGIN
   ASSERT((SHA384.UpdateText(s, words) = SHA384.Ok) & (SHA384.UpdateBytes(s, many) = SHA384.Ok) & (SHA384.UpdateText(s, "x") = SHA384.Ok));
   ASSERT(SHA384.Finish(s, tag) = SHA384.Ok); ASSERT(SHA384.Hex(tag) = "536d7a93535252f9f4ca0a8ad8a8525d70e64e22dd67e4f5cf1f3b9cea00c3b0ec90f9e3e8a51a97a58dba58f1e3e35b");
   ASSERT(SHA384.UpdateBytes(s, many) = SHA384.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  ASSERT(SHA384.Open(s, k) = SHA384.Ok); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
+  ASSERT((SHA384.UpdateBytes(s, many) = SHA384.TooLarge) & (SHA384.UpdateText(s, words) = SHA384.TooLarge));
+  ASSERT((SHA384.Finish(s, tag) = SHA384.Ok) & (SHA384.Finish(before, other) = SHA384.Ok)); ASSERT(Bytes.Equal(tag, other));   (* fault state-kept-384 *)
   part.start := 0; part.count := 3; ASSERT(SHA384.LoadShortKey(k, "key"::bytes, part) = SHA384.Ok);
   SHA384.WipeKey(k); ASSERT(SHA384.Open(s, k) = SHA384.InvalidKey);
   ASSERT(P.SHA384("aé€😀aé€", "salt"::bytes, 5, out) = P.Ok); part.count := 20;
@@ -91,14 +105,15 @@ BEGIN
   ASSERT(Same(out, "c7ffbf6f6aa7ecdf8a1dc62543dcb30a566d7ac8"));
   ASSERT(P.SHA384(words, "salt"::bytes, 5, out) = P.Ok);
   ASSERT(Same(out, "2984e7293f1fe1bac8649302a78331b14579d747"));
-  ASSERT(P.SHA384("", "salt"::bytes, 5, out) = P.InvalidKey)
+  ASSERT(P.SHA384("", "salt"::bytes, 5, out) = P.InvalidKey);
+  ASSERT(P.SHA384("", "salt"::bytes, 0, out) = P.InvalidKey)   (* both are wrong: the key comes first; fault pbkdf2-first-384 *)
 END Try384;
 
 PROCEDURE Try512;
-VAR k: SHA512.Key; s: SHA512.State; tag, other: SHA512.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
+VAR k: SHA512.Key; s, before: SHA512.State; tag, other: SHA512.Tag; out: ARRAY 20 OF BYTE; empty: BYTES; part: Bytes.Range;
 BEGIN
   ASSERT(SHA512.LoadKeyText(k, "fifteen letters") = SHA512.InvalidKey); ASSERT(SHA512.LoadKeyText(k, "") = SHA512.InvalidKey);
-  ASSERT(SHA512.LoadKeyBytes(k, empty) = SHA512.InvalidKey); ASSERT(SHA512.SignText(k, "hello", tag) = SHA512.InvalidKey);
+  ASSERT(SHA512.LoadKeyBytes(k, empty) = SHA512.InvalidKey); ASSERT(SHA512.SignText(k, "hello", tag) = SHA512.InvalidKey); ASSERT(SHA512.SignBytes(k, empty, tag) = SHA512.InvalidKey);
   ASSERT(~SHA512.VerifyText(k, "hello", tag)); ASSERT(SHA512.UpdateText(s, "") = SHA512.Closed);
   ASSERT(SHA512.LoadKeyText(k, "a key of 24 bytes, enough") = SHA512.Ok);
   ASSERT(SHA512.SignText(k, "hello", tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "6198a4ad770ac953f1eaccaaae92f23feecfef36bbf59ab168ef49df3f4230ca2017ee901b69051e6d20a7af3d1c8cfefae926de3e9692ba80ee2026b2f0b7dc");
@@ -119,6 +134,10 @@ BEGIN
   ASSERT((SHA512.UpdateText(s, words) = SHA512.Ok) & (SHA512.UpdateBytes(s, many) = SHA512.Ok) & (SHA512.UpdateText(s, "x") = SHA512.Ok));
   ASSERT(SHA512.Finish(s, tag) = SHA512.Ok); ASSERT(SHA512.Hex(tag) = "6d627e885187f4d6fcdc1b4837da3fe55222d75c9e2ee17cc59fa611fd6e14742fc9452c451d838376eecd147819497b64d67f9092fe1e9779e138b84254ca6e");
   ASSERT(SHA512.UpdateBytes(s, many) = SHA512.Closed);
+  (* Refused after the first block fitted: the state must not keep that block. *)
+  ASSERT(SHA512.Open(s, k) = SHA512.Ok); SYSTEM.PUTLE(SYSTEM.ADR(s), 9223372036854774307); before := s;
+  ASSERT((SHA512.UpdateBytes(s, many) = SHA512.TooLarge) & (SHA512.UpdateText(s, words) = SHA512.TooLarge));
+  ASSERT((SHA512.Finish(s, tag) = SHA512.Ok) & (SHA512.Finish(before, other) = SHA512.Ok)); ASSERT(Bytes.Equal(tag, other));   (* fault state-kept-512 *)
   part.start := 0; part.count := 3; ASSERT(SHA512.LoadShortKey(k, "key"::bytes, part) = SHA512.Ok);
   SHA512.WipeKey(k); ASSERT(SHA512.Open(s, k) = SHA512.InvalidKey);
   ASSERT(P.SHA512("aé€😀aé€", "salt"::bytes, 5, out) = P.Ok); part.count := 20;
@@ -127,9 +146,49 @@ BEGIN
   ASSERT(Same(out, "c760c91fd804f3ffb959c82aabe1f87f8620ede6"));
   ASSERT(P.SHA512(words, "salt"::bytes, 5, out) = P.Ok);
   ASSERT(Same(out, "bdc8e87e97e3ab2194713aa73f1aa334b9c489a6"));
-  ASSERT(P.SHA512("", "salt"::bytes, 5, out) = P.InvalidKey)
+  ASSERT(P.SHA512("", "salt"::bytes, 5, out) = P.InvalidKey);
+  ASSERT(P.SHA512("", "salt"::bytes, 0, out) = P.InvalidKey)   (* both are wrong: the key comes first; fault pbkdf2-first-512 *)
 END Try512;
 
+(* A part in the middle of an array gives what an array of only these bytes gives. *)
+PROCEDURE Parts256;
+VAR wide: ARRAY 60 OF BYTE; secret: ARRAY 20 OF BYTE; data: ARRAY 9 OF BYTE; k, k2: SHA256.Key; s: SHA256.State; tag, other: SHA256.Tag; key, part: Bytes.Range; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 59 DO wide[i] := i + 1 END; FOR i := 0 TO 19 DO secret[i] := wide[5 + i] END; FOR i := 0 TO 8 DO data[i] := wide[30 + i] END;
+  key.start := 5; key.count := 20; part.start := 30; part.count := 9; ASSERT(SHA256.LoadKey(k, secret) = SHA256.Ok); ASSERT(SHA256.Sign(k, data, tag) = SHA256.Ok);
+  ASSERT((SHA256.LoadKeyRange(k2, wide, key) = SHA256.Ok) & (SHA256.Sign(k2, data, other) = SHA256.Ok)); ASSERT(Bytes.Equal(tag, other)); SHA256.WipeKey(k2);   (* a key *)
+  ASSERT((SHA256.LoadShortKey(k2, wide, key) = SHA256.Ok) & (SHA256.Sign(k2, data, other) = SHA256.Ok)); ASSERT(Bytes.Equal(tag, other));   (* a short key *)
+  ASSERT(SHA256.SignRange(k, wide, part, other) = SHA256.Ok); ASSERT(Bytes.Equal(tag, other));   (* a message *)
+  ASSERT(SHA256.VerifyRange(k, wide, part, tag));   (* a message to check *)
+  ASSERT((SHA256.Open(s, k) = SHA256.Ok) & (SHA256.UpdateRange(s, wide, part) = SHA256.Ok) & (SHA256.Finish(s, other) = SHA256.Ok)); ASSERT(Bytes.Equal(tag, other))   (* a piece *)
+END Parts256;
+
+(* A part in the middle of an array gives what an array of only these bytes gives. *)
+PROCEDURE Parts384;
+VAR wide: ARRAY 60 OF BYTE; secret: ARRAY 20 OF BYTE; data: ARRAY 9 OF BYTE; k, k2: SHA384.Key; s: SHA384.State; tag, other: SHA384.Tag; key, part: Bytes.Range; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 59 DO wide[i] := i + 1 END; FOR i := 0 TO 19 DO secret[i] := wide[5 + i] END; FOR i := 0 TO 8 DO data[i] := wide[30 + i] END;
+  key.start := 5; key.count := 20; part.start := 30; part.count := 9; ASSERT(SHA384.LoadKey(k, secret) = SHA384.Ok); ASSERT(SHA384.Sign(k, data, tag) = SHA384.Ok);
+  ASSERT((SHA384.LoadKeyRange(k2, wide, key) = SHA384.Ok) & (SHA384.Sign(k2, data, other) = SHA384.Ok)); ASSERT(Bytes.Equal(tag, other)); SHA384.WipeKey(k2);   (* a key *)
+  ASSERT((SHA384.LoadShortKey(k2, wide, key) = SHA384.Ok) & (SHA384.Sign(k2, data, other) = SHA384.Ok)); ASSERT(Bytes.Equal(tag, other));   (* a short key *)
+  ASSERT(SHA384.SignRange(k, wide, part, other) = SHA384.Ok); ASSERT(Bytes.Equal(tag, other));   (* a message *)
+  ASSERT(SHA384.VerifyRange(k, wide, part, tag));   (* a message to check *)
+  ASSERT((SHA384.Open(s, k) = SHA384.Ok) & (SHA384.UpdateRange(s, wide, part) = SHA384.Ok) & (SHA384.Finish(s, other) = SHA384.Ok)); ASSERT(Bytes.Equal(tag, other))   (* a piece *)
+END Parts384;
+
+(* A part in the middle of an array gives what an array of only these bytes gives. *)
+PROCEDURE Parts512;
+VAR wide: ARRAY 60 OF BYTE; secret: ARRAY 20 OF BYTE; data: ARRAY 9 OF BYTE; k, k2: SHA512.Key; s: SHA512.State; tag, other: SHA512.Tag; key, part: Bytes.Range; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 59 DO wide[i] := i + 1 END; FOR i := 0 TO 19 DO secret[i] := wide[5 + i] END; FOR i := 0 TO 8 DO data[i] := wide[30 + i] END;
+  key.start := 5; key.count := 20; part.start := 30; part.count := 9; ASSERT(SHA512.LoadKey(k, secret) = SHA512.Ok); ASSERT(SHA512.Sign(k, data, tag) = SHA512.Ok);
+  ASSERT((SHA512.LoadKeyRange(k2, wide, key) = SHA512.Ok) & (SHA512.Sign(k2, data, other) = SHA512.Ok)); ASSERT(Bytes.Equal(tag, other)); SHA512.WipeKey(k2);   (* a key *)
+  ASSERT((SHA512.LoadShortKey(k2, wide, key) = SHA512.Ok) & (SHA512.Sign(k2, data, other) = SHA512.Ok)); ASSERT(Bytes.Equal(tag, other));   (* a short key *)
+  ASSERT(SHA512.SignRange(k, wide, part, other) = SHA512.Ok); ASSERT(Bytes.Equal(tag, other));   (* a message *)
+  ASSERT(SHA512.VerifyRange(k, wide, part, tag));   (* a message to check *)
+  ASSERT((SHA512.Open(s, k) = SHA512.Ok) & (SHA512.UpdateRange(s, wide, part) = SHA512.Ok) & (SHA512.Finish(s, other) = SHA512.Ok)); ASSERT(Bytes.Equal(tag, other))   (* a piece *)
+END Parts512;
+
 PROCEDURE main(): INTEGER;
-BEGIN Fill; Try256; Try384; Try512; RETURN 0 END main;
+BEGIN Fill; Try256; Try384; Try512; Parts256; Parts384; Parts512; RETURN 0 END main;
 END Main.

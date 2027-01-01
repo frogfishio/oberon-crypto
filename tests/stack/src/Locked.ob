@@ -2,37 +2,32 @@ MODULE Locked;
 (* PasswordBox, with a small cost. The calls without With only add the cost and hold nothing of their own. *)
 IMPORT L := Look, M := Bytes.Managed, P := Crypto.PasswordBox, B := Crypto.SecretBox, Bytes;
 
-VAR k, fresh: B.Key; cost: P.Cost; out, box, texts, locked, given: BYTES; text: STRING; some: ARRAY 400 OF BYTE; status, wanted, taken: INTEGER;
+VAR stop: PROCEDURE; k, fresh: B.Key; cost: P.Cost; out, box, texts, locked, given: BYTES; text: STRING; status, wanted: INTEGER;
 
 PROCEDURE Prepare*;
-BEGIN
+BEGIN stop := L.stop;
   cost.memory := 64; cost.passes := 1; cost.lanes := 1; ASSERT(B.LoadKey(k, L.key) = B.Ok);
   ASSERT((P.SealBytesWith(L.word, L.bytes, "label", cost, box) = P.Ok) & (P.SealTextWith(L.word, L.text, "label", cost, texts) = P.Ok));
   ASSERT(P.SealKeyWith(L.word, k, "label", cost, locked) = P.Ok)
 END Prepare;
 
-(* What a call gave out or got for everyone to see. *)
-PROCEDURE Known(data: BYTES);
-VAR part: Bytes.Range;
-BEGIN part.start := 0; part.count := LEN(data); ASSERT(M.CopyFrom(data, part, some, 0)); L.Public(some, part.count) END Known;
 
 PROCEDURE Do*;
 BEGIN
   status := P.Ok; wanted := P.Ok;
-  IF L.Makes("Crypto.PasswordBox.SealTextWith") THEN status := P.SealTextWith(L.word, L.text, "label", cost, out)
-  ELSIF L.Makes("Crypto.PasswordBox.SealBytesWith") THEN status := P.SealBytesWith(L.word, L.bytes, "label", cost, out)
-  ELSIF L.Makes("Crypto.PasswordBox.SealKeyWith") THEN status := P.SealKeyWith(L.word, k, "label", cost, out)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenTextWith") THEN status := P.OpenTextWith(L.word, texts, "label", cost, text)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenTextWith, refused") THEN wanted := P.NotAuthentic; status := P.OpenTextWith(L.word, texts, "other", cost, text)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenBytesWith") THEN status := P.OpenBytesWith(L.word, box, "label", cost, given)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenBytesWith, refused") THEN wanted := P.NotAuthentic; status := P.OpenBytesWith(L.word, box, "other", cost, given)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenBytesWith, wrong password") THEN wanted := P.NotAuthentic; status := P.OpenBytesWith(L.text, box, "label", cost, given)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenKeyWith") THEN status := P.OpenKeyWith(L.word, locked, "label", cost, fresh)
-  ELSIF L.Makes("Crypto.PasswordBox.OpenKeyWith, refused") THEN wanted := P.NotAuthentic; status := P.OpenKeyWith(L.word, locked, "other", cost, fresh)
+  IF L.At("Crypto.PasswordBox.SealTextWith") THEN status := P.SealTextWith(L.word, L.text, "label", cost, out)
+  ELSIF L.At("Crypto.PasswordBox.SealBytesWith") THEN status := P.SealBytesWith(L.word, L.bytes, "label", cost, out)
+  ELSIF L.At("Crypto.PasswordBox.SealKeyWith") THEN status := P.SealKeyWith(L.word, k, "label", cost, out)
+  ELSIF L.At("Crypto.PasswordBox.OpenTextWith") THEN status := P.OpenTextWith(L.word, texts, "label", cost, text)
+  ELSIF L.At("Crypto.PasswordBox.OpenTextWith, refused") THEN wanted := P.NotAuthentic; status := P.OpenTextWith(L.word, texts, "other", cost, text)
+  ELSIF L.At("Crypto.PasswordBox.OpenBytesWith") THEN status := P.OpenBytesWith(L.word, box, "label", cost, given)
+  ELSIF L.At("Crypto.PasswordBox.OpenBytesWith, refused") THEN wanted := P.NotAuthentic; status := P.OpenBytesWith(L.word, box, "other", cost, given)
+  ELSIF L.At("Crypto.PasswordBox.OpenBytesWith, wrong password") THEN wanted := P.NotAuthentic; status := P.OpenBytesWith(L.text, box, "label", cost, given)
+  ELSIF L.At("Crypto.PasswordBox.OpenKeyWith") THEN status := P.OpenKeyWith(L.word, locked, "label", cost, fresh)
+  ELSIF L.At("Crypto.PasswordBox.OpenKeyWith, refused") THEN wanted := P.NotAuthentic; status := P.OpenKeyWith(L.word, locked, "other", cost, fresh)
   END;
-  taken := L.Move(L.to, L.low, L.All);
-  ASSERT(status = wanted);
-  Known(out); Known(box); Known(texts); Known(locked)
+  stop; L.Said(status);
+  ASSERT(status = wanted)
 END Do;
 
 END Locked.

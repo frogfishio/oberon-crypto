@@ -3,7 +3,8 @@ MODULE Crypto.Internal.CurveNonce;
 (* Private to this package. The secret nonce of a signature from the private key and the digest,
    as in section 3.2 of RFC 6979 with HMAC-SHA-256, for a group order of 256 bits.
    The RFC draws until a number is from 1 through the order less 1. Here four are always drawn and
-   the first good one is kept with a mask, so the time does not tell how many were bad. *)
+   the first good one is kept with a mask, so that the time should not tell how many were bad. Whether the
+   compiled code keeps to it is not confirmed: docs/CHECKS.md. *)
 IMPORT SYSTEM, Bytes, H := Crypto.Core.HMAC256, F := Crypto.Internal.FieldPrime, L := Crypto.Internal.FieldLimbs;
 
 CONST Size* = 32; Tries = 4; (* LIMITS.md#tries-for-a-nonce *)

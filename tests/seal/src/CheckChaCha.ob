@@ -66,7 +66,10 @@ BEGIN
     some.start := 300 + n DIV 3; some.count := n - n DIV 3; ASSERT(H.AssociateRange(s, T.data, some) = H.Ok);
     part.start := 33; part.count := 20; ASSERT(H.Encrypt(s, data, part, tag) = H.Ok);
     ASSERT((data[32] = 0) & (data[53] = 0));
-    ASSERT(D.Update(all, tag) = D.Ok)
+    ASSERT(D.Update(all, tag) = D.Ok);
+    some.start := 300; some.count := n; ASSERT(H.Open(s, key, nonce) = H.Ok); ASSERT(H.AssociateRange(s, T.data, some) = H.Ok);
+    ASSERT(H.Decrypt(s, data, part, tag) = H.Ok);
+    FOR i := 0 TO 19 DO ASSERT(data[33 + i] = T.data[i]) END; ASSERT((data[32] = 0) & (data[53] = 0))
   END;
   All(all, "04c108eb2c73e443937b0a42d521fea8dd38a37774d453266e5c901083bc6506"::bytes);
   FOR i := 0 TO 4999 DO big[i] := T.data[i] END; FOR i := 0 TO 11 DO ad[i] := T.data[200 + i] END;
@@ -111,7 +114,7 @@ BEGIN
 END Clean;
 
 PROCEDURE Refusals;
-VAR s: H.State; k: H.Key; tag: H.Tag; data: ARRAY 40 OF BYTE; short: ARRAY 31 OF BYTE; exact: ARRAY 32 OF BYTE;
+VAR s: H.State; k: H.Key; tag, other: H.Tag; data: ARRAY 40 OF BYTE; short: ARRAY 31 OF BYTE; both: ARRAY 64 OF BYTE; exact: ARRAY 32 OF BYTE;
     long: ARRAY 33 OF BYTE; part: Bytes.Range; left: ARRAY SYSTEM.SIZE(H.State) OF BYTE; leftKey: ARRAY SYSTEM.SIZE(H.Key) OF BYTE;
     i: INTEGER;
 BEGIN
@@ -125,11 +128,14 @@ BEGIN
   part.start := 1; part.count := LEN(exact); ASSERT(H.LoadKeyRange(k, exact, part) = H.InvalidRange);
   ASSERT(H.Open(s, k, nonce) = H.InvalidKey);
   exact[LEN(exact) - 1] := 128; ASSERT(H.LoadKey(k, exact) = H.Ok); ASSERT(H.LoadKey(k, short) = H.InvalidKey);
+  (* A key behind zeros, and zeros in front of a key. *)
+  both[2*LEN(exact) - 1] := 128; part.start := LEN(exact); ASSERT(H.LoadKeyRange(k, both, part) = H.Ok);   (* fault seal-start-chacha *)
+  part.start := 0; ASSERT(H.LoadKeyRange(k, both, part) = H.InvalidKey);
   ASSERT(H.Open(s, key, nonce) = H.Ok);
   part.start := 38; part.count := 3;
   ASSERT(H.AssociateRange(s, data, part) = H.InvalidRange); ASSERT(H.Encrypt(s, data, part, tag) = H.InvalidRange);
   ASSERT(H.Decrypt(s, data, part, tag) = H.InvalidRange);
-  SYSTEM.PUTLE(SYSTEM.OFFSET(SYSTEM.ADR(s), 8), H.MaxText - 2); part.start := 0;
+  SYSTEM.PUTLE(SYSTEM.OFFSET(SYSTEM.ADR(s), 8), 274877906878); part.start := 0;
   ASSERT(H.Encrypt(s, data, part, tag) = H.TooLarge); ASSERT(H.Decrypt(s, data, part, tag) = H.TooLarge);
   FOR i := 0 TO 39 DO ASSERT(data[i] = 85) END; FOR i := 0 TO 15 DO ASSERT(tag[i] = 85) END;
   (* The refusals left the state as it was. *)
@@ -140,16 +146,32 @@ BEGIN
   ASSERT(H.Associate(s, data) = H.Closed); ASSERT(H.Encrypt(s, data, part, tag) = H.Closed);
   ASSERT(H.Open(s, key, nonce) = H.Ok); ASSERT(H.Decrypt(s, data, part, tag) = H.Ok);
   SYSTEM.COPY(SYSTEM.ADR(left), SYSTEM.ADR(s), LEN(left)); ASSERT(Clean(left));
+  (* With exactly MaxText bytes the last piece still fits. *)
+  ASSERT(H.Open(s, key, nonce) = H.Ok); SYSTEM.PUTLE(SYSTEM.OFFSET(SYSTEM.ADR(s), 8), 274877906878); part.count := 2; ASSERT(H.Encrypt(s, data, part, tag) = H.Ok);   (* fault seal-exact *)
+  (* The highest byte of the length of the associated data counts: as if there had been so much of it. *)
+  FOR i := 0 TO 1 DO data[i] := 0 END; ASSERT(H.Open(s, key, nonce) = H.Ok); ASSERT(H.Encrypt(s, data, part, tag) = H.Ok);
+  FOR i := 0 TO 1 DO data[i] := 0 END; ASSERT(H.Open(s, key, nonce) = H.Ok); SYSTEM.PUTLE(SYSTEM.ADR(s), 72057594037927936); ASSERT(H.Encrypt(s, data, part, other) = H.Ok); ASSERT(~Bytes.Equal(tag, other));   (* fault length-top-chacha *)
   ASSERT(H.Open(s, key, nonce) = H.Ok); H.Wipe(s);
   SYSTEM.COPY(SYSTEM.ADR(left), SYSTEM.ADR(s), LEN(left)); ASSERT(Clean(left));
   H.WipeKey(k); SYSTEM.COPY(SYSTEM.ADR(leftKey), SYSTEM.ADR(k), LEN(leftKey)); ASSERT(Clean(leftKey))   (* fault key-wipe *)
 END Refusals;
+
+(* One byte that is not 0 is enough for a key, wherever it stands. And a word of the stream, 6000004H, whose top byte is only just reached:
+   openssl enc -chacha20 with this key and nonce, from block 1 on. *)
+PROCEDURE Edges;
+VAR secret: ARRAY H.KeySize OF BYTE; k: H.Key; n: H.Nonce; s: H.State; data: ARRAY 368 OF BYTE; part: Bytes.Range; tag: H.Tag; i: INTEGER;
+BEGIN
+  FOR i := 0 TO H.KeySize - 1 DO secret[i] := 1; ASSERT(H.LoadKey(k, secret) = H.Ok); secret[i] := 0 END;   (* fault key-one-byte *)
+  FOR i := 0 TO H.KeySize - 1 DO secret[i] := i END; ASSERT(H.LoadKey(k, secret) = H.Ok); n[2] := 6; n[3] := 88;
+  ASSERT(H.Open(s, k, n) = H.Ok); part.start := 0; part.count := LEN(data); ASSERT(H.Encrypt(s, data, part, tag) = H.Ok);
+  ASSERT((data[360] = 4) & (data[361] = 0) & (data[362] = 0) & (data[363] = 6))   (* fault top-byte *)
+END Edges;
 
 PROCEDURE Run*;
 VAR part: Bytes.Range; i: INTEGER;
 BEGIN
   part.start := 40; part.count := 32; ASSERT(H.LoadKeyRange(key, T.data, part) = H.Ok);
   FOR i := 0 TO H.NonceSize - 1 DO nonce[i] := T.data[80 + i] END;
-  Published; Lengths; Changes; Refusals
+  Published; Lengths; Changes; Refusals; Edges
 END Run;
 END CheckChaCha.

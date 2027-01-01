@@ -1,0 +1,117 @@
+# id|example|what is there|what is put there|what the judge then says. statuses.sh says how it is read.
+# A status in an ASSERT: one place for each procedure. The number that comes is 3 more than the right one, or the answer is the opposite.
+io-console-printline|box|Console.PrintLine(line)|(Console.PrintLine(line) + 3)|assertion failed
+crypto-sha256-updaterange|hash-file|SHA256.UpdateRange(s, block, part)|(SHA256.UpdateRange(s, block, part) + 3)|assertion failed
+crypto-sha256-finish|hash-file|SHA256.Finish(s, digest)|(SHA256.Finish(s, digest) + 3)|assertion failed
+io-files-writetext|keys|Files.WriteText(Name, file, report)|(Files.WriteText(Name, file, report) + 3)|assertion failed
+io-files-readtext|keys|Files.ReadText(Name, Keys.MaxBytes, file, report)|(Files.ReadText(Name, Keys.MaxBytes, file, report) + 3)|assertion failed
+io-files-close|locked-file|Files.Close(in)|(Files.Close(in) + 3)|assertion failed
+bytes-managed-copyfrom|locked-file|M.CopyFrom(data, from, block, 0)|~M.CopyFrom(data, from, block, 0)|assertion failed
+bytes-managed-freeze|locked-file|M.Freeze(block, n, piece)|(M.Freeze(block, n, piece) + 3)|assertion failed
+freeze-password|locked-file|M.Freeze(line, used, value)|(M.Freeze(line, used, value) + 3)|assertion failed
+crypto-ed25519-verifytext|signatures|"Pay Ada 9 coins"|"Pay Ada 5 coins"|assertion failed
+# The others: the call is not made and fails, or it says yes where it must say no.
+src-update|src|SHA256.UpdateText(s, "a")|SHA256.Closed|exit status 4
+src-update-more|src|SHA256.UpdateText(s, "bc")|SHA256.Closed|exit status 4
+src-finish|src|SHA256.Finish(s, digest)|SHA256.Closed|exit status 4
+src-fork|src|SHA256.UpdateText(header, "!")|SHA256.Closed|exit status 3
+src-closed|src|SHA256.UpdateText(s, "more")|SHA256.Ok|exit status 4
+box-key|box|SecretBox.NewKey(key)|Crypto.Unavailable|exit status 4, it prints: With the right key: The system's random source
+box-seal|box|SecretBox.SealText(key, "Meet at noon.", sealed)|Crypto.Unavailable|exit status 4, it prints: With the right key: The system's random source
+box-open|box|SecretBox.OpenText(key, sealed, text)|Crypto.NotAuthentic|it prints: With the right key: The data or its signature
+box-other-key|box|SecretBox.NewKey(other)|Crypto.Unavailable|With another key: The system's random source
+box-other-opens|box|SecretBox.OpenText(other, sealed, text)|SecretBox.OpenText(key, sealed, text)|With another key: The operation succeeded.
+encapsulation-hkdf|encapsulation|HKDF.SHA256(secret, ""::bytes, "example, message key"::bytes, bytes)|Crypto.InvalidKey|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-load|encapsulation|SecretBox.LoadKey(key, bytes)|Crypto.InvalidKey|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-generate|encapsulation|MLKEM768.Generate(private)|Crypto.Unavailable|exit status 4, it prints: Bob reads the message: The system's
+encapsulation-publicof|encapsulation|MLKEM768.PublicOf(private, public)|Crypto.InvalidKey|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-export|encapsulation|MLKEM768.ExportPublic(public, offer)|Crypto.InvalidKey|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-import|encapsulation|MLKEM768.ImportPublic(offer, peer)|Crypto.InvalidKey|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-encapsulate|encapsulation|MLKEM768.Encapsulate(peer, secret, ciphertext)|Crypto.Unavailable|exit status 4, it prints: Bob reads the message: The system's
+encapsulation-key|encapsulation|status := KeyFrom(secret, key) END;<NL>  IF status = Crypto.Ok THEN status := SecretBox.SealText|status := Crypto.InvalidKey END;<NL>  IF status = Crypto.Ok THEN status := SecretBox.SealText|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-seal|encapsulation|SecretBox.SealText(key, "Meet at noon.", sealed)|Crypto.Unavailable|exit status 4, it prints: Bob reads the message: The system's
+encapsulation-decapsulate|encapsulation|MLKEM768.Decapsulate(private, ciphertext, secret)|Crypto.InvalidRange|exit status 1, it prints: Bob reads the message: The range or count
+encapsulation-foreign|encapsulation|MLKEM768.Decapsulate(private, ciphertext, secret)|MLKEM768.Encapsulate(peer, secret, ciphertext)|it prints: Bob reads the message: The data or its signature
+encapsulation-key-again|encapsulation|status := KeyFrom(secret, key) END;<NL>  IF status = Crypto.Ok THEN status := SecretBox.OpenText|status := Crypto.InvalidKey END;<NL>  IF status = Crypto.Ok THEN status := SecretBox.OpenText|exit status 5, it prints: Bob reads the message: The key is missing
+encapsulation-open|encapsulation|SecretBox.OpenText(key, sealed, text)|Crypto.NotAuthentic|it prints: Bob reads the message: The data or its signature
+file-key|file|SealedFile.NewKey(key)|Crypto.Unavailable|exit status 4, it prints: The file, sealed and opened again: The system's
+file-start|file|SealedFile.StartSealing(s, key, file)|Crypto.Unavailable|exit status 4, it prints: The file, sealed and opened again: The system's
+file-add|file|SealedFile.Add(s, data, piece)|Crypto.Closed|exit status 2, it prints: The file, sealed and opened again: The state is not open
+file-add-first|file|Add(s, BYTES("first line"::bytes), file)|Crypto.Closed|exit status 2, it prints: The file, sealed and opened again: The state is not open
+file-add-second|file|Add(s, BYTES("second line"::bytes), file)|Crypto.Closed|exit status 2, it prints: The file, sealed and opened again: The state is not open
+file-add-open|file|Add(s, file, text)|Crypto.NotAuthentic|it prints: The file, sealed and opened again: The data or its signature
+file-finish|file|SealedFile.Finish(s, piece)|Crypto.Closed|exit status 2, it prints: The file, sealed and opened again: The state is not open
+file-finish-seal|file|Finish(s, file)|Crypto.Closed|exit status 2, it prints: The file, sealed and opened again: The state is not open
+file-finish-open|file|Finish(s, text)|Crypto.NotAuthentic|it prints: The file, sealed and opened again: The data or its signature
+file-open|file|SealedFile.StartOpening(s, key)|Crypto.InvalidKey|exit status 5, it prints: The file, sealed and opened again: The key is missing
+hash-argument|hash-file|Process.Argument(0, path)|(Process.Argument(0, path) + 4)|exit status 1, it prints: Give the name of a file.
+hash-open|hash-file|Files.OpenRead(f, path)|(Files.OpenRead(f, path) + 3)|exit status 1, it prints: The file cannot be read.
+hash-read-fails|hash-file|LEN(block), part.count);|LEN(block), part.count); IF part.count < LEN(block) THEN status := IO.Failed END;|exit status 1, it prints: The file cannot be read.
+hash-close|hash-file|Files.Close(f)|(Files.Close(f) + 3)|exit status 1, it prints: The file cannot be read.
+hash-answer|hash-file|~HashFile(path, digest)|HashFile(path, digest)|exit status 1, it prints: The file cannot be read.
+keys-generate|keys|Ed25519.Generate(key)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+keys-publicof|keys|Ed25519.PublicOf(key, public)|Crypto.InvalidKey|exit status 5, it prints: The key is missing
+keys-sign|keys|Ed25519.SignText(key, "Pay Ada 5 coins", signature)|Crypto.InvalidKey|exit status 5, it prints: The key is missing
+keys-write|keys|Keys.WriteEd25519Text(public, file)|Crypto.InvalidKey|exit status 5, it prints: The key is missing
+keys-signed|keys|Sign(signature);|Crypto.InvalidKey;|exit status 5, it prints: The key is missing
+keys-read|keys|Keys.ReadEd25519Text(file, public)|Crypto.Syntax|it prints: The text or key is malformed.
+keys-verify|keys|Ed25519.VerifyText(public, "Pay Ada 5 coins", signature)|Crypto.NotAuthentic|it prints: The data or its signature
+keys-checked|keys|Check(signature) END|Crypto.NotAuthentic END|it prints: The data or its signature
+mac-load|mac|HMAC256.LoadKeyText(key, "a long random secret of the service")|Crypto.InvalidKey|exit status 1, it prints: The key is missing
+mac-sign|mac|HMAC256.SignText(key, "order=17", tag)|Crypto.InvalidKey|exit status 1, it prints: The key is missing
+mac-hex|mac|HMAC256.IsHex(tag, "b1c0")|~HMAC256.IsHex(tag, "b1c0")|exit status 2, it prints: 
+mac-verify|mac|HMAC256.VerifyText(key, "order=17", tag)|FALSE|exit status 1, it prints: 
+mac-verify-other|mac|~HMAC256.VerifyText(key, "order=18", tag)|~TRUE|exit status 1, it prints: 
+password-hash|password|Password.HashPassword("correct horse battery", stored)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+password-check|password|Password.CheckPassword("correct horse battery", stored)|Crypto.NotAuthentic|The right password: The data or its signature
+password-other|password|Password.CheckPassword("Correct horse battery", stored)|Crypto.Ok|Another password: The operation succeeded.
+passwordbox-seal|password-box|PasswordBox.SealText("correct horse battery", "Meet at noon.", sealed)|Crypto.NoMemory|it prints: With the right password: There is not enough memory.
+passwordbox-open|password-box|PasswordBox.OpenText("correct horse battery", sealed, text)|Crypto.NotAuthentic|it prints: With the right password: The data or its signature
+passwordbox-other|password-box|PasswordBox.OpenText("Correct horse battery", sealed, text)|Crypto.Ok|With another password: The operation succeeded.
+random-fill|random|Random.Fill(token)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+random-below|random|Random.Below(6, roll)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+signatures-generate|signatures|Ed25519.Generate(key)|Crypto.Unavailable|exit status 4, it prints: The message: The system's
+signatures-publicof|signatures|Ed25519.PublicOf(key, public)|Crypto.InvalidKey|exit status 5, it prints: The message: The key is missing
+signatures-sign|signatures|Ed25519.SignText(key, "Pay Ada 5 coins", signature)|Crypto.InvalidKey|exit status 5, it prints: The message: The key is missing
+signatures-verify|signatures|status := Ed25519.VerifyText(public, "Pay Ada 5 coins", signature)|status := Crypto.NotAuthentic|it prints: The message: The data or its signature
+locked-argument-what|locked-file|Process.Argument(0, what)|(Process.Argument(0, what) + 4)|it prints: Give lock or open
+locked-argument-source|locked-file|Process.Argument(1, source)|(Process.Argument(1, source) + 4)|it prints: Give lock or open
+locked-argument-target|locked-file|Process.Argument(2, target)|(Process.Argument(2, target) + 4)|it prints: Give lock or open
+locked-password-fails|locked-file|Console.ReadSome(line, used, 1, n);|Console.ReadSome(line, used, 1, n); IF used = 4 THEN status := IO.Failed END;|it prints: Give a password
+locked-password-half|locked-file|RETURN ended &|RETURN (ended OR (status = IO.End)) &|a password without a line end: exit status 0, it prints: The operation succeeded.
+locked-password-decode|locked-file|Text.Decode(value, password, errorAt)|(Text.Decode(value, password, errorAt) + 3)|it prints: Give a password
+locked-password-answer|locked-file|~ReadPassword(password)|ReadPassword(password)|it prints: Give a password
+locked-openread|locked-file|Files.OpenRead(in, source)|(Files.OpenRead(in, source) + 3)|it prints: The file cannot be read.
+locked-begin|locked-file|Files.BeginReplace(new, out, target, report)|(Files.BeginReplace(new, out, target, report) + 3)|it prints: The new file cannot be written.
+locked-key|locked-file|SealedFile.NewKey(key)|Crypto.Unavailable|it prints: The system's random source
+locked-sealkey|locked-file|PasswordBox.SealKey(password, key, locked)|Crypto.NoMemory|it prints: There is not enough memory.
+locked-startsealing|locked-file|SealedFile.StartSealing(s, key, start)|Crypto.Unavailable|it prints: The system's random source
+locked-startwrite|locked-file|Write(out, locked + start)|CannotWrite|it prints: The new file cannot be written.
+locked-startlocking|locked-file|StartLocking(out, password, s) ELSE|Crypto.Unavailable ELSE|it prints: The system's random source
+locked-startread|locked-file|Read(in, PasswordBox.KeyBytes, locked)|CannotRead|it prints: The file cannot be read.
+locked-openkey|locked-file|PasswordBox.OpenKey(password, locked, key)|Crypto.NotAuthentic|it prints: The data or its signature
+locked-startopening|locked-file|SealedFile.StartOpening(s, key)|Crypto.InvalidKey|it prints: The key is missing
+locked-opening|locked-file|StartOpening(in, password, s) END|Crypto.NotAuthentic END|it prints: The data or its signature
+locked-read-fails|locked-file|Files.ReadExactRange(f, block, part, n);|Files.ReadExactRange(f, block, part, n); IF n < count THEN status := IO.Failed END;|it prints: The file cannot be read.
+locked-read|locked-file|Read(in, 65536, piece)|CannotRead|it prints: The file cannot be read.
+locked-add|locked-file|SealedFile.Add(s, piece, result)|Crypto.NotAuthentic|it prints: The data or its signature
+locked-write|locked-file|Files.WriteAllRange(f, block, part, n)|(Files.WriteAllRange(f, block, part, n) + 4)|it prints: The new file cannot be written.
+locked-write-pieces|locked-file|Write(out, result) END<NL>      UNTIL|CannotWrite END<NL>      UNTIL|it prints: The new file cannot be written.
+locked-finish|locked-file|SealedFile.Finish(s, result)|Crypto.NotAuthentic|it prints: The data or its signature
+locked-write-last|locked-file|Write(out, result) END;<NL>      SealedFile.Wipe|CannotWrite END;<NL>      SealedFile.Wipe|it prints: The new file cannot be written.
+locked-finishreplace|locked-file|Files.FinishReplace(new, report)|(Files.FinishReplace(new, report) + 3)|it prints: The new file cannot be written.
+locked-cancel|locked-file|Files.CancelReplace(new, report)|(Files.CancelReplace(new, report) + 3)|An unfinished file may be left beside wrong.
+locked-convert|locked-file|Convert(what = "lock", source, target, password)|CannotRead|it prints: The file cannot be read.
+readme-seal|readme|PasswordBox.SealText("correct horse battery", "Meet at noon.", sealed)|Crypto.NoMemory|it prints: There is not enough memory.
+readme-open|readme|PasswordBox.OpenText("correct horse battery", sealed, text)|Crypto.NotAuthentic|it prints: The data or its signature
+readme-locked|readme|status := Locked()|status := Crypto.NotAuthentic|it prints: The data or its signature
+readme-key|readme|SealedFile.NewKey(key)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+readme-start|readme|SealedFile.StartSealing(s, key, piece)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+readme-add|readme|SealedFile.Add(s, data, piece) END;   (* as often as needed; |Crypto.Closed END;   (* as often as needed; |exit status 2, it prints: The state is not open.
+readme-finish|readme|SealedFile.Finish(s, piece) END;   (* write|Crypto.Closed END;   (* write|exit status 2, it prints: The state is not open.
+readme-startopening|readme|SealedFile.StartOpening(s, key)|Crypto.InvalidKey|exit status 5, it prints: The key is missing
+readme-add-again|readme|SealedFile.Add(s, data, piece) END;   (* as often as needed *)|Crypto.NotAuthentic END;   (* as often as needed *)|it prints: The data or its signature
+readme-whole|readme|SealedFile.Finish(s, piece) END;   (* only|Crypto.NotAuthentic END;   (* only|it prints: The data or its signature
+readme-pieces|readme|status := Pieces()|status := Crypto.NotAuthentic|it prints: The data or its signature
+readme-fill|readme|Random.Fill(token)|Crypto.Unavailable|exit status 4, it prints: The system's random source
+readme-token|readme|status := Token()|status := Crypto.Unavailable|exit status 4, it prints: The system's random source

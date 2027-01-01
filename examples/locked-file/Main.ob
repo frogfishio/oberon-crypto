@@ -14,8 +14,9 @@ PROCEDURE Read(VAR f: Files.File; count: INTEGER; VAR piece: BYTES): INTEGER;
 VAR block: ARRAY 65536 OF BYTE; part: Bytes.Range; n, status: INTEGER;
 BEGIN
   part.start := 0; part.count := count; status := Files.ReadExactRange(f, block, part, n);
-  ASSERT(M.Freeze(block, n, piece) = M.Ok);
-  IF (status = IO.Ok) OR (status = IO.End) OR (status = IO.Truncated) THEN status := Crypto.Ok ELSE status := CannotRead END;
+  (* End and Truncated say that the file has ended. Any other status is a failure, and never the end. *)
+  IF (status = IO.Ok) OR (status = IO.End) OR (status = IO.Truncated) THEN ASSERT(M.Freeze(block, n, piece) = M.Ok); status := Crypto.Ok
+  ELSE status := CannotRead END;
   RETURN status
 END Read;
 
@@ -55,37 +56,44 @@ END StartOpening;
 
 (* The new file appears under its name only when all of it is right. What was opened before a cut or a change is thrown away. *)
 PROCEDURE Convert(lock: BOOLEAN; source, target, password: STRING): INTEGER;
-VAR in, out: Files.File; new: Files.Replacement; report: Files.Report; s: SealedFile.State; piece, result: BYTES; status, closed: INTEGER;
+VAR in, out: Files.File; new: Files.Replacement; report: Files.Report; s: SealedFile.State; piece, result: BYTES; status: INTEGER;
 BEGIN
   IF Files.OpenRead(in, source) # IO.Ok THEN status := CannotRead
-  ELSIF Files.BeginReplace(new, out, target, report) # IO.Ok THEN status := CannotWrite
   ELSE
-    IF lock THEN status := StartLocking(out, password, s) ELSE status := StartOpening(in, password, s) END;
-    REPEAT
-      IF status = Crypto.Ok THEN status := Read(in, 65536, piece) END;
-      IF status = Crypto.Ok THEN status := SealedFile.Add(s, piece, result) END;
-      IF status = Crypto.Ok THEN status := Write(out, result) END
-    UNTIL (status # Crypto.Ok) OR (LEN(piece) = 0);
-    IF status = Crypto.Ok THEN status := SealedFile.Finish(s, result) END;
-    IF status = Crypto.Ok THEN status := Write(out, result) END;
-    SealedFile.Wipe(s);
-    IF status # Crypto.Ok THEN closed := Files.CancelReplace(new, report)
-    ELSIF Files.FinishReplace(new, report) # IO.Ok THEN status := CannotWrite END
+    IF Files.BeginReplace(new, out, target, report) # IO.Ok THEN status := CannotWrite
+    ELSE
+      IF lock THEN status := StartLocking(out, password, s) ELSE status := StartOpening(in, password, s) END;
+      REPEAT
+        IF status = Crypto.Ok THEN status := Read(in, 65536, piece) END;
+        IF status = Crypto.Ok THEN status := SealedFile.Add(s, piece, result) END;
+        IF status = Crypto.Ok THEN status := Write(out, result) END
+      UNTIL (status # Crypto.Ok) OR (LEN(piece) = 0);
+      IF status = Crypto.Ok THEN status := SealedFile.Finish(s, result) END;
+      IF status = Crypto.Ok THEN status := Write(out, result) END;
+      SealedFile.Wipe(s);
+      IF status = Crypto.Ok THEN
+        IF Files.FinishReplace(new, report) # IO.Ok THEN status := CannotWrite END
+      ELSIF Files.CancelReplace(new, report) # IO.Ok THEN
+        ASSERT(Console.PrintLine("An unfinished file may be left beside " + target + ". Delete it.") = IO.Ok)
+      END
+    END;
+    ASSERT(Files.Close(in) = IO.Ok)
   END;
-  closed := Files.Close(in);
   RETURN status
 END Convert;
 
+(* Only a line end ends the password. A failure or the end of the input before it is no password: a file locked with half of one could
+   never be opened again. *)
 PROCEDURE ReadPassword(VAR password: STRING): BOOLEAN;
-VAR line: ARRAY 1024 OF BYTE; value: BYTES; used, n, errorAt: INTEGER; more: BOOLEAN;
+VAR line: ARRAY 1024 OF BYTE; value: BYTES; used, n, status, errorAt: INTEGER; ended: BOOLEAN;
 BEGIN
-  used := 0; more := TRUE;
-  WHILE more & (used < LEN(line)) DO
-    more := (Console.ReadSome(line, used, 1, n) = IO.Ok) & (n = 1) & (line[used] # 10);
-    IF more THEN INC(used) END
-  END;
+  used := 0; ended := FALSE;
+  REPEAT
+    status := Console.ReadSome(line, used, 1, n);
+    IF status = IO.Ok THEN ended := (n = 1) & (line[used] = 10); IF ~ended THEN INC(used, n) END END
+  UNTIL (status # IO.Ok) OR ended OR (used = LEN(line));
   ASSERT(M.Freeze(line, used, value) = M.Ok); Crypto.Wipe(line);
-  RETURN ~more & (Text.Decode(value, password, errorAt) = U.Ok)
+  RETURN ended & (Text.Decode(value, password, errorAt) = U.Ok)
 END ReadPassword;
 
 PROCEDURE main(): INTEGER;
@@ -94,7 +102,7 @@ BEGIN
   status := 1;
   IF (Process.Argument(0, what) # Process.Ok) OR (Process.Argument(1, source) # Process.Ok) OR (Process.Argument(2, target) # Process.Ok) OR (what # "lock") & (what # "open") THEN
     line := "Give lock or open, the name of a file, and the name of the new file."
-  ELSIF ~ReadPassword(password) THEN line := "Give a password as the first line of the input."
+  ELSIF ~ReadPassword(password) THEN line := "Give a password as the first line of the input, with a line end."
   ELSE
     status := Convert(what = "lock", source, target, password);
     IF status = CannotRead THEN line := "The file cannot be read." ELSIF status = CannotWrite THEN line := "The new file cannot be written."
